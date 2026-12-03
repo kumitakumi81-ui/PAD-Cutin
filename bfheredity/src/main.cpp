@@ -2964,6 +2964,10 @@ namespace
 		Cel2Stage(30);
 	}
 
+	void Cel3Stage(std::int32_t a_stage);
+	void Cel3Back();
+	void Cel3Give();
+
 	class TopicSink : public RE::BSTEventSink<RE::TESTopicInfoEvent>
 	{
 	public:
@@ -2989,6 +2993,31 @@ namespace
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCelGive)) {
 				Later(0.5f, [] { CelGive(); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel3Next)) {
+				if (auto pocket = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kPocketFaction))) {
+					RE::PlayerCharacter::GetSingleton()->AddToFaction(pocket, 0);
+				}
+				Cel3Stage(10);
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel3Buy)) {
+				Later(0.5f, [] {
+					auto pc = RE::PlayerCharacter::GetSingleton();
+					if (auto gold = RE::TESForm::LookupByID<RE::TESBoundObject>(0x0000000F)) {
+						CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(gold), static_cast<std::int32_t>(300), false,
+							static_cast<RE::TESObjectREFR*>(nullptr));
+					}
+					if (auto gem = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kWhisperGem))) {
+						CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "AddItem", nullptr, static_cast<RE::TESForm*>(gem), static_cast<std::int32_t>(1), false);
+					}
+					Cel3Stage(20);
+				});
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel3Back)) {
+				Later(0.5f, [] { Cel3Back(); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel3Give)) {
+				Later(0.5f, [] { Cel3Give(); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel2Next)) {
 				Cel2Stage(10);
@@ -3241,6 +3270,177 @@ namespace
 	LeakState g_leak;
 	RE::FormID g_leakOwner = 0;  // whose seed is running out (0 = unknown)
 	// ------------------------------------------------------------------ 0.15.3: catch the drip in an empty vial (fresh, but only a little)
+
+	// ------------------------------------------------------------------ 0.15.5: hiding things on / in the body; chapter 3 "門の見張り"
+	void QuestStage(RE::TESQuest* q, std::int32_t a_stage, std::initializer_list<std::int32_t> a_objectives, std::int32_t a_done)
+	{
+		if (!q) {
+			return;
+		}
+		if (!q->IsRunning()) {
+			CallMethod(q, "Quest", "Start", nullptr);
+		}
+		const auto prev = static_cast<std::int32_t>(q->GetCurrentStageID());
+		for (auto o : a_objectives) {
+			if (o == prev && a_stage != prev) {
+				CallMethod(q, "Quest", "SetObjectiveCompleted", nullptr, o, true);
+			}
+		}
+		CallMethod(q, "Quest", "SetCurrentStageID", nullptr, a_stage);
+		for (auto o : a_objectives) {
+			if (o == a_stage) {
+				CallMethod(q, "Quest", "SetObjectiveDisplayed", nullptr, o, true, true);
+			}
+		}
+		if (a_stage == a_done) {
+			CallMethod(q, "Quest", "CompleteQuest", nullptr);
+		}
+	}
+	RE::TESQuest* Cel3Quest() { return RE::TESForm::LookupByID<RE::TESQuest>(Own(PoolData::kCel3Quest)); }
+	void Cel3Stage(std::int32_t a_stage) { QuestStage(Cel3Quest(), a_stage, { 10, 20, 25 }, 30); Log("celestine 3: stage {}", a_stage); }
+	struct CarryState
+	{
+		int  where = 0;  // 0 bag, 1 secret pocket, 2 inside (front), 3 inside (back)
+		bool asked = false;
+		bool inspected = false;
+		float sprint = 0.0f;
+	};
+	CarryState g_carry;
+	void CarryInside(bool a_on)
+	{
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		auto fac = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kLeakFaction));  // the closed-legs walk
+		if (!fac) {
+			return;
+		}
+		if (a_on) {
+			pc->AddToFaction(fac, 0);
+		} else if (!g_leak.on) {
+			CallMethod(static_cast<RE::Actor*>(pc), "Actor", "RemoveFromFaction", nullptr, fac);
+		}
+	}
+	void CarryReset()
+	{
+		if (g_carry.where >= 2) {
+			CarryInside(false);
+		}
+		g_carry = CarryState{};
+	}
+	void GateAsk()
+	{
+		auto msg = RE::TESForm::LookupByID(Own(PoolData::kHideMsg));
+		if (!msg) {
+			return;
+		}
+		CallMethod(msg, "Message", "Show",
+			[](const RE::BSScript::Variable& v) {
+				const int b = v.IsInt() ? v.GetSInt() : 0;
+				auto pc = RE::PlayerCharacter::GetSingleton();
+				auto pocket = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kPocketFaction));
+				if (b == 1 && !(pocket && pc->IsInFaction(pocket))) {
+					Notify("隠しポケットはまだない。荷物の中に入れたままにする");
+					g_carry.where = 0;
+					return;
+				}
+				g_carry.where = b;
+				if (b >= 2) {
+					Fade(2.5f);
+					Face(13, 50, 20);
+					Blush(25.0f);
+					CarryInside(true);
+					Notify(b == 2 ? "……物陰で、そっと中に収める。冷たい石が、奥で存在を主張する" : "……後ろに、ゆっくりと押し込む。歩くたびに、意識してしまう");
+				} else if (b == 1) {
+					Notify("ローブの裏の隠しポケットに滑り込ませた");
+				}
+			},
+			0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+	}
+	void CheckCelestine3()
+	{
+		auto q = Cel3Quest();
+		const auto st = q ? static_cast<std::int32_t>(q->GetCurrentStageID()) : 0;
+		if (st != 20) {
+			if (g_carry.asked || g_carry.where) {
+				CarryReset();
+			}
+			return;
+		}
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		auto gem = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kWhisperGem));
+		auto far = FindLoaded(0x0001C197);  // Faralda at the bridge
+		if (!gem || CountOf(pc, gem) == 0 || !far || far->IsDead()) {
+			return;
+		}
+		const float d = pc->GetPosition().GetDistance(far->GetPosition());
+		if (d > 4000.0f && (g_carry.asked || g_carry.inspected)) {  // walked away: ask again next time
+			const int keep = g_carry.where;
+			g_carry.asked = g_carry.inspected = false;
+			g_carry.where = keep;
+			return;
+		}
+		if (!g_carry.asked && d < 1800.0f) {
+			g_carry.asked = true;
+			GateAsk();
+			return;
+		}
+		if (g_carry.where >= 2 && pc->AsActorState()->IsSprinting()) {  // running with something inside
+			g_carry.sprint += 1.0f;
+			if (static_cast<int>(g_carry.sprint) % 6 == 3) {
+				Blush(10.0f);
+				Notify(g_carry.where == 2 ? "……走ると、奥で擦れる。息が上がる" : "……走るたびに、後ろが疼く");
+			}
+		}
+		if (g_carry.asked && !g_carry.inspected && d < 320.0f) {
+			g_carry.inspected = true;
+			static std::mt19937 s_rng{ std::random_device{}() };
+			const bool found = g_carry.where == 0 || (g_carry.where == 1 && std::uniform_real_distribution<float>(0, 1)(s_rng) < 0.5f);
+			if (found) {
+				CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(gem), static_cast<std::int32_t>(1), true,
+					static_cast<RE::TESObjectREFR*>(far));
+				Notify(g_carry.where == 1 ? "ファラルダ「……裏地が膨らんでいるわね。出しなさい」" : "ファラルダ「この魂石は何？　大学への持ち込みは認められないわ。預かっておく」");
+				Cel3Stage(25);
+			} else {
+				Notify(g_carry.where >= 2 ? "ファラルダ「……顔が赤いわね。熱でもあるの？　……まあいいわ、通りなさい」" : "ファラルダ「……通っていいわ」");
+				Blush(15.0f);
+			}
+		}
+	}
+	void Cel3Back()
+	{
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		if (auto gold = RE::TESForm::LookupByID<RE::TESBoundObject>(0x0000000F)) {
+			CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(gold), static_cast<std::int32_t>(200), false,
+				static_cast<RE::TESObjectREFR*>(nullptr));
+		}
+		auto gem = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kWhisperGem));
+		auto far = FindLoaded(0x0001C197);
+		if (gem && far && CountOf(far, gem) > 0) {
+			CallMethod(static_cast<RE::TESObjectREFR*>(far), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(gem), static_cast<std::int32_t>(1), true,
+				static_cast<RE::TESObjectREFR*>(pc));
+		} else if (gem) {
+			pc->AddObjectToContainer(gem, nullptr, 1, nullptr);
+		}
+		g_carry = CarryState{};
+		Cel3Stage(20);
+	}
+	void Cel3Give()
+	{
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		if (auto gem = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kWhisperGem))) {
+			CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(gem), static_cast<std::int32_t>(1), false,
+				static_cast<RE::TESObjectREFR*>(nullptr));
+		}
+		if (auto gold = RE::TESForm::LookupByID<RE::TESBoundObject>(0x0000000F)) {
+			CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "AddItem", nullptr, static_cast<RE::TESForm*>(gold), static_cast<std::int32_t>(500), false);
+		}
+		if (g_carry.where >= 2) {
+			Fade(2.0f);
+			Notify("……ようやく、取り出せた");
+		}
+		CarryReset();
+		Cel3Stage(30);
+	}
+
 	void CatchDrip()
 	{
 		if (!g_leak.on || !FindEmptyVial()) {
@@ -4652,6 +4852,7 @@ namespace
 			CheckNight();
 			CheckCelestine();
 			CheckCelestine2();
+			CheckCelestine3();
 			UpdateWomb();
 			CheckMood();
 			UpdateFetus();
