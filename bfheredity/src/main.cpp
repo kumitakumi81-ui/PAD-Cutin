@@ -3298,6 +3298,7 @@ namespace
 	}
 	RE::TESQuest* Cel3Quest() { return RE::TESForm::LookupByID<RE::TESQuest>(Own(PoolData::kCel3Quest)); }
 	void Cel3Stage(std::int32_t a_stage) { QuestStage(Cel3Quest(), a_stage, { 10, 20, 25 }, 30); Log("celestine 3: stage {}", a_stage); }
+	void HideInsideAnim(RE::FormID a_item);
 	struct CarryState
 	{
 		int  where = 0;  // 0 bag, 1 secret pocket, 2 inside (front), 3 inside (back)
@@ -3344,10 +3345,9 @@ namespace
 				}
 				g_carry.where = b;
 				if (b >= 2) {
-					Fade(2.5f);
-					Face(13, 50, 20);
 					Blush(25.0f);
 					CarryInside(true);
+					HideInsideAnim(Own(PoolData::kWhisperGem));
 					Notify(b == 2 ? "……物陰で、そっと中に収める。冷たい石が、奥で存在を主張する" : "……後ろに、ゆっくりと押し込む。歩くたびに、意識してしまう");
 				} else if (b == 1) {
 					Notify("ローブの裏の隠しポケットに滑り込ませた");
@@ -3707,6 +3707,12 @@ namespace
 	}
 
 	bool g_hideOnly = false;  // the Night Pact: the bottle goes in to be hidden, not used
+	void StartInsert(RE::FormID a_item);
+	void HideInsideAnim(RE::FormID a_item)
+	{
+		g_hideOnly = true;
+		StartInsert(a_item);
+	}
 	void HiddenVialIn(RE::FormID a_item);
 	void StartInsert(RE::FormID a_item)
 	{
@@ -3721,7 +3727,7 @@ namespace
 		const int   pick = static_cast<int>(s_rng() % (pocket ? 3u : 2u));
 		const char* insertAnim = pick == 2 ? "ExtraPocketPullin" : (pick == 1 ? "dse-sgo-insert02-01" : "dse-sgo-insert01-01");
 		const bool  egg = a_item == Own(PoolData::kLiveEgg);
-		const char* held = egg ? "BFHeredity\\AobjChaurusEgg.nif" : "BFHeredity\\AobjSemenBottle.nif";
+		const char* held = egg ? "BFHeredity\\AobjChaurusEgg.nif" : (a_item == Own(PoolData::kWhisperGem) ? "Clutter\\SoulGem\\SoulGemBlack01.nif" : "BFHeredity\\AobjSemenBottle.nif");
 		if (auto anio = dh->LookupForm<RE::TESObjectANIO>(0x8E5, kPlugin)) {
 			anio->SetModel(held);
 		}
@@ -4376,6 +4382,10 @@ namespace
 	void HiddenVialIn(RE::FormID a_item)
 	{
 		auto pc = RE::PlayerCharacter::GetSingleton();
+		if (a_item == Own(PoolData::kWhisperGem)) {
+			Notify("……魂石は、もうどこにも見えない");
+			return;
+		}
 		if (auto item = RE::TESForm::LookupByID<RE::TESBoundObject>(a_item)) {
 			pc->RemoveItem(item, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
 			g_night.vial = a_item;
