@@ -69,6 +69,12 @@ namespace
 		bool          leakReaction = true;      // the moment it starts: she stops short, flinches, glances around, a small gasp
 		float         leakSlowmo = 0.35f;       // the moment it starts: time runs at this speed for half a second (1 = off)
 		bool          leakTrail = true;         // wet trails flowing down the inner thighs while she leaks
+		bool          condomGuard = true;       // a man wearing a TRX condom does not get Beeing Female sperm into her
+		float         condomBreak = 0.03f;      // ...unless it breaks (0 = never)
+		bool          condomCollect = true;     // when he takes the used condom off, what is in it goes into a DNA bottle for her
+		bool          needVial = true;          // collecting takes an empty vial (immersive); without one nothing can be caught
+		float         condomFreshDays = 0.5f;   // a used condom kept without a vial dries out after this many days
+		float         potionVial = 0.5f;        // chance a drunk potion leaves its empty vial behind
 		bool          wombHud = true;           // the womb HUD (cycle, what is inside, whose child) and the floating lines
 		float         hudScale = 1.0f;
 		std::int32_t  hudCorner = 0;            // 0 bottom left, 1 bottom right, 2 top left, 3 top right
@@ -229,6 +235,18 @@ namespace
 				g_settings.leakCamera = b();
 			} else if (key == "bleakreaction") {
 				g_settings.leakReaction = b();
+			} else if (key == "bneedvial") {
+				g_settings.needVial = b();
+			} else if (key == "fcondomfreshdays") {
+				g_settings.condomFreshDays = static_cast<float>(std::atof(val.c_str()));
+			} else if (key == "fpotionvial") {
+				g_settings.potionVial = static_cast<float>(std::atof(val.c_str()));
+			} else if (key == "bcondomguard") {
+				g_settings.condomGuard = b();
+			} else if (key == "fcondombreak") {
+				g_settings.condomBreak = static_cast<float>(std::atof(val.c_str()));
+			} else if (key == "bcondomcollect") {
+				g_settings.condomCollect = b();
 			} else if (key == "bleaktrail") {
 				g_settings.leakTrail = b();
 			} else if (key == "fleakslowmo") {
@@ -1052,6 +1070,54 @@ namespace
 
 	void CollectFrom(RE::Actor* a);
 
+	// ------------------------------------------------------------------ 0.14.6: an empty vial is needed to catch it
+	bool IsEmptyVial(RE::TESBoundObject* a_obj)
+	{
+		if (!a_obj) {
+			return false;
+		}
+		if (a_obj->GetFormID() == Own(PoolData::kEmptyVial)) {
+			return true;
+		}
+		if (!a_obj->Is(RE::FormType::Misc)) {
+			return false;
+		}
+		const std::string n = a_obj->GetName() ? a_obj->GetName() : "";
+		for (const char* k : { "空の小瓶", "空き瓶", "空の瓶", "空瓶", "Empty Bottle", "Empty Vial", "Empty Potion", "empty bottle", "empty vial" }) {
+			if (n.find(k) != std::string::npos) {
+				return true;
+			}
+		}
+		return false;
+	}
+	RE::TESBoundObject* FindEmptyVial()
+	{
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		RE::TESBoundObject* other = nullptr;
+		for (auto& [obj, data] : pc->GetInventory([](RE::TESBoundObject& o) { return o.Is(RE::FormType::Misc); })) {
+			if (data.first > 0 && IsEmptyVial(obj)) {
+				if (obj->GetFormID() == Own(PoolData::kEmptyVial)) {
+					return obj;
+				}
+				other = obj;
+			}
+		}
+		return other;
+	}
+	bool TakeEmptyVial()
+	{
+		auto v = FindEmptyVial();
+		if (!v) {
+			return false;
+		}
+		RE::PlayerCharacter::GetSingleton()->RemoveItem(v, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+		return true;
+	}
+	bool NeedVialMissing()
+	{
+		return g_settings.needVial && !FindEmptyVial();
+	}
+
 	void CollectDna()
 	{
 		auto pick = RE::CrosshairPickData::GetSingleton();
@@ -1076,6 +1142,10 @@ namespace
 		}
 		if (g_settings.maleOnly && base->GetSex() != RE::SEX::kMale) {
 			Notify("男性からのみ採取できます");
+			return;
+		}
+		if (NeedVialMissing()) {
+			Notify("空の小瓶を持っていない。これでは受け止められない");
 			return;
 		}
 		if (g_dnaBusy.exchange(true)) {
@@ -1109,6 +1179,7 @@ namespace
 	}
 
 	float g_virOverride = -1.0f;  // OCum's stored share for the next GiveDnaBF (-1 = ask Beeing Female)
+	bool  g_dnaToPlayer = false;  // the next GiveDnaBF puts the bottle straight into her bag (condom contents)
 
 	void GiveDnaBF(RE::FormID id)
 	{
@@ -1126,6 +1197,10 @@ namespace
 				}
 				const float vir = g_virOverride >= 0.0f ? g_virOverride : (v.IsFloat() ? v.GetFloat() : 1.0f);
 				g_virOverride = -1.0f;
+				if (g_settings.needVial && !TakeEmptyVial()) {
+					Notify("空の小瓶がなく、受け止められなかった");
+					return;
+				}
 				const std::uint8_t tier = vir >= g_settings.virility100 ? 100 : (vir >= g_settings.virility50 ? 50 : 30);
 				// one item per NPC and grade
 				Dna* d = nullptr;
@@ -1157,7 +1232,8 @@ namespace
 				bool dropped = false;
 				if (auto item = RE::TESForm::LookupByID<RE::AlchemyItem>(d->item)) {
 					// the bottle drops at his feet, a little in front of him; the player picks it up
-					if (g_settings.dropBottle) {
+					const bool toPlayer = std::exchange(g_dnaToPlayer, false);
+					if (g_settings.dropBottle && !toPlayer) {
 						if (auto ref = a->PlaceObjectAtMe(item, false)) {
 							const float  h = a->GetAngleZ();
 							RE::NiPoint3 at = a->GetPosition() + RE::NiPoint3{ std::sin(h) * 40.0f, std::cos(h) * 40.0f, 12.0f };
@@ -2419,11 +2495,18 @@ namespace
 	};
 	BalSleepSink g_balSleep;
 
+	void PickUsedCondom(RE::FormID a_ref);
 	class EggSourceSink : public RE::BSTEventSink<RE::TESContainerChangedEvent>, public RE::BSTEventSink<RE::TESDeathEvent>
 	{
 	public:
 		RE::BSEventNotifyControl ProcessEvent(const RE::TESContainerChangedEvent* a_event, RE::BSTEventSource<RE::TESContainerChangedEvent>*) override
 		{
+			if (a_event && a_event->newContainer == 0x14 && a_event->baseObj == Own(PoolData::kUsedCondom)) {
+				auto            r = a_event->reference.get();
+				const RE::FormID rid = r ? r->GetFormID() : 0;
+				SKSE::GetTaskInterface()->AddTask([rid] { PickUsedCondom(rid); });
+				return RE::BSEventNotifyControl::kContinue;
+			}
 			if (a_event && a_event->newContainer == 0x14 && a_event->baseObj == Own(PoolData::kPactLetter) && g_pact.stage == 70) {
 				SKSE::GetTaskInterface()->AddTask([] { PactStage(75); });
 				return RE::BSEventNotifyControl::kContinue;
@@ -2635,6 +2718,11 @@ namespace
 	void SceneCollect(RE::Actor* a, bool a_solo)
 	{
 		if (!g_settings.dna || !a) {
+			return;
+		}
+		LoadSettings(false);
+		if (NeedVialMissing()) {
+			Notify("空の小瓶を持っていない。これでは受け止められない");
 			return;
 		}
 		if (g_dnaBusy.exchange(true)) {
@@ -3147,11 +3235,197 @@ namespace
 		});
 	}
 
+	// ------------------------------------------------------------------ 0.14.6: TRX condoms (any armour from a plugin named "...Condom...")
+	bool IsCondom(RE::TESForm* a_form)
+	{
+		auto arm = a_form ? a_form->As<RE::TESObjectARMO>() : nullptr;
+		auto file = arm ? arm->GetFile(0) : nullptr;
+		if (!file) {
+			return false;
+		}
+		std::string fn(file->GetFilename());
+		std::transform(fn.begin(), fn.end(), fn.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		return fn.find("condom") != std::string::npos;
+	}
+	bool WearsCondom(RE::Actor* a)
+	{
+		if (!a) {
+			return false;
+		}
+		auto inv = a->GetInventory([](RE::TESBoundObject& o) { return o.IsArmor(); });
+		for (auto& [obj, data] : inv) {
+			if (data.second && data.second->IsWorn() && IsCondom(obj)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	struct UsedCondom
+	{
+		float amount = 0.0f;
+		bool  given = false;
+	};
+	std::unordered_map<RE::FormID, UsedCondom> g_usedCondoms;  // men whose condom has her... no: has his seed in it, until it is taken off
+
+	struct DroppedCondom
+	{
+		RE::FormID ref = 0;
+		RE::FormID owner = 0;
+		float      amount = 0.0f;
+	};
+	std::vector<DroppedCondom> g_droppedCondoms;
+	struct HeldCondom
+	{
+		RE::FormID owner = 0;
+		float      amount = 0.0f;
+		float      day = 0.0f;
+	};
+	std::vector<HeldCondom> g_heldCondoms;  // used condoms she keeps (no vial at hand): emptied into one when she has it
+
+	// without a vial she keeps the whole thing, and empties it when she gets one (if it has not dried by then)
+	void KeepCondom(RE::FormID a_owner, float a_amount, bool a_addItem)
+	{
+		if (a_addItem) {
+			if (auto misc = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kUsedCondom))) {
+				RE::PlayerCharacter::GetSingleton()->AddObjectToContainer(misc, nullptr, 1, nullptr);
+			}
+		}
+		g_heldCondoms.push_back({ a_owner, a_amount, static_cast<float>(GameDays()) });
+		Notify("空の小瓶がない……使用済みの避妊具ごと、そっとしまっておいた");
+	}
+
+	void GiveUsedCondom(RE::FormID a_him, bool a_found)
+	{
+		auto it = g_usedCondoms.find(a_him);
+		if (it == g_usedCondoms.end() || it->second.given) {
+			return;
+		}
+		it->second.given = true;
+		const float amount = std::clamp(it->second.amount, 0.05f, 1.0f);
+		g_usedCondoms.erase(it);
+		if (!g_settings.condomCollect || !g_settings.dna) {
+			return;
+		}
+		auto him = RE::TESForm::LookupByID<RE::Actor>(a_him);
+		if (!him || him->IsDead()) {
+			return;
+		}
+		const std::string who = him->GetDisplayFullName() ? him->GetDisplayFullName() : "?";
+		if (a_found) {
+			// he never took it off in front of her: he throws it away where he stands, and she can pick it up
+			if (auto misc = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kUsedCondom))) {
+				if (auto ref = him->PlaceObjectAtMe(misc, false)) {
+					const float  h = him->GetAngleZ();
+					RE::NiPoint3 at = him->GetPosition() + RE::NiPoint3{ std::sin(h + 1.2f) * 35.0f, std::cos(h + 1.2f) * 35.0f, 4.0f };
+					ref->SetPosition(at);
+					g_droppedCondoms.push_back({ ref->GetFormID(), a_him, amount });
+					if (g_droppedCondoms.size() > 16) {
+						g_droppedCondoms.erase(g_droppedCondoms.begin());
+					}
+					Notify(who + "が、使用済みの避妊具を足元に捨てていった");
+					return;
+				}
+			}
+		}
+		if (NeedVialMissing()) {
+			KeepCondom(a_him, amount, true);
+			return;
+		}
+		Notify("……外された避妊具の中身を、こっそり小瓶に移した");
+		g_virOverride = amount;
+		g_dnaToPlayer = true;
+		GiveDnaBF(a_him);
+	}
+
+	// she picks up a thrown-away used condom: what is in it goes into his DNA bottle, the rubber is thrown away
+	void PickUsedCondom(RE::FormID a_ref)
+	{
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		auto misc = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kUsedCondom));
+		auto drop = [pc, misc] {
+			if (misc) {
+				pc->RemoveItem(misc, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+			}
+		};
+		if (g_droppedCondoms.empty()) {
+			drop();
+			Notify("……中身はもう乾いていた");
+			return;
+		}
+		auto it = std::find_if(g_droppedCondoms.begin(), g_droppedCondoms.end(), [a_ref](const DroppedCondom& d) { return a_ref && d.ref == a_ref; });
+		if (it == g_droppedCondoms.end()) {
+			it = std::prev(g_droppedCondoms.end());
+		}
+		const DroppedCondom d = *it;
+		g_droppedCondoms.erase(it);
+		if (!g_settings.condomCollect || !g_settings.dna) {
+			drop();
+			return;
+		}
+		if (NeedVialMissing()) {
+			KeepCondom(d.owner, d.amount, false);  // it is already in her bag
+			return;
+		}
+		drop();
+		Notify("拾った使用済みの避妊具の中身を、小瓶に移した");
+		g_virOverride = d.amount;
+		g_dnaToPlayer = true;
+		GiveDnaBF(d.owner);
+	}
+
+	// called when a new Beeing Female sperm entry (index a_idx, from a_him) appears in her: true = it was caught by his condom
+	bool CondomCatch(RE::Actor* a_him, int a_idx)
+	{
+		if (!g_settings.condomGuard || !a_him || !WearsCondom(a_him)) {
+			return false;
+		}
+		static std::mt19937 s_rng{ std::random_device{}() };
+		const std::string who = a_him->GetDisplayFullName() ? a_him->GetDisplayFullName() : "?";
+		if (std::uniform_real_distribution<float>(0, 1)(s_rng) < g_settings.condomBreak) {
+			Notify("……避妊具が、破れていた");
+			Face(9, 70, 30);
+			Blush(25.0f);
+			Log("condom: {} broke", who);
+			return false;
+		}
+		auto       pc = static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton());
+		const auto him = a_him->GetFormID();
+		// keep how much was in it, then take the entry back out of her
+		CallStatic(
+			"StorageUtil", "FloatListGet",
+			[pc, him, a_idx, who](const RE::BSScript::Variable& v) {
+				const float amount = v.IsFloat() ? v.GetFloat() : 0.6f;
+				CallStatic("StorageUtil", "FormListRemoveAt", nullptr, pc, std::string("FW.SpermName"), static_cast<std::int32_t>(a_idx));
+				CallStatic("StorageUtil", "FloatListRemoveAt", nullptr, pc, std::string("FW.SpermTime"), static_cast<std::int32_t>(a_idx));
+				CallStatic("StorageUtil", "FloatListRemoveAt", nullptr, pc, std::string("FW.SpermAmount"), static_cast<std::int32_t>(a_idx));
+				auto& u = g_usedCondoms[him];
+				u.amount = std::max(u.amount, amount);
+				u.given = false;
+				Log("condom: {} caught it ({:.2f})", who, amount);
+				Notify(who + "は、避妊具の中で果てた");
+				// if he never takes it off (scene ends with it on, he walks away), it is found later
+				Later(90.0f, [him] { GiveUsedCondom(him, true); });
+			},
+			pc, std::string("FW.SpermAmount"), static_cast<std::int32_t>(a_idx));
+		return true;
+	}
+
 	class EquipSink : public RE::BSTEventSink<RE::TESEquipEvent>
 	{
 	public:
 		RE::BSEventNotifyControl ProcessEvent(const RE::TESEquipEvent* a_event, RE::BSTEventSource<RE::TESEquipEvent>*) override
 		{
+			// he takes off a used condom: what is in it goes to her bottle
+			if (a_event && !a_event->equipped && a_event->actor && !a_event->actor->IsPlayerRef()) {
+				const RE::FormID him = a_event->actor->GetFormID();
+				const RE::FormID item = a_event->baseObject;
+				SKSE::GetTaskInterface()->AddTask([him, item] {
+					if (g_usedCondoms.count(him) && IsCondom(RE::TESForm::LookupByID(item))) {
+						GiveUsedCondom(him, false);
+					}
+				});
+				return RE::BSEventNotifyControl::kContinue;
+			}
 			if (!a_event || !a_event->equipped || !a_event->actor || !a_event->actor->IsPlayerRef()) {
 				return RE::BSEventNotifyControl::kContinue;
 			}
@@ -3159,6 +3433,14 @@ namespace
 			SKSE::GetTaskInterface()->AddTask([item] {
 				if (UsePregnancyItem(item)) {
 					return;
+				}
+				if (auto alch = RE::TESForm::LookupByID<RE::AlchemyItem>(item); alch && !alch->IsFood() && !DnaByItem(item) && g_settings.potionVial > 0.0f) {
+					static std::mt19937 s_rng{ std::random_device{}() };
+					if (std::uniform_real_distribution<float>(0, 1)(s_rng) < g_settings.potionVial) {
+						if (auto vial = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kEmptyVial))) {
+							RE::PlayerCharacter::GetSingleton()->AddObjectToContainer(vial, nullptr, 1, nullptr);
+						}
+					}
 				}
 				if (DnaByItem(item) || item == Own(PoolData::kLiveEgg)) {
 					g_pendingDna.push_back(item);  // played once the inventory is closed
@@ -3394,6 +3676,14 @@ namespace
 				CallStatic(
 					"StorageUtil", "FormListGet",
 					[n, was](const RE::BSScript::Variable& f) {
+						// his condom caught it: take it back out before Beeing Female can use it
+						if (was >= 0 && n > was) {
+							auto him = AsForm(f) ? AsForm(f)->As<RE::Actor>() : nullptr;
+							if (CondomCatch(him, n - 1)) {
+								g_lastSperm = n - 1;
+								return;
+							}
+						}
 						const std::string who = FormName(AsForm(f));
 						{
 							std::scoped_lock l(Womb::g_lock);
@@ -3982,9 +4272,36 @@ namespace
 			static_cast<RE::TESForm*>(pc), std::string("FW.CurrentState"), static_cast<std::int32_t>(-1));
 	}
 
+	void CheckHeldCondoms()
+	{
+		if (g_heldCondoms.empty()) {
+			return;
+		}
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		auto misc = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kUsedCondom));
+		const HeldCondom h = g_heldCondoms.front();
+		const bool dried = GameDays() - h.day > g_settings.condomFreshDays;
+		if (!dried && NeedVialMissing()) {
+			return;
+		}
+		g_heldCondoms.erase(g_heldCondoms.begin());
+		if (misc) {
+			pc->RemoveItem(misc, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+		}
+		if (dried) {
+			Notify("……しまっておいた避妊具の中身は、もう乾いてしまっていた");
+			return;
+		}
+		Notify("しまっておいた避妊具の中身を、空の小瓶に移した");
+		g_virOverride = std::clamp(h.amount, 0.05f, 1.0f);
+		g_dnaToPlayer = true;
+		GiveDnaBF(h.owner);
+	}
+
 	void Poll()
 	{
 		if (g_ready) {
+			CheckHeldCondoms();
 			CheckOvulation();
 			CheckGentleDrug();
 			CheckEggs();
