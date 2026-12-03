@@ -1069,6 +1069,7 @@ namespace
 	void             GiveDna(RE::FormID a_id);
 
 	void CollectFrom(RE::Actor* a);
+	RE::FormID Own(std::uint32_t a_local);
 
 	// ------------------------------------------------------------------ 0.14.6: an empty vial is needed to catch it
 	bool IsEmptyVial(RE::TESBoundObject* a_obj)
