@@ -163,6 +163,48 @@
           "valueOptions": { "sourceType": "ModSettingBool" }
         },
         {
+          "id": "bCondomGuard:Scene",
+          "text": "避妊具（TRX）で防ぐ",
+          "type": "toggle",
+          "help": "相手が TRX の避妊具を着けていれば、中で果てても妊娠しない",
+          "valueOptions": { "sourceType": "ModSettingBool" }
+        },
+        {
+          "id": "fCondomBreak:Scene",
+          "text": "避妊具が破れる確率",
+          "type": "slider",
+          "help": "破れると普通に中に入った扱いになる（0 で破れない）",
+          "valueOptions": { "min": 0.0, "max": 0.5, "step": 0.01, "formatString": "{2}", "sourceType": "ModSettingFloat" }
+        },
+        {
+          "id": "bCondomCollect:Scene",
+          "text": "使用済みの中身を採取",
+          "type": "toggle",
+          "help": "相手が使用済みの避妊具を外すと、中身がその人の精液の小瓶になる",
+          "valueOptions": { "sourceType": "ModSettingBool" }
+        },
+        {
+          "id": "bNeedVial:Scene",
+          "text": "採取に空の小瓶が必要",
+          "type": "toggle",
+          "help": "採取するたびに空の小瓶を1本使う。持っていないと受け止められない（精錬炉で精錬マラカイトから作れる。飲んだ薬の瓶も残る）",
+          "valueOptions": { "sourceType": "ModSettingBool" }
+        },
+        {
+          "id": "fCondomFreshDays:Scene",
+          "text": "しまった避妊具が乾くまで（日）",
+          "type": "slider",
+          "help": "瓶がなく避妊具ごとしまったとき、この日数を過ぎると中身は使えなくなる",
+          "valueOptions": { "min": 0.1, "max": 3.0, "step": 0.1, "formatString": "{1}", "sourceType": "ModSettingFloat" }
+        },
+        {
+          "id": "fPotionVial:Scene",
+          "text": "飲んだ薬の瓶が残る確率",
+          "type": "slider",
+          "help": "薬を飲んだあと、空の小瓶が手元に残る確率",
+          "valueOptions": { "min": 0.0, "max": 1.0, "step": 0.05, "formatString": "{2}", "sourceType": "ModSettingFloat" }
+        },
+        {
           "id": "bBlush:Scene",
           "text": "赤面（Blush When Aroused）",
           "type": "toggle",
