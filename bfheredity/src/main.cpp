@@ -2741,6 +2741,70 @@ namespace
 	}
 
 	// the "collect" dialogue line in BFHeredity.esp: when the NPC finishes answering, start collecting from him
+
+	// ------------------------------------------------------------------ 0.15.0: Celestine, chapter 1 "ミッデンの灯"
+	RE::TESQuest* CelQuest() { return RE::TESForm::LookupByID<RE::TESQuest>(Own(PoolData::kCelQuest)); }
+	void CelStage(std::int32_t a_stage)
+	{
+		auto q = CelQuest();
+		if (!q) {
+			return;
+		}
+		if (!q->IsRunning()) {
+			CallMethod(q, "Quest", "Start", nullptr);
+		}
+		const auto prev = static_cast<std::int32_t>(q->GetCurrentStageID());
+		if (prev == 20 && a_stage > 20) {
+			CallMethod(q, "Quest", "SetObjectiveCompleted", nullptr, static_cast<std::int32_t>(20), true);
+		}
+		CallMethod(q, "Quest", "SetCurrentStageID", nullptr, a_stage);
+		if (a_stage == 20) {
+			CallMethod(q, "Quest", "SetObjectiveDisplayed", nullptr, static_cast<std::int32_t>(20), true, true);
+		}
+		if (a_stage == 30) {
+			CallMethod(q, "Quest", "CompleteQuest", nullptr);
+		}
+		Log("celestine: stage {}", a_stage);
+	}
+	// she lives by the Atronach Forge in the Midden; placed once, the first time the player walks in
+	void CheckCelestine()
+	{
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		auto cell = pc ? pc->GetParentCell() : nullptr;
+		if (!cell || cell->GetFormID() != 0x0002BCD7 || pc->IsInCombat()) {  // WinterholdCollegeMidden01
+			return;
+		}
+		auto q = CelQuest();
+		if (!q || q->IsRunning() || q->GetCurrentStageID() != 0) {
+			return;
+		}
+		auto box = RE::TESForm::LookupByID<RE::TESObjectREFR>(0x000CE735);  // dunMiddenAtronachForgeBox, beside the forge
+		if (!box || !box->Is3DLoaded()) {
+			return;
+		}
+		if (PlaceOwn(PoolData::kCelestine, box, 70.0f, -40.0f)) {
+			CelStage(5);
+		}
+	}
+	void CelGive()
+	{
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		auto salts = RE::TESForm::LookupByID<RE::TESBoundObject>(0x0003AD5F);  // Frost Salts
+		auto gold = RE::TESForm::LookupByID<RE::TESBoundObject>(0x0000000F);
+		auto oil = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kCelReward));
+		if (salts) {
+			CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(salts), static_cast<std::int32_t>(1), false,
+				static_cast<RE::TESObjectREFR*>(nullptr));
+		}
+		if (gold) {
+			CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "AddItem", nullptr, static_cast<RE::TESForm*>(gold), static_cast<std::int32_t>(300), false);
+		}
+		if (oil) {
+			CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "AddItem", nullptr, static_cast<RE::TESForm*>(oil), static_cast<std::int32_t>(1), false);
+		}
+		CelStage(30);
+	}
+
 	class TopicSink : public RE::BSTEventSink<RE::TESTopicInfoEvent>
 	{
 	public:
@@ -2756,6 +2820,16 @@ namespace
 			const RE::FormID who = a_event->speakerRef->GetFormID();
 			if (a_event->topicInfoFormID == Own(PoolData::kAssistInfo)) {
 				Later(1.0f, [who] { SceneCollect(RE::TESForm::LookupByID<RE::Actor>(who), false); });
+				return RE::BSEventNotifyControl::kContinue;
+			}
+			if (const auto ci = a_event->topicInfoFormID; ci == Own(PoolData::kCelMeet)) {
+				CelStage(10);
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCelAsk)) {
+				CelStage(20);
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCelGive)) {
+				Later(0.5f, [] { CelGive(); });
 				return RE::BSEventNotifyControl::kContinue;
 			}
 			if (const auto info = a_event->topicInfoFormID; info == Own(PoolData::kBalAsk) || info == Own(PoolData::kBalAsk2)) {
@@ -4309,6 +4383,7 @@ namespace
 			CheckBal();
 			CheckPact();
 			CheckNight();
+			CheckCelestine();
 			UpdateWomb();
 			CheckMood();
 			UpdateFetus();

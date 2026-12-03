@@ -128,5 +128,11 @@ inline constexpr std::uint32_t kLeakFaction = 0x964;
 inline constexpr std::uint32_t kTellInfos[] = {0x8F5, 0x8F6, 0x8F7, 0x8F8};
 inline constexpr std::uint32_t kUsedCondom = 0x971;
 inline constexpr std::uint32_t kEmptyVial = 0x972;
+inline constexpr std::uint32_t kCelQuest = 0x974;
+inline constexpr std::uint32_t kCelestine = 0x975;
+inline constexpr std::uint32_t kCelReward = 0x976;
+inline constexpr std::uint32_t kCelMeet = 0x979;
+inline constexpr std::uint32_t kCelAsk = 0x97F;
+inline constexpr std::uint32_t kCelGive = 0x982;
 inline constexpr std::uint32_t kLeakTrail[] = {0x966, 0x968, 0x96A, 0x96C, 0x96E, 0x970};  // f1 f2 f3 b1 b2 b3
 }
