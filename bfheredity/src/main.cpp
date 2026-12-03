@@ -2598,8 +2598,69 @@ namespace
 	};
 	EggSourceSink g_eggSources;
 
+
+
+	double g_aphUntil = 0.0;  // honey oil worked deep: her own fluid comes with it until then
+
+	// ------------------------------------------------------------------ 0.15.2: aphrodisiacs (worn or drunk by her; never slipped to anyone)
+	void AphOvulationRoll(float a_chance, const char* a_why)
+	{
+		CycleState([a_chance, a_why](int st) {
+			static std::mt19937 s_rng{ std::random_device{}() };
+			if (DrugCanWork(st) && std::uniform_real_distribution<float>(0, 1)(s_rng) < a_chance) {
+				StartOvulation(a_why);
+			}
+		});
+	}
+	void UseAphOil()
+	{
+		auto msg = RE::TESForm::LookupByID(Own(PoolData::kAphOilMsg));
+		if (!msg) {
+			return;
+		}
+		CallMethod(msg, "Message", "Show",
+			[](const RE::BSScript::Variable& v) {
+				switch (v.IsInt() ? v.GetSInt() : 3) {
+				case 0:
+					Blush(10.0f);
+					Notify("指先に取って、薄く塗る。……ほんのり甘い香りがする");
+					break;
+				case 1:
+					Blush(30.0f);
+					Notify("外まわりに、しっかりと塗り広げる。肌が少し火照ってきた");
+					AphOvulationRoll(0.10f, "the honey oil");
+					break;
+				case 2:
+					Blush(60.0f);
+					Notify("……奥まで。じわりと熱が広がって、体の芯が疼く");
+					g_aphUntil = GameDays() + 6.0 / 24.0;
+					AphOvulationRoll(0.30f, "the honey oil (deep)");
+					break;
+				default:
+					if (auto oil = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kAphOil))) {  // put back
+						RE::PlayerCharacter::GetSingleton()->AddObjectToContainer(oil, nullptr, 1, nullptr);
+					}
+					break;
+				}
+			},
+			0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+	}
+	void UseAphDrink()
+	{
+		Blush(40.0f);
+		Notify("甘い蜜酒が喉を落ちていく。……頬が、熱い");
+	}
+
 	bool UsePregnancyItem(RE::FormID a_item)
 	{
+		if (a_item == Own(PoolData::kAphOil)) {
+			Later(0.5f, [] { UseAphOil(); });
+			return true;
+		}
+		if (a_item == Own(PoolData::kAphDrink)) {
+			UseAphDrink();
+			return true;
+		}
 		if (a_item == Own(PoolData::kVermifuge)) {
 			UseVermifuge();
 			return true;
@@ -2929,7 +2990,7 @@ namespace
 			} else if (ci == Own(PoolData::kCelGive)) {
 				Later(0.5f, [] { CelGive(); });
 				return RE::BSEventNotifyControl::kContinue;
-			 else if (ci == Own(PoolData::kCel2Next)) {
+			} else if (ci == Own(PoolData::kCel2Next)) {
 				Cel2Stage(10);
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel2Persuade)) {
@@ -3083,6 +3144,41 @@ namespace
 					return RE::BSEventNotifyControl::kContinue;
 				}
 			}
+			if (const auto ai = a_event->topicInfoFormID; (ai >= Own(PoolData::kAskHonestFirst) && ai <= Own(PoolData::kAskHonestLast)) ||
+															(ai >= Own(PoolData::kAskTradeFirst) && ai <= Own(PoolData::kAskTradeLast)) ||
+															(ai >= Own(PoolData::kAskSeduceFirst) && ai <= Own(PoolData::kAskSeduceLast))) {
+				const bool seduce = ai >= Own(PoolData::kAskSeduceFirst);
+				const bool trade = !seduce && ai >= Own(PoolData::kAskTradeFirst);
+				Later(1.0f, [who, seduce, trade] {
+					LoadSettings(false);
+					auto a = RE::TESForm::LookupByID<RE::Actor>(who);
+					if (!a) {
+						return;
+					}
+					auto pc = RE::PlayerCharacter::GetSingleton();
+					if (trade) {
+						if (auto gold = RE::TESForm::LookupByID<RE::TESBoundObject>(0x0000000F)) {
+							CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(gold), static_cast<std::int32_t>(100), false,
+								static_cast<RE::TESObjectREFR*>(a));
+						}
+					}
+					if (auto fac = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kDonorFaction))) {  // how many times he has given (his lines change from the 3rd time)
+						const auto rank = a->IsInFaction(fac) ? a->GetFactionRank(fac, false) + 1 : 0;
+						if (!a->IsInFaction(fac)) {
+							CallMethod(a, "Actor", "AddToFaction", nullptr, fac);
+						}
+						CallMethod(a, "Actor", "SetFactionRank", nullptr, fac, static_cast<std::int32_t>(std::min(rank, 100)));
+					}
+					if (seduce) {
+						SceneCollect(a, false);
+					} else if (g_settings.soloScene && !a->IsChild()) {
+						SceneCollect(a, true);
+					} else {
+						CollectFrom(a);
+					}
+				});
+				return RE::BSEventNotifyControl::kContinue;
+			}
 			if (!s_info || a_event->topicInfoFormID != s_info) {
 				return RE::BSEventNotifyControl::kContinue;
 			}
@@ -3143,6 +3239,46 @@ namespace
 		std::uint32_t serial = 0;
 	};
 	LeakState g_leak;
+	RE::FormID g_leakOwner = 0;  // whose seed is running out (0 = unknown)
+	// ------------------------------------------------------------------ 0.15.3: catch the drip in an empty vial (fresh, but only a little)
+	void CatchDrip()
+	{
+		if (!g_leak.on || !FindEmptyVial()) {
+			return;
+		}
+		auto msg = RE::TESForm::LookupByID(Own(PoolData::kCatchMsg));
+		if (!msg) {
+			return;
+		}
+		CallMethod(msg, "Message", "Show",
+			[](const RE::BSScript::Variable& v) {
+				if ((v.IsInt() ? v.GetSInt() : 1) != 0) {
+					return;
+				}
+				auto pc = RE::PlayerCharacter::GetSingleton();
+				auto vial = FindEmptyVial();
+				if (!vial) {
+					return;
+				}
+				CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(vial), static_cast<std::int32_t>(1), true,
+					static_cast<RE::TESObjectREFR*>(nullptr));
+				const bool honey = GameDays() < g_aphUntil;
+				if (g_leakOwner) {
+					GiveDna(g_leakOwner);  // his record stays on it
+					Notify(honey ? "小瓶の口を当てて受ける。……白い糸が、透明な蜜に絡んで落ちてくる" : "小瓶の口を当てて受ける。……まだ、温かい");
+				} else if (honey) {
+					Notify("小瓶の口を当てて受ける。……透明な蜜が、とろりと溜まっていく");
+				}
+				if (honey || !g_leakOwner) {
+					if (auto h = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kHoneyVial))) {
+						pc->AddObjectToContainer(h, nullptr, 1, nullptr);
+					}
+				}
+				Blush(15.0f);
+			},
+			0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+	}
+
 
 	// wet trails down the inner thighs: our own skinned meshes whose texture keeps flowing down; a longer one swapped in as it goes on
 	RE::FormID g_trail = 0;
@@ -3330,6 +3466,7 @@ namespace
 		Face(13, 60, 20);  // flustered
 		Blush(20.0f);
 		LeakMoment();
+		Later(3.0f, [] { CatchDrip(); });
 		// the trail starts short and creeps down toward the knees
 		TrailWear(a_kind, 1);
 		Later(std::max(4.0f, a_seconds * 0.25f), [ser, a_kind] {
@@ -3396,6 +3533,7 @@ namespace
 				CarryEggs();
 			} else if (auto d = DnaByItem(a_item)) {
 				InjectDna(*d);
+				g_leakOwner = d->owner;
 				if (g_settings.leakAfterInsert && std::uniform_real_distribution<float>(0, 1)(s_rng) < g_settings.leakChance) {
 					const float wait = std::uniform_real_distribution<float>(25.0f, 70.0f)(s_rng);
 					Later(wait, [] { LeakStart(1, g_settings.leakSeconds); });
@@ -4158,6 +4296,7 @@ namespace
 				const float amount = d->tier >= 100 ? 1.0f : (d->tier >= 50 ? 0.6f : 0.35f);
 				CallMethod(ctrl, "FWController", "AddSperm", nullptr, static_cast<RE::Actor*>(pc), owner, amount);
 			}
+			g_leakOwner = d ? d->owner : 0;
 			g_night.vial = 0;
 			Blush(30.0f);
 			Notify("……走っている間に、小瓶の封が緩んでいた。中身はもう瓶の中にはない");
