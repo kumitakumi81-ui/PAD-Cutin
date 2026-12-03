@@ -3288,6 +3288,13 @@ namespace
 		if (!pc) {
 			return;
 		}
+		for (auto id : PoolData::kLeakTrail4) {
+			if (auto arm = RE::TESForm::LookupByID<RE::TESObjectARMO>(Own(id))) {
+				CallMethod(static_cast<RE::Actor*>(pc), "Actor", "UnequipItem", nullptr, static_cast<RE::TESForm*>(arm), false, true);
+				CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(arm), static_cast<std::int32_t>(99), true,
+					static_cast<RE::TESObjectREFR*>(nullptr));
+			}
+		}
 		for (auto id : PoolData::kLeakTrail) {
 			if (auto arm = RE::TESForm::LookupByID<RE::TESObjectARMO>(Own(id))) {
 				CallMethod(static_cast<RE::Actor*>(pc), "Actor", "UnequipItem", nullptr, static_cast<RE::TESForm*>(arm), false, true);
@@ -3303,8 +3310,14 @@ namespace
 		if (!pc || !g_settings.leakTrail) {
 			return;
 		}
-		const auto idx = (a_kind == 2 ? 3 : 0) + std::clamp(a_stage, 1, 3) - 1;
-		auto       arm = RE::TESForm::LookupByID<RE::TESObjectARMO>(Own(PoolData::kLeakTrail[idx]));
+		bool orc = false;
+		if (auto owner = g_leakOwner ? RE::TESForm::LookupByID<RE::Actor>(g_leakOwner) : nullptr) {
+			if (auto r = owner->GetRace(); r && r->GetFormID() == 0x00013747) {  // OrcRace
+				orc = true;
+			}
+		}
+		const auto idx = (orc ? 8 : 0) + (a_kind == 2 ? 4 : 0) + std::clamp(a_stage, 1, 4) - 1;
+		auto       arm = RE::TESForm::LookupByID<RE::TESObjectARMO>(Own(PoolData::kLeakTrail4[idx]));
 		if (!arm) {
 			return;
 		}
@@ -3477,6 +3490,11 @@ namespace
 		Later(std::max(8.0f, a_seconds * 0.55f), [ser, a_kind] {
 			if (g_leak.on && g_leak.serial == ser) {
 				TrailWear(a_kind, 3);
+			}
+		});
+		Later(std::max(12.0f, a_seconds * 0.8f), [ser, a_kind] {  // down to the ankles
+			if (g_leak.on && g_leak.serial == ser) {
+				TrailWear(a_kind, 4);
 			}
 		});
 		Notify(a_kind == 2 ? "……後ろから、じわりと漏れてくる" : "……脚のあいだを、じわりと伝っていく");
