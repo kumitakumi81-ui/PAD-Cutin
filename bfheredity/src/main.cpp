@@ -2805,6 +2805,104 @@ namespace
 		CelStage(30);
 	}
 
+
+	// ------------------------------------------------------------------ 0.15.1: chapter 2 "禁じられた頁"
+	RE::TESQuest* Cel2Quest() { return RE::TESForm::LookupByID<RE::TESQuest>(Own(PoolData::kCel2Quest)); }
+	void Cel2Stage(std::int32_t a_stage)
+	{
+		auto q = Cel2Quest();
+		if (!q) {
+			return;
+		}
+		if (!q->IsRunning()) {
+			CallMethod(q, "Quest", "Start", nullptr);
+		}
+		const auto prev = static_cast<std::int32_t>(q->GetCurrentStageID());
+		if ((prev == 10 || prev == 20) && a_stage > prev) {
+			CallMethod(q, "Quest", "SetObjectiveCompleted", nullptr, prev, true);
+		}
+		CallMethod(q, "Quest", "SetCurrentStageID", nullptr, a_stage);
+		if (a_stage == 10 || a_stage == 20) {
+			CallMethod(q, "Quest", "SetObjectiveDisplayed", nullptr, a_stage, true, true);
+		}
+		if (a_stage == 30) {
+			CallMethod(q, "Quest", "CompleteQuest", nullptr);
+		}
+		Log("celestine 2: stage {}", a_stage);
+	}
+	RE::Actor* FindLoaded(RE::FormID a_base)
+	{
+		if (auto pl = RE::ProcessLists::GetSingleton()) {
+			for (auto& h : pl->highActorHandles) {
+				auto a = h.get();
+				if (a && a->GetActorBase() && a->GetActorBase()->GetFormID() == a_base) {
+					return a.get();
+				}
+			}
+		}
+		return nullptr;
+	}
+	std::int32_t CountOf(RE::TESObjectREFR* a_ref, RE::TESBoundObject* a_obj)
+	{
+		if (!a_ref || !a_obj) {
+			return 0;
+		}
+		auto inv = a_ref->GetInventoryCounts([a_obj](RE::TESBoundObject& o) { return &o == a_obj; });
+		auto it = inv.find(a_obj);
+		return it == inv.end() ? 0 : it->second;
+	}
+	// Urag keeps the codex on him (so it can be pickpocketed); once it is in the player's bag the objective moves on
+	void CheckCelestine2()
+	{
+		auto q = Cel2Quest();
+		if (!q || static_cast<std::int32_t>(q->GetCurrentStageID()) != 10) {
+			return;
+		}
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		auto codex = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kBloodCodex));
+		if (!codex) {
+			return;
+		}
+		if (CountOf(pc, codex) > 0) {
+			Cel2Stage(20);
+			return;
+		}
+		if (auto urag = FindLoaded(0x0001C193); urag && !urag->IsDead() && CountOf(urag, codex) == 0) {
+			urag->AddObjectToContainer(codex, nullptr, 1, nullptr);
+		}
+	}
+	void UragHandsCodex(bool a_paid)
+	{
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		auto codex = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kBloodCodex));
+		if (auto urag = FindLoaded(0x0001C193); urag && codex && CountOf(urag, codex) > 0) {
+			CallMethod(static_cast<RE::TESObjectREFR*>(urag), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(codex), static_cast<std::int32_t>(1), true,
+				static_cast<RE::TESObjectREFR*>(nullptr));
+		}
+		if (a_paid) {
+			if (auto gold = RE::TESForm::LookupByID<RE::TESBoundObject>(0x0000000F)) {
+				CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(gold), static_cast<std::int32_t>(500), false,
+					static_cast<RE::TESObjectREFR*>(nullptr));
+			}
+		}
+		if (codex) {
+			CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "AddItem", nullptr, static_cast<RE::TESForm*>(codex), static_cast<std::int32_t>(1), false);
+		}
+		Cel2Stage(20);
+	}
+	void Cel2Give()
+	{
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		if (auto codex = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kBloodCodex))) {
+			CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(codex), static_cast<std::int32_t>(1), false,
+				static_cast<RE::TESObjectREFR*>(nullptr));
+		}
+		if (auto gold = RE::TESForm::LookupByID<RE::TESBoundObject>(0x0000000F)) {
+			CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "AddItem", nullptr, static_cast<RE::TESForm*>(gold), static_cast<std::int32_t>(400), false);
+		}
+		Cel2Stage(30);
+	}
+
 	class TopicSink : public RE::BSTEventSink<RE::TESTopicInfoEvent>
 	{
 	public:
@@ -2830,6 +2928,18 @@ namespace
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCelGive)) {
 				Later(0.5f, [] { CelGive(); });
+				return RE::BSEventNotifyControl::kContinue;
+			 else if (ci == Own(PoolData::kCel2Next)) {
+				Cel2Stage(10);
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel2Persuade)) {
+				Later(0.5f, [] { UragHandsCodex(false); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel2Bribe)) {
+				Later(0.5f, [] { UragHandsCodex(true); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel2Give)) {
+				Later(0.5f, [] { Cel2Give(); });
 				return RE::BSEventNotifyControl::kContinue;
 			}
 			if (const auto info = a_event->topicInfoFormID; info == Own(PoolData::kBalAsk) || info == Own(PoolData::kBalAsk2)) {
@@ -4384,6 +4494,7 @@ namespace
 			CheckPact();
 			CheckNight();
 			CheckCelestine();
+			CheckCelestine2();
 			UpdateWomb();
 			CheckMood();
 			UpdateFetus();
