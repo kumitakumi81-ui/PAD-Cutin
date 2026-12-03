@@ -2965,6 +2965,7 @@ namespace
 	}
 
 	void Cel3Stage(std::int32_t a_stage);
+	void Cel45(int a_what);
 	void Cel3Back();
 	void Cel3Give();
 
@@ -2993,6 +2994,39 @@ namespace
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCelGive)) {
 				Later(0.5f, [] { CelGive(); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel6Next)) {
+				Cel45(60);
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel6Give)) {
+				Later(0.5f, [] { Cel45(61); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel7Next)) {
+				Cel45(70);
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel7Give)) {
+				Later(0.5f, [] { Cel45(71); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel4Next)) {
+				Cel45(40);
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel4Mead)) {
+				Later(0.5f, [] { Cel45(41); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel4Wash)) {
+				Later(0.5f, [] { Cel45(42); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel4Give)) {
+				Later(0.5f, [] { Cel45(43); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel5Next)) {
+				Cel45(50);
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel5Win1) || ci == Own(PoolData::kCel5Win2) || ci == Own(PoolData::kCel5Heal)) {
+				Later(0.5f, [] { Cel45(51); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel5Give)) {
+				Later(0.5f, [] { Cel45(53); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel3Next)) {
 				if (auto pocket = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kPocketFaction))) {
@@ -3367,11 +3401,11 @@ namespace
 		}
 		auto pc = RE::PlayerCharacter::GetSingleton();
 		auto gem = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kWhisperGem));
-		auto far = FindLoaded(0x0001C197);  // Faralda at the bridge
-		if (!gem || CountOf(pc, gem) == 0 || !far || far->IsDead()) {
+		auto fara = FindLoaded(0x0001C197);  // Faralda at the bridge
+		if (!gem || CountOf(pc, gem) == 0 || !fara || fara->IsDead()) {
 			return;
 		}
-		const float d = pc->GetPosition().GetDistance(far->GetPosition());
+		const float d = pc->GetPosition().GetDistance(fara->GetPosition());
 		if (d > 4000.0f && (g_carry.asked || g_carry.inspected)) {  // walked away: ask again next time
 			const int keep = g_carry.where;
 			g_carry.asked = g_carry.inspected = false;
@@ -3396,7 +3430,7 @@ namespace
 			const bool found = g_carry.where == 0 || (g_carry.where == 1 && std::uniform_real_distribution<float>(0, 1)(s_rng) < 0.5f);
 			if (found) {
 				CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(gem), static_cast<std::int32_t>(1), true,
-					static_cast<RE::TESObjectREFR*>(far));
+					static_cast<RE::TESObjectREFR*>(fara));
 				Notify(g_carry.where == 1 ? "ファラルダ「……裏地が膨らんでいるわね。出しなさい」" : "ファラルダ「この魂石は何？　大学への持ち込みは認められないわ。預かっておく」");
 				Cel3Stage(25);
 			} else {
@@ -3413,9 +3447,9 @@ namespace
 				static_cast<RE::TESObjectREFR*>(nullptr));
 		}
 		auto gem = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kWhisperGem));
-		auto far = FindLoaded(0x0001C197);
-		if (gem && far && CountOf(far, gem) > 0) {
-			CallMethod(static_cast<RE::TESObjectREFR*>(far), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(gem), static_cast<std::int32_t>(1), true,
+		auto fara = FindLoaded(0x0001C197);
+		if (gem && fara && CountOf(fara, gem) > 0) {
+			CallMethod(static_cast<RE::TESObjectREFR*>(fara), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(gem), static_cast<std::int32_t>(1), true,
 				static_cast<RE::TESObjectREFR*>(pc));
 		} else if (gem) {
 			pc->AddObjectToContainer(gem, nullptr, 1, nullptr);
@@ -3439,6 +3473,109 @@ namespace
 		}
 		CarryReset();
 		Cel3Stage(30);
+	}
+
+
+	// ------------------------------------------------------------------ 0.15.6: chapters 4 and 5
+	void GiveItem(std::uint32_t a_local, std::int32_t a_n)
+	{
+		if (auto it = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(a_local))) {
+			CallMethod(static_cast<RE::TESObjectREFR*>(RE::PlayerCharacter::GetSingleton()), "ObjectReference", "AddItem", nullptr, static_cast<RE::TESForm*>(it), a_n, false);
+		}
+	}
+	void TakeForm(RE::FormID a_id, std::int32_t a_n)
+	{
+		if (auto it = RE::TESForm::LookupByID<RE::TESBoundObject>(a_id)) {
+			CallMethod(static_cast<RE::TESObjectREFR*>(RE::PlayerCharacter::GetSingleton()), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(it), a_n, false,
+				static_cast<RE::TESObjectREFR*>(nullptr));
+		}
+	}
+	void Gold(std::int32_t a_n)
+	{
+		if (auto g = RE::TESForm::LookupByID<RE::TESBoundObject>(0x0000000F)) {
+			CallMethod(static_cast<RE::TESObjectREFR*>(RE::PlayerCharacter::GetSingleton()), "ObjectReference", "AddItem", nullptr, static_cast<RE::TESForm*>(g), a_n, false);
+		}
+	}
+	RE::TESQuest* QuestOf(std::uint32_t a_local) { return RE::TESForm::LookupByID<RE::TESQuest>(Own(a_local)); }
+	void Cel45(int a_what)
+	{
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		auto has = [pc](std::uint32_t l) { auto it = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(l)); return CountOf(pc, it) > 0; };
+		auto q4 = QuestOf(PoolData::kCel4Quest);
+		auto q5 = QuestOf(PoolData::kCel5Quest);
+		switch (a_what) {
+		case 40:
+			QuestStage(q4, 10, { 10, 20 }, 30);
+			break;
+		case 41:  // a mead for a lock of hair
+			TakeForm(0x00034C5D, 1);
+			GiveItem(PoolData::kRanmirHair, 1);
+			[[fallthrough]];
+		case 42:
+			if (a_what == 42) {
+				GiveItem(PoolData::kSweatShirt, 1);
+			}
+			Later(0.5f, [has, q4] {
+				if (has(PoolData::kRanmirHair) && has(PoolData::kSweatShirt)) {
+					QuestStage(q4, 20, { 10, 20 }, 30);
+				}
+			});
+			break;
+		case 43:
+			TakeForm(Own(PoolData::kRanmirHair), 1);
+			TakeForm(Own(PoolData::kSweatShirt), 1);
+			Gold(300);
+			QuestStage(q4, 30, { 10, 20 }, 30);
+			break;
+		case 50:
+			QuestStage(q5, 10, { 10, 20 }, 30);
+			break;
+		case 51:  // he agreed (won the arm wrestle / patched him up): an empty vial is needed
+			if (auto vial = FindEmptyVial()) {
+				TakeForm(vial->GetFormID(), 1);
+				GiveItem(PoolData::kNordBlood, 1);
+				Blush(5.0f);
+				QuestStage(q5, 20, { 10, 20 }, 30);
+			} else {
+				Notify("……空の小瓶がない。血を受けるものを用意してから、もう一度頼もう");
+			}
+			break;
+		case 60:
+			QuestStage(QuestOf(PoolData::kCel6Quest), 10, { 10 }, 30);
+			break;
+		case 61:
+			TakeForm(Own(PoolData::kUsedCondom), 1);
+			Gold(300);
+			QuestStage(QuestOf(PoolData::kCel6Quest), 30, { 10 }, 30);
+			break;
+		case 70:
+			QuestStage(QuestOf(PoolData::kCel7Quest), 10, { 10 }, 30);
+			break;
+		case 71: {  // any filled sample from a Nord man
+			const Dna* pick = nullptr;
+			for (auto& d : g_dna) {
+				auto it = RE::TESForm::LookupByID<RE::TESBoundObject>(d.item);
+				if (d.race == 0x00013746 && d.tier > 0 && it && CountOf(pc, it) > 0) {
+					pick = &d;
+					break;
+				}
+			}
+			if (!pick) {
+				Notify("セレスティーヌ「……これはノルドの種じゃないわ。棚の札を、よく見て」");
+				break;
+			}
+			TakeForm(pick->item, 1);
+			Gold(600);
+			Notify("セレスティーヌ「（小瓶を灯りに透かして）……ふふ、白く濁って、まだ生きてる。" + pick->name + "……いい名前ね」");
+			QuestStage(QuestOf(PoolData::kCel7Quest), 30, { 10 }, 30);
+			break;
+		}
+		case 53:
+			TakeForm(Own(PoolData::kNordBlood), 1);
+			Gold(400);
+			QuestStage(q5, 30, { 10, 20 }, 30);
+			break;
+		}
 	}
 
 	void CatchDrip()
