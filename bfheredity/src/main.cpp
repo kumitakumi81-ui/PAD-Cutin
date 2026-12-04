@@ -6101,10 +6101,19 @@ namespace
 			if (!pl) {
 				return;
 			}
+			// anyone in a SexLab scene, or anyone near the player while she is in a scene, is never touched
+			static RE::TESFaction* s_slAnim = RE::TESDataHandler::GetSingleton()->LookupForm<RE::TESFaction>(0x00E50F, "SexLab.esm");
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			static bool s_pcBusy = false;
+			CallStatic("OActor", "IsInOStim", [](const RE::BSScript::Variable& v) { s_pcBusy = v.IsBool() && v.GetBool(); }, static_cast<RE::Actor*>(pc));
+			const bool pcBusy = s_pcBusy || g_inserting || (s_slAnim && pc && pc->IsInFaction(s_slAnim));
 			std::unordered_map<RE::FormID, float> seen;
 			for (auto& h : pl->highActorHandles) {
 				auto a = h.get();
 				if (!a || a->IsDead() || a->IsPlayerRef() || a->IsPlayerTeammate() || a->IsInCombat() || a->AsActorState()->IsSwimming() || a->GetOccupiedFurniture()) {
+					continue;
+				}
+				if ((s_slAnim && a->IsInFaction(s_slAnim)) || (pcBusy && pc && a->GetPosition().GetDistance(pc->GetPosition()) < 3000.0f)) {
 					continue;
 				}
 				auto base = a->GetActorBase();
@@ -6124,14 +6133,14 @@ namespace
 				const auto id = a->GetFormID();
 				const float since = g_since.contains(id) ? g_since[id] : g_clock;
 				seen[id] = since;
-				if (g_clock - since < 60.0f) {
+				if (g_clock - since < 120.0f) {
 					continue;
 				}
 				seen[id] = g_clock;  // try again in a minute if it did not take
 				CallStatic(
 					"OActor", "IsInOStim",
 					[id](const RE::BSScript::Variable& v) {
-						if (v.IsBool() && v.GetBool()) {
+						if (!v.IsBool() || v.GetBool()) {  // in a scene, or OStim did not answer: leave her be
 							return;
 						}
 						SKSE::GetTaskInterface()->AddTask([id] {
