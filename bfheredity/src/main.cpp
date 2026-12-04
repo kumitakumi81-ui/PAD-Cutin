@@ -3083,6 +3083,9 @@ namespace
 	void FavorDone(RE::FormID a_who);
 	void ShareFrom(RE::FormID a_her);
 	void Dib2(int a_what);
+	void Dib3(int a_what, RE::FormID a_who);
+	void Dib3Start();
+	void Dib3Stage(std::int32_t a_stage);
 	void Cel810Give(int a_ch);
 	RE::TESQuest* QuestOf(std::uint32_t a_local);
 	void QuestStage(RE::TESQuest* q, std::int32_t a_stage, std::initializer_list<std::int32_t> a_objectives, std::int32_t a_done);
@@ -3133,6 +3136,24 @@ namespace
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci >= Own(PoolData::kAskShareFirst) && ci <= Own(PoolData::kAskShareLast)) {
 				Later(0.5f, [who] { ShareFrom(who); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kLys3Start)) {
+				Dib3Start();
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kLys3Report)) {
+				Dib3Stage(30);
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCelianTalk)) {
+				Later(1.0f, [who] { Dib3(0, who); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kHalvarTalk)) {
+				Later(1.0f, [who] { Dib3(1, who); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kZaidTalk)) {
+				Later(0.8f, [who] { Dib3(2, who); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kZaidDrink)) {
+				Later(0.8f, [who] { Dib3(3, who); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kLys2Start)) {
 				Dib2(0);
@@ -5720,6 +5741,7 @@ namespace
 			CheckDibella();
 			CheckCelestine810();
 			CarrierTick();
+			CheckDibella3();
 			if (auto f = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kNoPantiesFaction))) {
 				auto pc = RE::PlayerCharacter::GetSingleton();
 				const bool bare = !WearsPanties();
@@ -6536,21 +6558,21 @@ namespace
 			0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
 	}
 
-	// ---- favours: some men want a small thing first (firewood, ingots, a sweetroll...)
+	// ---- favours: a man asks something of her first, sensual ones (kept in the Favor faction rank)
 	struct Favor
 	{
-		RE::FormID  item;
-		int         n;
+		int         kind;  // 0 her worn panties, 1 come back with nothing underneath, 2 come back with the honey oil on,
+		                   // 3 a vial of her own honey, 4 sit on his lap for a drink, 5 dance for him here
 		const char* what;
 		const char* line;
 	};
 	const Favor kFavors[] = {
-		{ 0x0006F993, 5, "薪を5束", "「薪が切れそうなんだ。5束持ってきてくれたら、その……瓶の件、考えてやる」" },
-		{ 0x0005ACE4, 2, "鉄のインゴットを2本", "「鉄のインゴットが2本足りなくてな。持ってきてくれるなら、礼はする」" },
-		{ 0x000DB5D2, 2, "革を2枚", "「革を2枚。靴を直したいんだ。それと引き換えでどうだ？」" },
-		{ 0x00064B3D, 1, "スイートロール", "「……笑うなよ。スイートロールが食いたい。1個でいい」" },
-		{ 0x00034C5E, 2, "エールを2本", "「喉が渇いた。エールを2本。それで手を打とう」" },
-		{ 0x00034C5D, 1, "ノルドの蜂蜜酒", "「いい蜂蜜酒を1本。それがあれば、頑張れる気がする」" },
+		{ 0, "今履いている下着を、そのまま渡す", "「……その、今履いてるやつ。脱いで、そのままくれないか。温かいうちに」" },
+		{ 1, "下に何も履かずに、また会いに来る", "「次に来る時は……下に何も履かずに来てくれ。それだけでいい」" },
+		{ 2, "蜜の香油を（奥まで）塗ってから会いに来る", "「あの魔女の甘い香油、あるだろ。あれを塗って、匂わせて来てくれ」" },
+		{ 3, "自分の蜜を小瓶に一本、持ってくる", "「……あんた自身の蜜が欲しい。小瓶に一本。交換だ」" },
+		{ 4, "彼の膝に座って、一杯付き合う", "「俺の膝に座って、一杯付き合ってくれ。……それだけで、出そうな気がする」" },
+		{ 5, "ここで一曲、踊って見せる", "「瓶もいいが、まずは目の前で踊ってくれ。ゆっくりな」" },
 	};
 	void FavorAsk(RE::FormID a_who)
 	{
@@ -6560,9 +6582,13 @@ namespace
 			return;
 		}
 		static std::mt19937 s_rng{ std::random_device{}() };
-		const int i = std::uniform_int_distribution<int>(0, static_cast<int>(std::size(kFavors)) - 1)(s_rng);
+		int i = std::uniform_int_distribution<int>(0, static_cast<int>(std::size(kFavors)) - 1)(s_rng);
+		if ((i == 0 && !WearsPanties()) || (i == 1 && !WearsPanties())) {  // nothing to take off / already bare: ask something else
+			i = 4;
+		}
 		CallMethod(a, "Actor", "AddToFaction", nullptr, fac);
 		CallMethod(a, "Actor", "SetFactionRank", nullptr, fac, static_cast<std::int32_t>(i + 1));
+		Blush(8.0f);
 		Notify(std::string(a->GetDisplayFullName() ? a->GetDisplayFullName() : "彼") + kFavors[i].line);
 		Notify(std::string("頼まれごと：") + kFavors[i].what);
 	}
@@ -6579,25 +6605,78 @@ namespace
 			return;
 		}
 		auto pc = RE::PlayerCharacter::GetSingleton();
-		auto it = RE::TESForm::LookupByID<RE::TESBoundObject>(kFavors[i].item);
-		if (!it || CountOf(pc, it) < kFavors[i].n) {
-			Notify(std::string("……まだ足りない。（") + kFavors[i].what + "）");
+		auto collect = [a_who](float a_mul) {
+			Later(1.5f, [a_who, a_mul] {
+				if (auto a = RE::TESForm::LookupByID<RE::Actor>(a_who)) {
+					g_amountMul = a_mul;
+					if (g_settings.soloScene && !a->IsChild()) {
+						SceneCollect(a, true);
+					} else {
+						CollectFrom(a);
+					}
+				}
+			});
+		};
+		switch (kFavors[i].kind) {
+		case 0:
+			if (!WearsPanties()) {
+				Notify("……今は、下着を履いていなかった");
+				return;
+			}
+			if (auto worn = pc->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kModPelvisSecondary)) {
+				CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(worn), static_cast<std::int32_t>(1), true,
+					static_cast<RE::TESObjectREFR*>(a));
+			}
+			Blush(15.0f);
+			Notify("物陰で脱いで、まだ温かい下着を彼の手に。……彼はそれを、大事そうに懐にしまった");
+			collect(1.1f);
+			break;
+		case 1:
+			if (WearsPanties()) {
+				Notify("……まだ下着を履いている。約束は「何も履かずに」だった");
+				return;
+			}
+			Blush(18.0f);
+			Notify("彼の視線が、裾の奥を探るように落ちる。「……本当に、何も」");
+			collect(1.15f);
+			break;
+		case 2:
+			if (RE::Calendar::GetSingleton()->GetDaysPassed() >= g_aphUntil) {
+				Notify("……香油の香りは、もうしない。蜜の香油を「奥まで」塗ってから来ないと");
+				return;
+			}
+			Blush(15.0f);
+			Notify("近づいただけで、彼の喉が鳴った。「……甘い。頭がおかしくなりそうだ」");
+			collect(1.25f);
+			break;
+		case 3: {
+			auto honey = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kHoneyVial));
+			if (!honey || CountOf(pc, honey) < 1) {
+				Notify("……蜜の小瓶を持っていなかった");
+				return;
+			}
+			CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(honey), static_cast<std::int32_t>(1), true,
+				static_cast<RE::TESObjectREFR*>(a));
+			Blush(12.0f);
+			Notify("蜜の小瓶を渡すと、彼は栓を抜いて、そっと香りを確かめた。「……交換だ」");
+			collect(1.1f);
+			break;
+		}
+		case 4:
+			Fade(2.5f);
+			Later(1.5f, [] {
+				Blush(20.0f);
+				Notify("彼の膝の上で、杯を傾ける。太ももに触れる手が、だんだん熱を帯びていく……");
+			});
+			collect(1.2f);
+			break;
+		default:
+			CallMethod(a, "Actor", "RemoveFromFaction", nullptr, fac);
+			Later(1.0f, [a_who] { AskWithShow(a_who, 1); });
 			return;
 		}
-		CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(it), static_cast<std::int32_t>(kFavors[i].n), true,
-			static_cast<RE::TESObjectREFR*>(a));
 		CallMethod(a, "Actor", "RemoveFromFaction", nullptr, fac);
 		DonorCount(a);
-		g_amountMul = 1.0f;
-		Later(1.0f, [a_who] {
-			if (auto a = RE::TESForm::LookupByID<RE::Actor>(a_who)) {
-				if (g_settings.soloScene && !a->IsChild()) {
-					SceneCollect(a, true);
-				} else {
-					CollectFrom(a);
-				}
-			}
-		});
 	}
 
 	// ---- what other couples leave behind: OStim scenes without her
@@ -6834,6 +6913,116 @@ namespace
 				Dib2Stage(50);
 			});
 			break;
+		}
+	}
+
+	// ---- Dibella arc, chapter 3: three candidates, placed by the innkeepers of Solitude, Riften and Falkreath
+	void Dib3Stage(std::int32_t a_stage) { QuestStage(QuestOf(PoolData::kDib3Quest), a_stage, { 10, 20 }, 30); }
+	int  Dib3Mask()
+	{
+		auto g = RE::TESForm::LookupByID<RE::TESGlobal>(Own(PoolData::kDib3Mask));
+		return g ? static_cast<int>(g->value) : 0;
+	}
+	void Dib3Consent(int a_bit, const char* a_line)
+	{
+		auto g = RE::TESForm::LookupByID<RE::TESGlobal>(Own(PoolData::kDib3Mask));
+		auto q = QuestOf(PoolData::kDib3Quest);
+		if (!g || !q) {
+			return;
+		}
+		const int m = static_cast<int>(g->value) | (1 << a_bit);
+		g->value = static_cast<float>(m);
+		Notify(a_line);
+		CallMethod(q, "Quest", "SetObjectiveCompleted", nullptr, 10 + a_bit, true);
+		if (m == 7) {
+			Later(2.0f, [] { Dib3Stage(20); });
+		}
+	}
+	void Dib3Start()
+	{
+		Dib3Stage(10);
+		if (auto q = QuestOf(PoolData::kDib3Quest)) {
+			CallMethod(q, "Quest", "SetObjectiveDisplayed", nullptr, 11, true, false);
+			CallMethod(q, "Quest", "SetObjectiveDisplayed", nullptr, 12, true, false);
+		}
+	}
+	void CheckDibella3()
+	{
+		if (StageOf(PoolData::kDib3Quest) != 10) {
+			return;
+		}
+		struct Spot
+		{
+			RE::FormID    keeper;
+			std::uint32_t npc;
+			int           bit;
+		};
+		static const Spot kSpots[] = { { 0x00013266, PoolData::kBard, 0 }, { 0x00013365, PoolData::kSmith, 1 }, { 0x00013655, PoolData::kMerc, 2 } };
+		const int mask = Dib3Mask();
+		for (auto& s : kSpots) {
+			if (mask & (1 << s.bit)) {
+				continue;
+			}
+			auto keeper = FindLoaded(s.keeper);
+			if (keeper && !keeper->IsDead() && !FindLoaded(Own(s.npc))) {
+				PlaceOwn(s.npc, keeper, 140.0f, 90.0f);
+			}
+		}
+	}
+	void Dib3(int a_what, RE::FormID a_who)
+	{
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		switch (a_what) {
+		case 0:  // Celian sings
+			if (auto msg = RE::TESForm::LookupByID(Own(PoolData::kCelianMsg))) {
+				CallMethod(msg, "Message", "Show",
+					[](const RE::BSScript::Variable& v) {
+						if ((v.IsInt() ? v.GetSInt() : 0) == 0) {
+							Dib3Consent(0, "セリアン「……ありがとう。君にそう言われると、本当にいい歌だった気がする。いいよ、女神の夜に行こう」");
+						} else {
+							Dib3Consent(0, "セリアン「……甘すぎる、か。ははっ、正直な人だ。そういう人の頼みなら、断れないな」");
+						}
+					},
+					0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+			}
+			break;
+		case 1:  // Halvar grieves
+			if (auto msg = RE::TESForm::LookupByID(Own(PoolData::kHalvarMsg))) {
+				CallMethod(msg, "Message", "Show",
+					[](const RE::BSScript::Variable& v) {
+						if ((v.IsInt() ? v.GetSInt() : 0) == 0) {
+							Fade(2.0f);
+							Dib3Consent(1, "……長い沈黙のあと、ハルヴァルがぽつりと言った。「……ありがとう。女神の夜か。あいつも、笑って許すだろう」");
+						} else {
+							Dib3Consent(1, "ハルヴァル「……そうだな。あいつは、俺が腐っていくのを一番嫌がった。……行こう」");
+						}
+					},
+					0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+			}
+			break;
+		case 2: {  // Zaid: arm wrestling
+			auto av = pc->AsActorValueOwner();
+			const float skill = std::max(av->GetActorValue(RE::ActorValue::kOneHanded), av->GetActorValue(RE::ActorValue::kTwoHanded));
+			Fade(1.5f);
+			if (skill >= 40.0f) {
+				Later(1.5f, [] { Dib3Consent(2, "……卓が軋み、ザイードの拳が倒れた。「……っ、やるな。いいだろう、女神の夜とやらに付き合ってやる」"); });
+			} else {
+				Later(1.5f, [] { Notify("……ザイードの腕はびくともしなかった。「出直してこい。……それとも、酒でもおごるか？」（片手か両手の武器が40あれば勝てそうだ）"); });
+			}
+			break;
+		}
+		case 3: {  // Zaid: a drink instead
+			auto gold = RE::TESForm::LookupByID<RE::TESBoundObject>(0x0000000F);
+			if (!gold || CountOf(pc, gold) < 200) {
+				Notify("……200G 持っていなかった");
+				break;
+			}
+			CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(gold), static_cast<std::int32_t>(200), false,
+				static_cast<RE::TESObjectREFR*>(RE::TESForm::LookupByID<RE::Actor>(a_who)));
+			Fade(2.0f);
+			Later(1.5f, [] { Dib3Consent(2, "ザイード「……ふう、いい酒だった。わかった、女神の夜に行く。ただし、俺を選ばなかったら、もう一杯だ」"); });
+			break;
+		}
 		}
 	}
 
