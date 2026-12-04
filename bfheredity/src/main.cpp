@@ -1179,6 +1179,8 @@ namespace
 		});
 	}
 
+	double g_aphUntil = 0.0;  // honey oil worked deep: her own fluid comes with it until then
+	float  g_amountMul = 1.0f;  // how the sample was asked for changes how much comes out (strip dance > panties > plain ask)
 	float g_virOverride = -1.0f;  // OCum's stored share for the next GiveDnaBF (-1 = ask Beeing Female)
 	bool  g_dnaToPlayer = false;  // the next GiveDnaBF puts the bottle straight into her bag (condom contents)
 
@@ -1196,8 +1198,13 @@ namespace
 				if (!a) {
 					return;
 				}
-				const float vir = g_virOverride >= 0.0f ? g_virOverride : (v.IsFloat() ? v.GetFloat() : 1.0f);
+				float vir = g_virOverride >= 0.0f ? g_virOverride : (v.IsFloat() ? v.GetFloat() : 1.0f);
 				g_virOverride = -1.0f;
+				float mul = std::exchange(g_amountMul, 1.0f);
+				if (RE::Calendar::GetSingleton()->GetDaysPassed() < g_aphUntil) {
+					mul *= 1.2f;  // heat in the air: he gives more
+				}
+				vir *= mul;
 				if (g_settings.needVial && !TakeEmptyVial()) {
 					Notify("空の小瓶がなく、受け止められなかった");
 					return;
@@ -1250,6 +1257,7 @@ namespace
 				CallStatic("StorageUtil", "SetFloatValue", nullptr, a, std::string("FW.LastSexTime"), d->lastDay);
 				Log("DNA collected: {:08X} virility {:.2f} -> {}  {}", id, vir, tier, d->name);
 				Notify(dropped ? d->name + "の瓶が足元に落ちた" : d->name + "を採取しました");
+				Notify(tier >= 100 ? "量：たっぷり。瓶の口まで白く満ちている" : tier >= 50 ? "量：ふつう。瓶の半分ほど" : "量：少なめ。底に溜まる程度");
 			},
 			a);
 		if (!ok) {
@@ -2600,7 +2608,6 @@ namespace
 
 
 
-	double g_aphUntil = 0.0;  // honey oil worked deep: her own fluid comes with it until then
 
 	// ------------------------------------------------------------------ 0.15.2: aphrodisiacs (worn or drunk by her; never slipped to anyone)
 	void AphOvulationRoll(float a_chance, const char* a_why)
@@ -2777,6 +2784,51 @@ namespace
 	}
 
 	// a_solo: he does it himself in a SexLab / OStim scene (so OStrands, OCum, 3D CumFX and the like draw it); else the player helps
+	// panties handed over, or a strip dance in front of him: he gives more the more he is shown
+	void AskWithShow(RE::FormID a_who, bool a_strip)
+	{
+		LoadSettings(false);
+		auto a = RE::TESForm::LookupByID<RE::Actor>(a_who);
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		if (!a || !pc) {
+			return;
+		}
+		if (auto fac = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kDonorFaction))) {
+			const auto rank = a->IsInFaction(fac) ? a->GetFactionRank(fac, false) + 1 : 0;
+			if (!a->IsInFaction(fac)) {
+				CallMethod(a, "Actor", "AddToFaction", nullptr, fac);
+			}
+			CallMethod(a, "Actor", "SetFactionRank", nullptr, fac, static_cast<std::int32_t>(std::min(rank, 100)));
+		}
+		if (!a_strip) {
+			// the underwear she has on (slot 52) goes to him; without any, she hands over the thin cloth under her clothes
+			if (auto worn = pc->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kModPelvisSecondary)) {
+				CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(worn), static_cast<std::int32_t>(1), true,
+					static_cast<RE::TESObjectREFR*>(a));
+			}
+			Blush(12.0f);
+			Notify("脱いだばかりの下着を、彼の手に握らせた。……まだ、温かい");
+			g_amountMul = 1.0f;
+			CollectFrom(a);
+			return;
+		}
+		// strip dance: clothes off, a dance from Let's Dance Again while he watches and finishes into the vial
+		CallMethod(pc, "Actor", "UnequipItemSlot", nullptr, static_cast<std::int32_t>(32));
+		static const char* kDances[] = { "lda004", "lda017", "lda020", "lda024", "lda016" };
+		static std::mt19937 s_rng{ std::random_device{}() };
+		const char* dance = kDances[std::uniform_int_distribution<int>(0, 4)(s_rng)];
+		const bool danced = Anim(pc, dance);
+		Blush(20.0f);
+		Notify(danced ? "服を一枚ずつ落としながら、彼の前で腰を揺らす……視線が肌に貼りつく" : "服を落として、彼の前でゆっくり体を揺らす……視線が肌に貼りつく");
+		g_amountMul = 1.3f;
+		CollectFrom(a);
+		Later(g_settings.collectSeconds + 1.5f, [] {
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			Anim(pc, "IdleForceDefaultState");
+			Notify("……服を着直すのを忘れずに");
+		});
+	}
+
 	void SceneCollect(RE::Actor* a, bool a_solo)
 	{
 		if (!g_settings.dna || !a) {
@@ -2986,6 +3038,7 @@ namespace
 			}();
 			const RE::FormID who = a_event->speakerRef->GetFormID();
 			if (a_event->topicInfoFormID == Own(PoolData::kAssistInfo)) {
+				g_amountMul = 1.2f;  // her hands help
 				Later(1.0f, [who] { SceneCollect(RE::TESForm::LookupByID<RE::Actor>(who), false); });
 				return RE::BSEventNotifyControl::kContinue;
 			}
@@ -3230,6 +3283,7 @@ namespace
 															(ai >= Own(PoolData::kAskSeduceFirst) && ai <= Own(PoolData::kAskSeduceLast))) {
 				const bool seduce = ai >= Own(PoolData::kAskSeduceFirst);
 				const bool trade = !seduce && ai >= Own(PoolData::kAskTradeFirst);
+				g_amountMul = seduce ? 1.5f : 0.8f;  // directly > a plain ask or a paid one
 				Later(1.0f, [who, seduce, trade] {
 					LoadSettings(false);
 					auto a = RE::TESForm::LookupByID<RE::Actor>(who);
@@ -3258,6 +3312,11 @@ namespace
 						CollectFrom(a);
 					}
 				});
+				return RE::BSEventNotifyControl::kContinue;
+			}
+			if (const auto ai = a_event->topicInfoFormID; (ai >= Own(PoolData::kAskPantsFirst) && ai <= Own(PoolData::kAskPantsLast)) || (ai >= Own(PoolData::kAskStripFirst) && ai <= Own(PoolData::kAskStripLast))) {
+				const bool strip = ai >= Own(PoolData::kAskStripFirst);
+				Later(1.0f, [who, strip] { AskWithShow(who, strip); });
 				return RE::BSEventNotifyControl::kContinue;
 			}
 			if (!s_info || a_event->topicInfoFormID != s_info) {
