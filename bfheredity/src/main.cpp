@@ -6318,6 +6318,7 @@ namespace
 		};
 		Rec g_rec;
 		std::atomic<std::uint32_t> g_sceneFlags{ 0 };   // current scene of the player's thread
+		std::atomic_int g_insideKind{ 0 };  // 0.18.4: 1 front / 2 back, finished inside this scene
 		std::atomic<std::uint32_t> g_threadFlags{ 0 };  // everything seen in this thread
 		enum : std::uint32_t { kOral = 1, kVag = 2, kAnal = 4, kThigh = 8 };
 
@@ -6435,13 +6436,45 @@ namespace
 			if (f & kVag) ++g_rec.front;
 			if (f & kAnal) ++g_rec.rear, g_rec.lastRear = GameDays();
 			if (f & kThigh) ++g_rec.sumata;
+			// 0.18.4: finished inside -> a while after the scene it starts running back out (closed-legs walk, drip, wet trails)
+			if (const int kind = g_insideKind.exchange(0); kind && g_settings.leakAfterInsert) {
+				static std::mt19937 rng{ std::random_device{}() };
+				const float wait = std::uniform_real_distribution<float>(12.0f, 40.0f)(rng);
+				Later(wait, [kind] { LeakStart(kind, g_settings.leakSeconds); });
+			}
 		}
-		void PartnerClimax()
+		void PartnerClimax(RE::FormID a_who)
 		{
 			const auto f = g_sceneFlags.load();
 			if (f & kOral) ++g_rec.lipsRecv;
 			else if (f & kAnal) ++g_rec.rearRecv;
 			else if (f & kVag) ++g_rec.frontRecv;
+			if (!(f & (kVag | kAnal)) || (f & kOral)) {
+				return;
+			}
+			auto a = RE::TESForm::LookupByID<RE::Actor>(a_who);
+			if (!a) {
+				return;
+			}
+			bool sheathed = false;  // he wore a condom: nothing stays inside
+			auto inv = a->GetInventory([](RE::TESBoundObject& o) { return o.IsArmor(); });
+			for (auto& [obj, data] : inv) {
+				if (data.second && data.second->IsWorn() && IsCondom(obj)) {
+					sheathed = true;
+					break;
+				}
+			}
+			if (sheathed) {
+				return;
+			}
+			const bool anal = (f & kAnal) && !(f & kVag);
+			g_insideKind = anal ? 2 : 1;
+			g_leakOwner = a_who;
+			// the look of it on her right away (OCum's overlay, if installed)
+			if (auto om = g_settings.useOCum ? RE::TESDataHandler::GetSingleton()->LookupForm<RE::TESQuest>(0xF38, "OCum.esp") : nullptr) {
+				CallMethod(om, "OCumMaleScript", anal ? "ApplyCumAnal" : "ApplyCumVaginal", nullptr, static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()),
+					static_cast<std::int32_t>(2), static_cast<std::int32_t>(0));
+			}
 		}
 		void CountCondom() { ++g_rec.condom; }
 		void Tick()
@@ -6812,7 +6845,22 @@ namespace
 				g_stuck = 0;
 				return;
 			}
-			if (cm->IsMovementControlsEnabled()) {
+			// 0.18.4: attack / draw stuck too (fighting controls off, or the graph still thinks we're synced) — not just walking
+			if (g_clock - g_endedAt == 3.0f) {
+				CallStatic("OActor", "IsInOStim", [](const RE::BSScript::Variable& v) {
+					if (v.IsBool() && !v.GetBool()) {
+						if (auto pc = RE::PlayerCharacter::GetSingleton(); pc && !pc->IsInCombat() && !pc->IsOnMount()) {
+							bool synced = false;
+							pc->GetGraphVariableBool("bIsSynced", synced);
+							if (synced) {
+								pc->NotifyAnimationGraph("IdleForceDefaultState");
+								Log("unstick: graph still synced after the scene; reset to default state");
+							}
+						}
+					}
+				}, static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()));
+			}
+			if (cm->IsMovementControlsEnabled() && cm->IsFightingControlsEnabled() && cm->IsActivateControlsEnabled()) {
 				g_stuck = 0;
 				return;
 			}
@@ -8219,7 +8267,7 @@ namespace
 				if (a->IsPlayerRef()) {
 					SKSE::GetTaskInterface()->AddTask([] { ++Body::g_rec.climax; });
 				} else {
-					SKSE::GetTaskInterface()->AddTask([] { Body::PartnerClimax(); });
+					SKSE::GetTaskInterface()->AddTask([id = a->GetFormID()] { Body::PartnerClimax(id); });
 				}
 			}
 			if (!a || a->IsPlayerRef() || tid == 0) {
