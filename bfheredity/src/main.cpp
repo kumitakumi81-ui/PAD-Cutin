@@ -1126,6 +1126,7 @@ namespace
 		CollectFrom(ref ? ref->As<RE::Actor>() : nullptr);
 	}
 
+	float  g_amountMul = 1.0f;  // how the sample was asked for changes how much comes out (strip dance > panties > plain ask)
 	void CollectFrom(RE::Actor* a)
 	{
 		if (!g_settings.dna) {
@@ -1164,23 +1165,26 @@ namespace
 			auto a = RE::TESForm::LookupByID<RE::Actor>(id);
 			g_collecting = false;
 			Voice(a, Heat::kHot);
-			GiveDna(id);
 			if (anim) {
 				Anim(a, "dse-sgo-wanking01-03");
 			}
-			Later(anim ? 2.5f : 0.5f, [id, anim] {
+			const float mul = std::exchange(g_amountMul, 1.0f);  // keep this ask's amount until the bottle is made
+			Later(anim ? 2.5f : 0.5f, [id, anim, mul] {
 				auto a = RE::TESForm::LookupByID<RE::Actor>(id);
 				if (anim) {
 					Anim(a, "IdleForceDefaultState");
 				}
 				HoldNpc(a, false);
-				g_dnaBusy = false;
+				Later(1.5f, [id, mul] {  // only once it is over does the bottle appear
+					g_amountMul = mul;
+					GiveDna(id);
+					g_dnaBusy = false;
+				});
 			});
 		});
 	}
 
 	double g_aphUntil = 0.0;  // honey oil worked deep: her own fluid comes with it until then
-	float  g_amountMul = 1.0f;  // how the sample was asked for changes how much comes out (strip dance > panties > plain ask)
 	float g_virOverride = -1.0f;  // OCum's stored share for the next GiveDnaBF (-1 = ask Beeing Female)
 	bool  g_dnaToPlayer = false;  // the next GiveDnaBF puts the bottle straight into her bag (condom contents)
 
@@ -2703,14 +2707,41 @@ namespace
 		});
 	}
 
+	RE::FormID g_assistCondom = 0;  // the condom she gave him for this scene (0 = none)
+	bool       IsCondom(RE::TESForm* a_form);
+	void       GiveUsedCondom(RE::FormID a_him, bool a_found);
+	bool       HasUsedCondom(RE::FormID a_him);
 	void AssistDone(RE::FormID a_npc)
 	{
 		Log("assist: scene over, collecting from {:08X}", a_npc);
-		GiveDna(a_npc);
-		g_dnaBusy = false;
+		const float mul = std::exchange(g_amountMul, 1.0f);
+		const RE::FormID condom = std::exchange(g_assistCondom, 0);
+		// wait a moment after the scene: the bottle appears once it is really over (and other mods have finished with the climax)
+		Later(3.0f, [a_npc, mul, condom] {
+			auto him = RE::TESForm::LookupByID<RE::Actor>(a_npc);
+			if (condom) {
+				auto c = RE::TESForm::LookupByID(condom);
+				if (him && c && HasUsedCondom(a_npc)) {
+					Notify("彼が、使い終わった避妊具をそっと外して手渡してくれた");
+					g_amountMul = mul;
+					CallMethod(him, "Actor", "UnequipItem", nullptr, c, false, true);  // the equip event empties it into her bottle
+				} else {
+					if (him && c) {
+						CallMethod(him, "Actor", "UnequipItem", nullptr, c, false, true);
+					}
+					Notify("……避妊具の中には、何も残っていなかった");
+				}
+				g_dnaBusy = false;
+				return;
+			}
+			g_amountMul = mul;
+			GiveDna(a_npc);
+			g_dnaBusy = false;
+		});
 	}
 
 	bool g_sceneOral = false;  // the next assist scene is by mouth
+	bool g_sceneVaginal = false;  // the next assist scene is with her (he wears the condom she gave him)
 	bool StartSceneOStim(RE::Actor* a_npc, bool a_solo)
 	{
 		if (!RE::TESDataHandler::GetSingleton()->LookupModByName("OStim.esp")) {
@@ -2753,7 +2784,7 @@ namespace
 					},
 					actors, scene, static_cast<RE::TESObjectREFR*>(nullptr));
 			},
-			actors, std::string(a_solo ? "malemasturbation" : (std::exchange(g_sceneOral, false) ? "blowjob" : "handjob")));
+			actors, std::string(a_solo ? "malemasturbation" : (std::exchange(g_sceneVaginal, false) ? "vaginalsex" : std::exchange(g_sceneOral, false) ? "blowjob" : "handjob")));
 		return true;
 	}
 
@@ -2780,7 +2811,7 @@ namespace
                 });
             },
             a_solo ? a_npc : static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()), a_solo ? none : a_npc, none, none, none, none, std::string("BFHCollect"),
-            std::string(a_solo ? "Masturbation" : (std::exchange(g_sceneOral, false) ? "Blowjob" : "Handjob")));
+            std::string(a_solo ? "Masturbation" : (std::exchange(g_sceneVaginal, false) ? "Vaginal" : std::exchange(g_sceneOral, false) ? "Blowjob" : "Handjob")));
 		return ok;
 	}
 
@@ -3043,6 +3074,7 @@ namespace
 
 	void Cel3Stage(std::int32_t a_stage);
 	void Cel45(int a_what);
+	void AskWithCondom(RE::FormID a_who);
 	void Dib1Stage(std::int32_t a_stage);
 	void ShelfStart();
 	void ShelfGive();
@@ -3350,6 +3382,10 @@ namespace
 					g_sceneOral = true;
 					SceneCollect(a, false);
 				});
+				return RE::BSEventNotifyControl::kContinue;
+			}
+			if (const auto ai = a_event->topicInfoFormID; ai >= Own(PoolData::kAskCondomFirst) && ai <= Own(PoolData::kAskCondomLast)) {
+				Later(1.0f, [who] { AskWithCondom(who); });
 				return RE::BSEventNotifyControl::kContinue;
 			}
 			if (const auto ai = a_event->topicInfoFormID; ai >= Own(PoolData::kAskBareFirst) && ai <= Own(PoolData::kAskBareLast)) {
@@ -4173,6 +4209,48 @@ namespace
 		}
 		return false;
 	}
+	// she hands him one of her condoms: he wears it, they do it, and afterwards he gives her what is in it
+	void AskWithCondom(RE::FormID a_who)
+	{
+		auto a = RE::TESForm::LookupByID<RE::Actor>(a_who);
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		if (!a || !pc) {
+			return;
+		}
+		RE::TESBoundObject* condom = nullptr;
+		auto inv = pc->GetInventory([](RE::TESBoundObject& o) { return o.IsArmor(); });
+		for (auto& [obj, data] : inv) {
+			if (data.first > 0 && IsCondom(obj) && !(data.second && data.second->IsWorn())) {
+				condom = obj;
+				break;
+			}
+		}
+		if (!condom) {
+			Notify("……避妊具を持っていなかった");
+			return;
+		}
+		if (g_dnaBusy.load()) {
+			return;
+		}
+		DonorCount(a);
+		CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(condom), static_cast<std::int32_t>(1), true,
+			static_cast<RE::TESObjectREFR*>(a));
+		const RE::FormID cid = condom->GetFormID();
+		Blush(10.0f);
+		Notify("避妊具を手渡すと、彼は少し照れながら着けた");
+		Later(1.0f, [a_who, cid] {
+			auto a = RE::TESForm::LookupByID<RE::Actor>(a_who);
+			auto c = RE::TESForm::LookupByID(cid);
+			if (!a || !c) {
+				return;
+			}
+			CallMethod(a, "Actor", "EquipItem", nullptr, c, true, true);
+			g_amountMul = 1.3f;  // the real thing, kept whole in the rubber
+			g_assistCondom = cid;
+			g_sceneVaginal = true;
+			SceneCollect(a, false);
+		});
+	}
 	struct UsedCondom
 	{
 		float amount = 0.0f;
@@ -4187,6 +4265,7 @@ namespace
 		float      amount = 0.0f;
 	};
 	std::vector<DroppedCondom> g_droppedCondoms;
+	bool HasUsedCondom(RE::FormID a_him) { return g_usedCondoms.count(a_him) > 0; }
 	struct HeldCondom
 	{
 		RE::FormID owner = 0;
