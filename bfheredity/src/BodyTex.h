@@ -7,4 +7,5 @@ namespace BodyTex
 	std::wstring              UserDir();                       // %Downloads%\BFH_体の画像 (created if missing)
 	std::vector<std::wstring> List();                          // image files in UserDir()
 	bool                      Exists(const std::wstring& a_path);
+	bool                      Size(const std::wstring& a_path, int& a_w, int& a_h);  // after Get() loaded it
 }

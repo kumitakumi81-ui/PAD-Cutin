@@ -18,6 +18,8 @@ namespace BodyTex
 		std::mutex                                                    g_lock;
 		std::unordered_map<std::wstring, ID3D11ShaderResourceView*> g_cache;
 		std::unordered_set<std::wstring>                              g_failed;
+		std::unordered_map<std::wstring, std::pair<int, int>>         g_size;
+		int                                                           g_lastW = 0, g_lastH = 0;
 
 		ID3D11ShaderResourceView* Load(const std::wstring& a_path)
 		{
@@ -40,6 +42,7 @@ namespace BodyTex
 				UINT w = 0, h = 0;
 				cvt->GetSize(&w, &h);
 				if (!w || !h || w > 8192 || h > 8192) break;
+				g_lastW = static_cast<int>(w), g_lastH = static_cast<int>(h);
 				std::vector<std::uint8_t> px(static_cast<std::size_t>(w) * h * 4);
 				if (FAILED(cvt->CopyPixels(nullptr, w * 4, static_cast<UINT>(px.size()), px.data()))) break;
 				D3D11_TEXTURE2D_DESC d{};
@@ -81,6 +84,7 @@ namespace BodyTex
 		auto srv = Load(a_path);
 		if (srv) {
 			g_cache[a_path] = srv;
+			g_size[a_path] = { g_lastW, g_lastH };
 		} else {
 			g_failed.insert(a_path);
 		}
@@ -95,6 +99,7 @@ namespace BodyTex
 			g_cache.erase(it);
 		}
 		g_failed.erase(a_path);
+		g_size.erase(a_path);
 	}
 
 	std::wstring UserDir()
@@ -137,5 +142,14 @@ namespace BodyTex
 	{
 		std::error_code ec;
 		return !a_path.empty() && std::filesystem::exists(a_path, ec);
+	}
+
+	bool Size(const std::wstring& a_path, int& a_w, int& a_h)
+	{
+		std::scoped_lock l(g_lock);
+		auto it = g_size.find(a_path);
+		if (it == g_size.end()) return false;
+		a_w = it->second.first, a_h = it->second.second;
+		return a_w > 0 && a_h > 0;
 	}
 }

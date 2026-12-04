@@ -6377,9 +6377,15 @@ namespace
 			const float R = r * s;
 			KKMenu::AddCircleFilled(dl, c, R + 10 * s, Cl(240, 150, 180, 0.18f), 48);
 			const auto& p = g_pic[part];
-			if (auto tex = BodyTex::Get(PathOf(part))) {
-				const float h = 0.5f / std::max(p.zoom, 0.1f);
-				KKMenu::AddImageRounded(dl, tex, V2{ c.x - R, c.y - R }, V2{ c.x + R, c.y + R }, V2{ 0.5f + p.x - h, 0.5f + p.y - h }, V2{ 0.5f + p.x + h, 0.5f + p.y + h }, 0xFFFFFFFF, R);
+			const auto path = PathOf(part);
+			if (auto tex = BodyTex::Get(path)) {
+				// keep the picture's shape: the circle shows a square cut from it (the short side), then zoomed
+				int iw = 1, ih = 1;
+				BodyTex::Size(path, iw, ih);
+				const float side = static_cast<float>(std::min(iw, ih));
+				const float hu = 0.5f * side / static_cast<float>(iw) / std::max(p.zoom, 0.1f);
+				const float hv = 0.5f * side / static_cast<float>(ih) / std::max(p.zoom, 0.1f);
+				KKMenu::AddImageRounded(dl, tex, V2{ c.x - R, c.y - R }, V2{ c.x + R, c.y + R }, V2{ 0.5f + p.x - hu, 0.5f + p.y - hv }, V2{ 0.5f + p.x + hu, 0.5f + p.y + hv }, 0xFFFFFFFF, R);
 			} else {
 				KKMenu::AddCircleFilled(dl, c, R, Cl(28, 20, 26, 0.9f), 48);
 			}
@@ -6420,8 +6426,12 @@ namespace
 			const V2 c{ 640 * s, 380 * s };
 			const float R = 250 * s;
 			KKMenu::AddCircleFilled(dl, c, R + 16 * s, Cl(240, 150, 180, 0.15f), 64);
-			if (auto tex = BodyTex::Get(PathOf(kWomb))) {
-				KKMenu::AddImageRounded(dl, tex, V2{ c.x - R, c.y - R }, V2{ c.x + R, c.y + R }, V2{ 0, 0 }, V2{ 1, 1 }, 0xFFFFFFFF, R);
+			if (const auto path = PathOf(kWomb); auto tex = BodyTex::Get(path)) {
+				int iw = 1, ih = 1;
+				BodyTex::Size(path, iw, ih);
+				const float side = static_cast<float>(std::min(iw, ih));
+				const float hu = 0.5f * side / static_cast<float>(iw), hv = 0.5f * side / static_cast<float>(ih);
+				KKMenu::AddImageRounded(dl, tex, V2{ c.x - R, c.y - R }, V2{ c.x + R, c.y + R }, V2{ 0.5f - hu, 0.5f - hv }, V2{ 0.5f + hu, 0.5f + hv }, 0xFFFFFFFF, R);
 			}
 			KKMenu::AddCircle(dl, c, R, Cl(250, 215, 225, 0.95f), 3.0f, 64);
 			const float t = static_cast<float>(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
