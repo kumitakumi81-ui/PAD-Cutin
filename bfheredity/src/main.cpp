@@ -3078,6 +3078,11 @@ namespace
 	void Cel3Stage(std::int32_t a_stage);
 	void Cel45(int a_what);
 	void AskWithCondom(RE::FormID a_who);
+	void Propose(RE::FormID a_who);
+	void FavorAsk(RE::FormID a_who);
+	void FavorDone(RE::FormID a_who);
+	void ShareFrom(RE::FormID a_her);
+	void Dib2(int a_what);
 	void Cel810Give(int a_ch);
 	RE::TESQuest* QuestOf(std::uint32_t a_local);
 	void QuestStage(RE::TESQuest* q, std::int32_t a_stage, std::initializer_list<std::int32_t> a_objectives, std::int32_t a_done);
@@ -3119,6 +3124,30 @@ namespace
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel6Give)) {
 				Later(0.5f, [] { Cel45(61); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kAskFavor)) {
+				Later(0.5f, [who] { FavorAsk(who); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kAskFavorDone)) {
+				Later(0.5f, [who] { FavorDone(who); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci >= Own(PoolData::kAskShareFirst) && ci <= Own(PoolData::kAskShareLast)) {
+				Later(0.5f, [who] { ShareFrom(who); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kLys2Start)) {
+				Dib2(0);
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kLys2Oil)) {
+				Later(0.8f, [] { Dib2(1); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kLys2Dance)) {
+				Later(0.8f, [] { Dib2(2); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kLys2Skin)) {
+				Later(0.8f, [] { Dib2(3); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kLys2Oath)) {
+				Later(0.8f, [] { Dib2(4); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel11Next)) {
 				QuestStage(QuestOf(PoolData::kCel11Quest), 10, { 10, 20, 25 }, 30);
@@ -3414,8 +3443,11 @@ namespace
 						}
 						CallMethod(a, "Actor", "SetFactionRank", nullptr, fac, static_cast<std::int32_t>(std::min(rank, 100)));
 					}
+					static std::mt19937 s_prng{ std::random_device{}() };
 					if (seduce) {
 						SceneCollect(a, false);
+					} else if (std::uniform_real_distribution<float>(0, 1)(s_prng) < 0.35f) {
+						Propose(who);  // "a vial, sure... but how about..."
 					} else if (g_settings.soloScene && !a->IsChild()) {
 						SceneCollect(a, true);
 					} else {
@@ -5687,6 +5719,7 @@ namespace
 			CheckCelestine3();
 			CheckDibella();
 			CheckCelestine810();
+			CarrierTick();
 			if (auto f = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kNoPantiesFaction))) {
 				auto pc = RE::PlayerCharacter::GetSingleton();
 				const bool bare = !WearsPanties();
@@ -6440,6 +6473,370 @@ namespace
 		}
 	}
 
+	// ------------------------------------------------------------------ 0.16.3
+	// ---- he proposes something himself when asked for a plain vial
+	void Propose(RE::FormID a_who)
+	{
+		auto a = RE::TESForm::LookupByID<RE::Actor>(a_who);
+		if (!a) {
+			return;
+		}
+		struct P
+		{
+			std::uint32_t msg;
+			int           kind;  // 0 dance 1 panties 2 bare 3 mouth 4 hand
+		};
+		std::vector<P> c{ { PoolData::kPropDance, 0 }, { PoolData::kPropMouth, 3 }, { PoolData::kPropHand, 4 } };
+		c.push_back(WearsPanties() ? P{ PoolData::kPropPants, 1 } : P{ PoolData::kPropBare, 2 });
+		static std::mt19937 s_rng{ std::random_device{}() };
+		const P pick = c[std::uniform_int_distribution<std::size_t>(0, c.size() - 1)(s_rng)];
+		auto msg = RE::TESForm::LookupByID(Own(pick.msg));
+		if (!msg) {
+			CollectFrom(a);
+			return;
+		}
+		CallMethod(msg, "Message", "Show",
+			[a_who, pick](const RE::BSScript::Variable& v) {
+				const int b = v.IsInt() ? v.GetSInt() : 1;
+				auto a = RE::TESForm::LookupByID<RE::Actor>(a_who);
+				if (!a) {
+					return;
+				}
+				if (b != 0) {
+					Notify("……「瓶だけでいいの」と首を振ると、彼は少し残念そうに笑った");
+					g_amountMul = 0.8f;
+					if (g_settings.soloScene && !a->IsChild()) {
+						SceneCollect(a, true);
+					} else {
+						CollectFrom(a);
+					}
+					return;
+				}
+				switch (pick.kind) {
+				case 0:
+					AskWithShow(a_who, 1);
+					break;
+				case 1:
+					AskWithShow(a_who, 0);
+					break;
+				case 2:
+					AskWithShow(a_who, 2);
+					break;
+				case 3:
+					g_amountMul = 1.4f;
+					g_sceneOral = true;
+					SceneCollect(a, false);
+					break;
+				default:
+					g_amountMul = 1.2f;
+					SceneCollect(a, false);
+					break;
+				}
+			},
+			0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+	}
+
+	// ---- favours: some men want a small thing first (firewood, ingots, a sweetroll...)
+	struct Favor
+	{
+		RE::FormID  item;
+		int         n;
+		const char* what;
+		const char* line;
+	};
+	const Favor kFavors[] = {
+		{ 0x0006F993, 5, "薪を5束", "「薪が切れそうなんだ。5束持ってきてくれたら、その……瓶の件、考えてやる」" },
+		{ 0x0005ACE4, 2, "鉄のインゴットを2本", "「鉄のインゴットが2本足りなくてな。持ってきてくれるなら、礼はする」" },
+		{ 0x000DB5D2, 2, "革を2枚", "「革を2枚。靴を直したいんだ。それと引き換えでどうだ？」" },
+		{ 0x00064B3D, 1, "スイートロール", "「……笑うなよ。スイートロールが食いたい。1個でいい」" },
+		{ 0x00034C5E, 2, "エールを2本", "「喉が渇いた。エールを2本。それで手を打とう」" },
+		{ 0x00034C5D, 1, "ノルドの蜂蜜酒", "「いい蜂蜜酒を1本。それがあれば、頑張れる気がする」" },
+	};
+	void FavorAsk(RE::FormID a_who)
+	{
+		auto a = RE::TESForm::LookupByID<RE::Actor>(a_who);
+		auto fac = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kFavorFaction));
+		if (!a || !fac) {
+			return;
+		}
+		static std::mt19937 s_rng{ std::random_device{}() };
+		const int i = std::uniform_int_distribution<int>(0, static_cast<int>(std::size(kFavors)) - 1)(s_rng);
+		CallMethod(a, "Actor", "AddToFaction", nullptr, fac);
+		CallMethod(a, "Actor", "SetFactionRank", nullptr, fac, static_cast<std::int32_t>(i + 1));
+		Notify(std::string(a->GetDisplayFullName() ? a->GetDisplayFullName() : "彼") + kFavors[i].line);
+		Notify(std::string("頼まれごと：") + kFavors[i].what);
+	}
+	void FavorDone(RE::FormID a_who)
+	{
+		auto a = RE::TESForm::LookupByID<RE::Actor>(a_who);
+		auto fac = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kFavorFaction));
+		if (!a || !fac || !a->IsInFaction(fac)) {
+			return;
+		}
+		const int i = a->GetFactionRank(fac, false) - 1;
+		if (i < 0 || i >= static_cast<int>(std::size(kFavors))) {
+			CallMethod(a, "Actor", "RemoveFromFaction", nullptr, fac);
+			return;
+		}
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		auto it = RE::TESForm::LookupByID<RE::TESBoundObject>(kFavors[i].item);
+		if (!it || CountOf(pc, it) < kFavors[i].n) {
+			Notify(std::string("……まだ足りない。（") + kFavors[i].what + "）");
+			return;
+		}
+		CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(it), static_cast<std::int32_t>(kFavors[i].n), true,
+			static_cast<RE::TESObjectREFR*>(a));
+		CallMethod(a, "Actor", "RemoveFromFaction", nullptr, fac);
+		DonorCount(a);
+		g_amountMul = 1.0f;
+		Later(1.0f, [a_who] {
+			if (auto a = RE::TESForm::LookupByID<RE::Actor>(a_who)) {
+				if (g_settings.soloScene && !a->IsChild()) {
+					SceneCollect(a, true);
+				} else {
+					CollectFrom(a);
+				}
+			}
+		});
+	}
+
+	// ---- what other couples leave behind: OStim scenes without her
+	struct Carrier
+	{
+		RE::FormID owner;
+		double     day;
+	};
+	std::unordered_map<RE::FormID, Carrier> g_carriers;  // a woman who just took a man's seed (an NPC scene) -> whose, when
+	bool WornCondom(RE::Actor* a, RE::TESForm** a_out)
+	{
+		auto inv = a->GetInventory([](RE::TESBoundObject& o) { return o.IsArmor(); });
+		for (auto& [obj, data] : inv) {
+			if (data.second && data.second->IsWorn() && IsCondom(obj)) {
+				if (a_out) {
+					*a_out = obj;
+				}
+				return true;
+			}
+		}
+		return false;
+	}
+	void OnNpcOrgasm(RE::FormID a_him, int a_tid)
+	{
+		auto him = RE::TESForm::LookupByID<RE::Actor>(a_him);
+		if (!him || him->IsPlayerRef() || him->IsChild()) {
+			return;
+		}
+		auto base = him->GetActorBase();
+		if (!base || base->GetSex() != RE::SEX::kMale) {
+			return;
+		}
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		const float dist = pc->GetPosition().GetDistance(him->GetPosition());
+		const std::string name = him->GetDisplayFullName() ? him->GetDisplayFullName() : "?";
+		if (WornCondom(him, nullptr)) {
+			// a little later, he throws the used one away where he stands
+			Later(5.0f, [a_him, name, dist] {
+				auto him = RE::TESForm::LookupByID<RE::Actor>(a_him);
+				auto misc = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kUsedCondom));
+				if (!him || !misc) {
+					return;
+				}
+				if (auto ref = him->PlaceObjectAtMe(misc, false)) {
+					const float h = him->GetAngleZ();
+					ref->SetPosition(him->GetPosition() + RE::NiPoint3{ std::sin(h + 1.2f) * 35.0f, std::cos(h + 1.2f) * 35.0f, 4.0f });
+					g_droppedCondoms.push_back({ ref->GetFormID(), a_him, 0.8f });
+					if (g_droppedCondoms.size() > 16) {
+						g_droppedCondoms.erase(g_droppedCondoms.begin());
+					}
+					if (dist < 2500.0f) {
+						Notify(name + "が、使い終わった避妊具を足元に捨てていった");
+					}
+				}
+			});
+			return;
+		}
+		// no condom: the woman with him carries it for a while
+		CallStatic("OThread", "GetActor", [a_him, a_tid, name, dist](const RE::BSScript::Variable& v0) {
+			auto first = AsForm(v0) ? AsForm(v0)->As<RE::Actor>() : nullptr;
+			CallStatic("OThread", "GetActor", [a_him, first, name, dist](const RE::BSScript::Variable& v1) {
+				auto second = AsForm(v1) ? AsForm(v1)->As<RE::Actor>() : nullptr;
+				RE::Actor* her = nullptr;
+				for (auto c : { first, second }) {
+					if (c && c->GetFormID() != a_him && !c->IsPlayerRef() && c->GetActorBase() && c->GetActorBase()->GetSex() == RE::SEX::kFemale) {
+						her = c;
+					}
+				}
+				auto fac = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kCarrierFaction));
+				if (!her || !fac) {
+					return;
+				}
+				g_carriers[her->GetFormID()] = { a_him, GameDays() };
+				CallMethod(her, "Actor", "AddToFaction", nullptr, fac);
+				if (dist < 2500.0f) {
+					Notify(std::string(her->GetDisplayFullName() ? her->GetDisplayFullName() : "彼女") + "の中に、" + name + "の種が残っている……");
+				}
+			}, a_tid, static_cast<std::int32_t>(1));
+		}, a_tid, static_cast<std::int32_t>(0));
+	}
+	void ShareFrom(RE::FormID a_her)
+	{
+		auto her = RE::TESForm::LookupByID<RE::Actor>(a_her);
+		auto it = g_carriers.find(a_her);
+		auto fac = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kCarrierFaction));
+		if (her && fac) {
+			CallMethod(her, "Actor", "RemoveFromFaction", nullptr, fac);
+		}
+		if (it == g_carriers.end()) {
+			Notify("……もう、ほとんど残っていなかった");
+			return;
+		}
+		const RE::FormID owner = it->second.owner;
+		g_carriers.erase(it);
+		if (NeedVialMissing()) {
+			return;
+		}
+		Fade(2.0f);
+		Later(1.5f, [owner] {
+			Blush(15.0f);
+			Notify("物陰で、彼女の中に残っていたものを、小瓶にそっと受けた");
+			g_amountMul = 0.6f;
+			g_dnaToPlayer = true;
+			GiveDna(owner);
+		});
+	}
+	void CarrierTick()
+	{
+		auto fac = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kCarrierFaction));
+		const double now = GameDays();
+		for (auto it = g_carriers.begin(); it != g_carriers.end();) {
+			if (now - it->second.day > 0.15) {  // a few hours: it is gone
+				if (auto her = RE::TESForm::LookupByID<RE::Actor>(it->first); her && fac) {
+					CallMethod(her, "Actor", "RemoveFromFaction", nullptr, fac);
+				}
+				it = g_carriers.erase(it);
+			} else {
+				++it;
+			}
+		}
+	}
+	class OrgasmSink : public RE::BSTEventSink<SKSE::ModCallbackEvent>
+	{
+	public:
+		RE::BSEventNotifyControl ProcessEvent(const SKSE::ModCallbackEvent* a_ev, RE::BSTEventSource<SKSE::ModCallbackEvent>*) override
+		{
+			if (!a_ev || a_ev->eventName != "ostim_actor_orgasm" || !a_ev->sender) {
+				return RE::BSEventNotifyControl::kContinue;
+			}
+			auto a = a_ev->sender->As<RE::Actor>();
+			const int tid = static_cast<int>(a_ev->numArg);
+			if (!a || a->IsPlayerRef() || tid == 0) {  // thread 0 is always the player's
+				return RE::BSEventNotifyControl::kContinue;
+			}
+			const RE::FormID id = a->GetFormID();
+			SKSE::GetTaskInterface()->AddTask([id, tid] { OnNpcOrgasm(id, tid); });
+			return RE::BSEventNotifyControl::kContinue;
+		}
+	};
+	OrgasmSink g_orgasmSink;
+
+	// ---- Dibella arc, chapter 2: the handmaid's trials
+	int g_dib2Score = 0;
+	void Dib2Stage(std::int32_t a_stage) { QuestStage(QuestOf(PoolData::kDib2Quest), a_stage, { 10, 20, 30, 40 }, 50); }
+	void Dib2(int a_what)
+	{
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		switch (a_what) {
+		case 0:
+			g_dib2Score = 0;
+			Dib2Stage(10);
+			break;
+		case 1:
+			if (auto msg = RE::TESForm::LookupByID(Own(PoolData::kOil2Msg))) {
+				CallMethod(msg, "Message", "Show",
+					[](const RE::BSScript::Variable& v) {
+						const int b = v.IsInt() ? v.GetSInt() : 2;
+						Blush(10.0f);
+						if (b == 0) {
+							g_dib2Score += 2;
+							Notify("リュシア「……ん。いい手ね。女神も、きっとそう言うわ」");
+						} else if (b == 1) {
+							g_dib2Score += 1;
+							Notify("リュシア「っ……少し強いけれど、悪くないわ」");
+						} else {
+							Notify("リュシア「……女神は、焦る手を好まないわ。でも、合格にしてあげる」");
+						}
+						Dib2Stage(20);
+					},
+					0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+			}
+			break;
+		case 2: {  // the prayer dance: five bells, press Shift on each
+			Anim(pc, "lda016");
+			Notify("……リュシアの手拍子に合わせて、ゆっくりと舞い始める。鈴が鳴ったら、Shift を");
+			auto hits = std::make_shared<int>(0);
+			for (int k = 0; k < 5; ++k) {
+				Later(2.5f + 2.5f * k, [hits, k] {
+					Notify("♪ 鈴");
+					const bool already = Shime::g_shift.load();
+					auto got = std::make_shared<bool>(false);
+					for (int j = 1; j <= 7; ++j) {
+						Later(0.1f * j, [hits, got, already] {
+							if (!*got && Shime::g_shift.load() && !already) {
+								*got = true;
+								++*hits;
+							}
+						});
+					}
+					if (k == 4) {
+						Later(1.5f, [hits] {
+							Anim(RE::PlayerCharacter::GetSingleton(), "IdleForceDefaultState");
+							g_dib2Score += *hits >= 4 ? 2 : (*hits >= 2 ? 1 : 0);
+							Notify(*hits >= 4 ? "リュシア「……見事。鈴の音が、あなたの体から鳴っているみたいだった」" :
+							       *hits >= 2 ? "リュシア「悪くないわ。奉納の夜までに、もう少し」" :
+							                    "リュシア「……ふふ、鈴よりあなたの方が先に鳴っていたわね」");
+							Notify(std::format("鈴：{}／5", *hits));
+							Dib2Stage(30);
+						});
+					}
+				});
+			}
+			break;
+		}
+		case 3:
+			if (auto msg = RE::TESForm::LookupByID(Own(PoolData::kSkin2Msg))) {
+				CallMethod(msg, "Message", "Show",
+					[](const RE::BSScript::Variable& v) {
+						if ((v.IsInt() ? v.GetSInt() : 1) != 0) {
+							Notify("リュシア「いいのよ。心が決まったら、また」");
+							return;
+						}
+						Fade(3.0f);
+						Later(1.5f, [] { Notify("リュシア「息は、吐きながら受け入れるの。……そう、吸う時に、きゅっと」"); });
+						Later(5.0f, [] { Notify("リュシア「声は抑えなくていいわ。女神には、届かせるものだから」"); });
+						Later(8.5f, [] {
+							Blush(20.0f);
+							g_dib2Score += 1;
+							Notify("リュシア「……今の声、女神にも届いたかしら」");
+							Dib2Stage(40);
+						});
+					},
+					0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+			}
+			break;
+		case 4:
+			Fade(2.5f);
+			Later(2.0f, [] {
+				Blush(15.0f);
+				Notify("「この身を女神の侍女として捧げ、宿る命の道を照らします」――下腹部に、淡い金色の花の紋がふわりと浮かんだ");
+				GiveItem(PoolData::kBell, 1);
+				Gold(500);
+				Notify(std::format("侍女の試し：{}点（奉納の夜の鈴が{}）", g_dib2Score, g_dib2Score >= 4 ? "やさしくなる" : "ふつう"));
+				Dib2Stage(50);
+			});
+			break;
+		}
+	}
+
 	// ------------------------------------------------------------------ startup
 	void OnMessage(SKSE::MessagingInterface::Message* a_msg)
 	{
@@ -6462,6 +6859,9 @@ namespace
 			}).detach();
 			BuildSlots();
 			BuildDna();
+			if (auto src = SKSE::GetModCallbackEventSource()) {
+				src->AddEventSink(&g_orgasmSink);
+			}
 			if (auto input = RE::BSInputDeviceManager::GetSingleton()) {
 				input->AddEventSink(&Shime::g_input);
 			}
