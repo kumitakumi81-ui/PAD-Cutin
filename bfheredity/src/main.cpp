@@ -2966,6 +2966,9 @@ namespace
 
 	void Cel3Stage(std::int32_t a_stage);
 	void Cel45(int a_what);
+	void Dib1Stage(std::int32_t a_stage);
+	void ShelfStart();
+	void ShelfGive();
 	void Cel3Back();
 	void Cel3Give();
 
@@ -3000,6 +3003,21 @@ namespace
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel6Give)) {
 				Later(0.5f, [] { Cel45(61); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel7Dibella)) {
+				Dib1Stage(5);
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kLysMeet)) {
+				Dib1Stage(20);
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kLysAsk)) {
+				Dib1Stage(30);
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kShelfStart)) {
+				ShelfStart();
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kShelfGive)) {
+				Later(0.5f, [] { ShelfGive(); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel7Next)) {
 				Cel45(70);
@@ -3575,6 +3593,116 @@ namespace
 			Gold(400);
 			QuestStage(q5, 30, { 10, 20 }, 30);
 			break;
+		}
+	}
+
+	// ---- Dibella arc, chapter 1: Lysia appears by the shrine in the Temple of Dibella
+	void Dib1Stage(std::int32_t a_stage) { QuestStage(QuestOf(PoolData::kDib1Quest), a_stage, { 5, 10, 20 }, 30); }
+	void CheckDibella()
+	{
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		auto cell = pc ? pc->GetParentCell() : nullptr;
+		if (!cell || cell->GetFormID() != 0x00016DF3 || pc->IsInCombat()) {  // MarkarthTempleofDibella
+			return;
+		}
+		auto q = QuestOf(PoolData::kDib1Quest);
+		if (!q) {
+			return;
+		}
+		const auto st = static_cast<std::int32_t>(q->GetCurrentStageID());
+		if (st >= 10) {
+			return;
+		}
+		auto shrine = RE::TESForm::LookupByID<RE::TESObjectREFR>(0x00107D8F);  // ShrineofDibella
+		if (!shrine || !shrine->Is3DLoaded()) {
+			return;
+		}
+		if (PlaceOwn(PoolData::kLysia, shrine, -90.0f, 60.0f)) {
+			Dib1Stage(10);
+		}
+	}
+
+	// ---- side quest "空いた棚の札": 3 samples each from four human races
+	struct ShelfRace
+	{
+		RE::FormID  race;
+		std::uint32_t glob;
+		const char* name;
+		const char* line;
+	};
+	const ShelfRace kShelf[4] = {
+		{ 0x00013746, PoolData::kShelfNord, "ノルド", "……北の血。荒っぽいけれど、強い" },
+		{ 0x00013744, PoolData::kShelfImperial, "インペリアル", "……帝都の血。どこにでも馴染む、器用な血ね" },
+		{ 0x00013741, PoolData::kShelfBreton, "ブレトン", "……ブレトン。人とエルフのあいだ。魔力の匂いがする" },
+		{ 0x00013748, PoolData::kShelfRedguard, "レッドガード", "……砂漠の血。熱いわ、瓶越しでも" },
+	};
+	void ShelfGive()
+	{
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		auto q = QuestOf(PoolData::kShelfQuest);
+		if (!q) {
+			return;
+		}
+		int given = 0, done = 0;
+		std::string said;
+		for (int i = 0; i < 4; ++i) {
+			auto g = RE::TESForm::LookupByID<RE::TESGlobal>(Own(kShelf[i].glob));
+			if (!g) {
+				continue;
+			}
+			int have = static_cast<int>(g->value);
+			for (auto& d : g_dna) {
+				if (have >= 3) {
+					break;
+				}
+				auto it = RE::TESForm::LookupByID<RE::TESBoundObject>(d.item);
+				if (d.race != kShelf[i].race || d.tier <= 0 || !it) {
+					continue;
+				}
+				while (have < 3 && CountOf(pc, it) > 0) {
+					TakeForm(d.item, 1);
+					++have;
+					++given;
+					if (said.empty()) {
+						said = kShelf[i].line;
+					}
+				}
+			}
+			g->value = static_cast<float>(have);
+			CallMethod(q, "Quest", "UpdateCurrentInstanceGlobal", nullptr, g);
+			if (have >= 3) {
+				++done;
+				CallMethod(q, "Quest", "SetObjectiveCompleted", nullptr, 10 + i, true);
+			}
+		}
+		if (given == 0) {
+			Notify("セレスティーヌ「……空いている札の瓶は、まだ持っていないみたいね。ノルド、インペリアル、ブレトン、レッドガード。男の種よ」");
+			return;
+		}
+		Gold(150 * given);
+		Notify("セレスティーヌ「（小瓶を札の前に並べながら）" + said + "」");
+		if (done == 4) {
+			Later(2.0f, [q] {
+				Gold(1000);
+				GiveItem(PoolData::kCelReward, 3);
+				CallMethod(q, "Quest", "SetCurrentStageID", nullptr, 100);
+				CallMethod(q, "Quest", "CompleteQuest", nullptr);
+				Notify("セレスティーヌ「……きれい。四つの札が全部埋まった。あなたがいなければ、何年かかったかしら」");
+			});
+		}
+	}
+	void ShelfStart()
+	{
+		auto q = QuestOf(PoolData::kShelfQuest);
+		if (!q) {
+			return;
+		}
+		QuestStage(q, 10, {}, 100);
+		for (int i = 0; i < 4; ++i) {
+			if (auto g = RE::TESForm::LookupByID<RE::TESGlobal>(Own(kShelf[i].glob))) {
+				CallMethod(q, "Quest", "UpdateCurrentInstanceGlobal", nullptr, g);
+			}
+			CallMethod(q, "Quest", "SetObjectiveDisplayed", nullptr, 10 + i, true, true);
 		}
 	}
 
@@ -5000,6 +5128,7 @@ namespace
 			CheckCelestine();
 			CheckCelestine2();
 			CheckCelestine3();
+			CheckDibella();
 			UpdateWomb();
 			CheckMood();
 			UpdateFetus();
