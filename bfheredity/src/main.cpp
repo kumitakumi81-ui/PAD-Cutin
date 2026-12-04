@@ -3086,6 +3086,8 @@ namespace
 	void Dib3(int a_what, RE::FormID a_who);
 	void Dib3Start();
 	void Dib3Stage(std::int32_t a_stage);
+	void CarrierTick();
+	void CheckDibella3();
 	void Cel810Give(int a_ch);
 	RE::TESQuest* QuestOf(std::uint32_t a_local);
 	void QuestStage(RE::TESQuest* q, std::int32_t a_stage, std::initializer_list<std::int32_t> a_objectives, std::int32_t a_done);
