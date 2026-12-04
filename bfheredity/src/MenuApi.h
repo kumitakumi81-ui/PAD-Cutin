@@ -18,6 +18,33 @@ namespace KKMenu
 		return m;
 	}
 
+	// The framework's font atlas only bakes ImGui's Japanese range (common kanji + kana). Spell the few characters this
+	// plugin uses that fall outside it in kana / plain marks, so nothing turns into "?".
+	inline const char* J(const char* a_text)
+	{
+		if (!a_text) return a_text;
+		static const std::pair<const char*, const char*> kMap[] = {
+			{ "媚", "び" }, { "烙", "らく" }, { "疼", "うず" }, { "煽", "あお" }, { "覗", "のぞ" }, { "軋", "きし" },
+			{ "剃", "そ" }, { "叩", "たた" }, { "噛", "か" }, { "囁", "ささや" }, { "娼", "しょう" }, { "繋", "つな" },
+			{ "腿", "もも" }, { "蝋", "ろう" }, { "跪", "ひざまず" }, { "錨", "いかり" }, { "頬", "ほお" }, { "頷", "うなず" },
+			{ "★", "＊" }, { "☆", "・" }, { "♪", "〜" }, { "…", "..." }, { "―", "ー" }, { "●", "・" }, { "○", "・" }
+		};
+		bool hit = false;
+		for (auto& [from, to] : kMap) {
+			if (std::strstr(a_text, from)) { hit = true; break; }
+		}
+		if (!hit) return a_text;
+		thread_local std::string ring[16];
+		thread_local int         slot = 0;
+		std::string&             out = ring[slot++ & 15];
+		out = a_text;
+		for (auto& [from, to] : kMap) {
+			const std::size_t fl = std::strlen(from), tl = std::strlen(to);
+			for (std::size_t pos = 0; (pos = out.find(from, pos)) != std::string::npos; pos += tl) out.replace(pos, fl, to);
+		}
+		return out.c_str();
+	}
+
 	template <class T>
 	T Fn(const char* a_name)
 	{
@@ -47,7 +74,7 @@ namespace KKMenu
 	inline bool Begin(const char* a_name)
 	{
 		static auto f = Fn<bool (*)(const char*, bool*, int)>("igBegin");
-		return f && f(a_name, nullptr, 0);
+		return f && f(J(a_name), nullptr, 0);
 	}
 
 	inline void End()
@@ -69,26 +96,26 @@ namespace KKMenu
 	inline bool Checkbox(const char* a_label, bool* a_v)
 	{
 		static auto f = Fn<bool (*)(const char*, bool*)>("igCheckbox");
-		return f && f(a_label, a_v);
+		return f && f(J(a_label), a_v);
 	}
 
 	inline bool SliderFloat(const char* a_label, float* a_v, float a_min, float a_max, const char* a_fmt = "%.2f")
 	{
 		static auto f = Fn<bool (*)(const char*, float*, float, float, const char*, int)>("igSliderFloat");
-		return f && f(a_label, a_v, a_min, a_max, a_fmt, 0);
+		return f && f(J(a_label), a_v, a_min, a_max, a_fmt, 0);
 	}
 
 	inline bool SliderInt(const char* a_label, int* a_v, int a_min, int a_max, const char* a_fmt = "%d")
 	{
 		static auto f = Fn<bool (*)(const char*, int*, int, int, const char*, int)>("igSliderInt");
-		return f && f(a_label, a_v, a_min, a_max, a_fmt, 0);
+		return f && f(J(a_label), a_v, a_min, a_max, a_fmt, 0);
 	}
 
 	inline void Text(const char* a_text)
 	{
 		static auto f = Fn<void (*)(const char*, const char*)>("igTextUnformatted");
 		if (f) {
-			f(a_text, nullptr);
+			f(J(a_text), nullptr);
 		}
 	}
 
@@ -96,7 +123,8 @@ namespace KKMenu
 	{
 		static auto f = Fn<void (*)(const char*, va_list)>("igTextWrappedV");
 		if (f) {
-			f("%s", reinterpret_cast<va_list>(&a_text));  // x64: a va_list is a pointer to the argument slots
+			const char* t = J(a_text);
+			f("%s", reinterpret_cast<va_list>(&t));  // x64: a va_list is a pointer to the argument slots
 		}
 	}
 
@@ -104,14 +132,14 @@ namespace KKMenu
 	{
 		static auto f = Fn<void (*)(const char*)>("igSeparatorText");
 		if (f) {
-			f(a_label);
+			f(J(a_label));
 		}
 	}
 
 	inline bool Button(const char* a_label)
 	{
 		static auto f = Fn<bool (*)(const char*, const ImVec2)>("igButton");
-		return f && f(a_label, ImVec2{ 0, 0 });
+		return f && f(J(a_label), ImVec2{ 0, 0 });
 	}
 
 	inline void SameLine()
@@ -133,7 +161,7 @@ namespace KKMenu
 	inline bool CollapsingHeader(const char* a_label, bool a_openByDefault)
 	{
 		static auto f = Fn<bool (*)(const char*, int)>("igCollapsingHeader_TreeNodeFlags");
-		return f && f(a_label, a_openByDefault ? (1 << 5) : 0);  // ImGuiTreeNodeFlags_DefaultOpen
+		return f && f(J(a_label), a_openByDefault ? (1 << 5) : 0);  // ImGuiTreeNodeFlags_DefaultOpen
 	}
 
 	inline void Tooltip(const char* a_text)
@@ -141,7 +169,8 @@ namespace KKMenu
 		static auto hovered = Fn<bool (*)(int)>("igIsItemHovered");
 		static auto tip = Fn<void (*)(const char*, va_list)>("igSetTooltipV");
 		if (hovered && tip && hovered(0)) {
-			tip("%s", reinterpret_cast<va_list>(&a_text));
+			const char* t = J(a_text);
+			tip("%s", reinterpret_cast<va_list>(&t));
 		}
 	}
 
@@ -255,7 +284,7 @@ namespace KKMenu
 		static auto f = Fn<void (*)(void*, const void*, float, const ImVec2, std::uint32_t, const char*, const char*, float, const void*)>(
 			"ImDrawList_AddText_FontPtr");
 		if (f && font && a_list) {
-			f(a_list, font(), a_size, a_pos, a_col, a_text, nullptr, 0.0f, nullptr);
+			f(a_list, font(), a_size, a_pos, a_col, J(a_text), nullptr, 0.0f, nullptr);
 		}
 	}
 
@@ -311,7 +340,7 @@ namespace KKMenu
 	inline bool BeginFlags(const char* a_name, int a_flags)
 	{
 		static auto f = Fn<bool (*)(const char*, bool*, int)>("igBegin");
-		return f && f(a_name, nullptr, a_flags);
+		return f && f(J(a_name), nullptr, a_flags);
 	}
 	inline void SetNextWindowPos(ImVec2 a_pos)
 	{
@@ -353,7 +382,7 @@ namespace KKMenu
 	inline bool Selectable(const char* a_label, bool a_sel)
 	{
 		static auto f = Fn<bool (*)(const char*, bool, int, const ImVec2)>("igSelectable_Bool");
-		return f && f(a_label, a_sel, 0, ImVec2{ 0, 0 });
+		return f && f(J(a_label), a_sel, 0, ImVec2{ 0, 0 });
 	}
 	inline void PushItemWidth(float a_w)
 	{

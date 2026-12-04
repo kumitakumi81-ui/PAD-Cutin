@@ -404,9 +404,72 @@ namespace
 		return vm->DispatchStaticCall(a_class, a_fn, args, cb);
 	}
 
+	// 0.18.3: our quests carry no script, so Papyrus calls on them can silently do nothing (no journal entry, objectives never shown).
+	// Mirror the quest calls natively / through the console compiler so the journal always follows.
+	inline void RunConsole(const std::string& a_cmd)
+	{
+		auto factory = RE::IFormFactory::GetConcreteFormFactoryByType<RE::Script>();
+		auto script = factory ? factory->Create() : nullptr;
+		if (!script) {
+			return;
+		}
+		script->SetCommand(a_cmd);
+		script->CompileAndRun(nullptr);
+		delete script;
+	}
+	inline void QuestObjectiveNative(RE::TESQuest* q, std::int32_t a_index, bool a_done)
+	{
+		for (auto obj : q->objectives) {
+			if (obj && obj->index == static_cast<std::uint16_t>(a_index)) {
+				obj->state = a_done ? RE::QUEST_OBJECTIVE_STATE::kCompletedDisplayed : RE::QUEST_OBJECTIVE_STATE::kDisplayed;
+			}
+		}
+	}
+	template <class... Args>
+	void QuestMirror(RE::TESQuest* q, std::string_view a_fn, Args&&... a_args)
+	{
+		std::int32_t first = -1;
+		bool         have = false;
+		auto take = [&](auto&& v) {
+			using T = std::decay_t<decltype(v)>;
+			if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>) {
+				if (!have) {
+					first = static_cast<std::int32_t>(v);
+					have = true;
+				}
+			}
+		};
+		(take(a_args), ...);
+		const auto id = std::format("{:08X}", q->GetFormID());
+		if (a_fn == "Start") {
+			if (!q->IsRunning()) {
+				RunConsole("startquest " + id);
+			}
+		} else if (a_fn == "SetCurrentStageID" || a_fn == "SetStage") {
+			if (have && q->GetCurrentStageID() != first) {
+				RunConsole(std::format("setstage {} {}", id, first));
+			}
+		} else if (a_fn == "SetObjectiveDisplayed") {
+			if (have) {
+				QuestObjectiveNative(q, first, false);
+			}
+		} else if (a_fn == "SetObjectiveCompleted") {
+			if (have) {
+				QuestObjectiveNative(q, first, true);
+			}
+		} else if (a_fn == "CompleteQuest") {
+			RunConsole("completequest " + id);
+		}
+	}
+
 	template <class... Args>
 	bool CallMethod(RE::TESForm* a_obj, const char* a_class, const char* a_fn, Callback a_cb, Args&&... a_args)
 	{
+		if (a_obj && a_class && a_fn && std::string_view(a_class) == "Quest") {
+			if (auto q = a_obj->As<RE::TESQuest>()) {
+				QuestMirror(q, a_fn, a_args...);
+			}
+		}
 		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
 		if (!vm || !a_obj) {
 			return false;
@@ -3020,11 +3083,17 @@ namespace
 		if (!q || q->IsRunning() || q->GetCurrentStageID() != 0) {
 			return;
 		}
+		static int s_waits = 0;
 		auto box = RE::TESForm::LookupByID<RE::TESObjectREFR>(0x000CE735);  // dunMiddenAtronachForgeBox, beside the forge
-		if (!box || !box->Is3DLoaded()) {
+		RE::TESObjectREFR* at = box && box->Is3DLoaded() ? box : nullptr;
+		if (!at && ++s_waits > 8) {  // 0.18.3: the forge box isn't loaded (moved/disabled by another mod) -> meet her near the player instead
+			at = pc;
+		}
+		if (!at) {
 			return;
 		}
-		if (PlaceOwn(PoolData::kCelestine, box, 70.0f, -40.0f)) {
+		s_waits = 0;
+		if (PlaceOwn(PoolData::kCelestine, at, at == pc ? 150.0f : 70.0f, -40.0f)) {
 			CelStage(5);
 		}
 	}
@@ -6494,8 +6563,30 @@ namespace
 			return false;
 		}
 
+		// 0.18.3: a smooth figure picture (user's silhouette.png in BFH_体の画像, else the bundled one); boxes only as a fallback
+		bool SilhouetteImage(void* dl, float s, float cx)
+		{
+			auto path = (std::filesystem::path(BodyTex::UserDir()) / L"silhouette.png").wstring();
+			if (!BodyTex::Exists(path)) {
+				path = (std::filesystem::current_path() / L"Data" / L"SKSE" / L"Plugins" / L"BFHeredity" / L"body" / L"default_silhouette.png").wstring();
+			}
+			auto tex = BodyTex::Get(path);
+			if (!tex) {
+				return false;
+			}
+			int iw = 1, ih = 1;
+			BodyTex::Size(path, iw, ih);
+			const float top = 104.0f, bottom = 704.0f;
+			const float h = (bottom - top) * s;
+			const float w = h * static_cast<float>(iw) / static_cast<float>(std::max(ih, 1));
+			KKMenu::AddImage(dl, tex, V2{ cx * s - w * 0.5f, top * s }, V2{ cx * s + w * 0.5f, top * s + h }, 0xFFFFFFFF);
+			return true;
+		}
 		void Silhouette(void* dl, float s, float cx)
 		{
+			if (SilhouetteImage(dl, s, cx)) {
+				return;
+			}
 			const auto col = Cl(46, 38, 62, 0.92f);
 			KKMenu::AddCircleFilled(dl, V2{ cx * s, 143 * s }, 32 * s, col, 32);
 			auto quad = [&](float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3) {
@@ -6625,8 +6716,8 @@ namespace
 					const double left = (g_aphUntil - GameDays()) * 24.0 * 60.0;  // game minutes
 					int ripe = d.state == 1 ? 5 : (d.state == 0 ? std::clamp(1 + static_cast<int>(d.daysIn / 3.0f), 1, 4) : (d.state == 2 ? 2 : 1));
 					if (left > 0) ripe = std::min(5, ripe + 1);
-					std::string stars;
-					for (int i = 0; i < 5; ++i) stars += i < ripe ? "★" : "☆";
+					static const char* kRipe[] = { "遠い", "まだ先", "近づいて", "もうすぐ", "今まさに" };
+					std::string stars = kRipe[std::clamp(ripe, 1, 5) - 1];
 					const char* brand = g_bal.start <= 0.0 ? "なし" : (g_bal.dormant ? "眠っている" : "刻まれて");
 					Stats(dl, s, 340 * s, 312 * s, 255, "胎の熱", "その他",
 						{ { "媚薬", left > 0 ? "奥まで" : "なし", left > 0 ? std::format("残り {:.0f}分", left) : "" },
