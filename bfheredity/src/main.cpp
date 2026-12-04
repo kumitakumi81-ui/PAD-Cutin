@@ -2675,6 +2675,10 @@ namespace
 			UseAphDrink();
 			return true;
 		}
+		if (a_item == Own(PoolData::kHoneyTool)) {
+			Later(0.5f, [] { TakeHoney(); });
+			return true;
+		}
 		if (a_item == Own(PoolData::kVermifuge)) {
 			UseVermifuge();
 			return true;
@@ -3097,6 +3101,10 @@ namespace
 	void Dib3Stage(std::int32_t a_stage);
 	void CarrierTick();
 	void CheckDibella3();
+	void TakeHoney();
+	void CelBuyHoney();
+	int  BestHoney();
+	bool GiveBestHoney(RE::Actor* a_to, float* a_mul, std::string* a_name);
 	void Cel810Give(int a_ch);
 	RE::TESQuest* QuestOf(std::uint32_t a_local);
 	void QuestStage(RE::TESQuest* q, std::int32_t a_stage, std::initializer_list<std::int32_t> a_objectives, std::int32_t a_done);
@@ -3147,6 +3155,9 @@ namespace
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci >= Own(PoolData::kAskShareFirst) && ci <= Own(PoolData::kAskShareLast)) {
 				Later(0.5f, [who] { ShareFrom(who); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCelBuyHoney)) {
+				Later(0.8f, [] { CelBuyHoney(); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kLys3Start)) {
 				Dib3Start();
@@ -6681,16 +6692,15 @@ namespace
 			collect(1.25f);
 			break;
 		case 3: {
-			auto honey = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kHoneyVial));
-			if (!honey || CountOf(pc, honey) < 1) {
-				Notify("……蜜の小瓶を持っていなかった");
+			float mul = 1.0f;
+			std::string name;
+			if (!GiveBestHoney(a, &mul, &name)) {
+				Notify("……蜜の小瓶を持っていなかった（『蜜取りの小瓶』で採れる）");
 				return;
 			}
-			CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(honey), static_cast<std::int32_t>(1), true,
-				static_cast<RE::TESObjectREFR*>(a));
 			Blush(12.0f);
-			Notify("蜜の小瓶を渡すと、彼は栓を抜いて、そっと香りを確かめた。「……交換だ」");
-			collect(1.1f);
+			Notify("「" + name + "」の小瓶を渡すと、彼は栓を抜いて、そっと香りを確かめた。「……交換だ」");
+			collect(mul);
 			break;
 		}
 		case 4:
@@ -7207,6 +7217,122 @@ namespace
 			break;
 		}
 		}
+	}
+
+	// ------------------------------------------------------------------ 0.16.7: honey quality
+	struct HoneyKind
+	{
+		std::uint32_t item;
+		const char*   name;
+		int           price;  // what Celestine pays
+		float         mul;    // how much more a man gives for it (favours, exchange)
+	};
+	const HoneyKind kHoney[] = {
+		{ PoolData::kHoneyThin, "薄い蜜", 20, 1.0f },
+		{ PoolData::kHoneyVial, "蜜", 40, 1.1f },
+		{ PoolData::kHoneyThick, "濃い蜜", 80, 1.2f },
+		{ PoolData::kHoneyDrip, "滴るほどの蜜", 150, 1.3f },
+		{ PoolData::kHoneyMix, "混ざりの小瓶", 250, 1.35f },
+		{ PoolData::kHoneyPreg, "宿りの蜜", 300, 1.35f },
+		{ PoolData::kHoneyBless, "祝福の蜜", 350, 1.4f },
+		{ PoolData::kHoneyOvul, "排卵の蜜", 400, 1.45f },
+	};
+	// the best honey she carries (for a favour or an exchange); -1 = none
+	int BestHoney()
+	{
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		for (int i = static_cast<int>(std::size(kHoney)) - 1; i >= 0; --i) {
+			auto it = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(kHoney[i].item));
+			if (it && CountOf(pc, it) > 0) {
+				return i;
+			}
+		}
+		return -1;
+	}
+	bool GiveBestHoney(RE::Actor* a_to, float* a_mul, std::string* a_name)
+	{
+		const int i = BestHoney();
+		if (i < 0) {
+			return false;
+		}
+		auto it = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(kHoney[i].item));
+		CallMethod(static_cast<RE::TESObjectREFR*>(RE::PlayerCharacter::GetSingleton()), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(it),
+			static_cast<std::int32_t>(1), true, static_cast<RE::TESObjectREFR*>(a_to));
+		*a_mul = kHoney[i].mul;
+		*a_name = kHoney[i].name;
+		return true;
+	}
+	void TakeHoney()
+	{
+		Womb::Data d;
+		{
+			std::scoped_lock l(Womb::g_lock);
+			d = Womb::g_data;
+		}
+		const bool aph = RE::Calendar::GetSingleton()->GetDaysPassed() < g_aphUntil;
+		float score = d.arousal + (aph ? 25.0f : 0.0f) + Shime::s_uzu * 20.0f;
+		if (score < 10.0f) {
+			Notify("……まだ、ほとんど濡れていない。もう少し昂ってから");
+			GiveItem(PoolData::kHoneyTool, 1);
+			return;
+		}
+		static std::mt19937 s_rng{ std::random_device{}() };
+		std::uint32_t item = score < 25.0f ? PoolData::kHoneyThin : score < 55.0f ? PoolData::kHoneyVial : score < 80.0f ? PoolData::kHoneyThick : PoolData::kHoneyDrip;
+		std::string line = score < 25.0f ? "……指先が少し湿る程度。小瓶の底に、薄く溜まった" :
+		                   score < 55.0f ? "……とろりとした蜜が、小瓶の半分ほどを満たした" :
+		                   score < 80.0f ? "……濃く、糸を引く蜜。小瓶を傾けても、なかなか落ちない" :
+		                                   "……溢れるほどに。小瓶の口から、蜜が滴り落ちた";
+		if (score >= 55.0f) {  // special kinds, only when she is far enough gone
+			if (g_leak.on && g_leakOwner) {
+				item = PoolData::kHoneyMix;
+				auto owner = RE::TESForm::LookupByID<RE::Actor>(g_leakOwner);
+				line = std::string("……自分の蜜と、") + (owner && owner->GetDisplayFullName() ? owner->GetDisplayFullName() : "彼") + "の残したものが、小瓶の中で混ざり合う";
+			} else if (d.state == 1) {
+				item = PoolData::kHoneyOvul;
+				line = "……透き通って、長く糸を引く蜜。体が、今がその時だと告げている";
+			} else if (d.state >= 4 && d.state <= 7) {
+				item = PoolData::kHoneyPreg;
+				line = "……甘く、とろりと重い蜜。お腹の奥の命が、香りを変えている";
+			} else if (StageOf(PoolData::kDib2Quest) == 50 && std::uniform_real_distribution<float>(0, 1)(s_rng) < 0.35f) {
+				item = PoolData::kHoneyBless;
+				line = "……灯りに透かすと、淡い金色を帯びている。下腹部の花の紋が、ふっと温かくなった";
+			}
+		}
+		Fade(2.0f);
+		Later(1.5f, [item, line, score, aph] {
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			Blush(20.0f);
+			Notify(line + (aph ? "（香油の甘い香りがする）" : ""));
+			GiveItem(item, 1);
+			if (score >= 80.0f) {
+				CallMethod(static_cast<RE::TESForm*>(pc), "Form", "SendModEvent", nullptr, std::string("SquirtFX_Squirt"), std::string(""), 1.0f);
+			}
+		});
+	}
+	void CelBuyHoney()
+	{
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		int total = 0, n = 0;
+		std::string best;
+		for (auto& h : kHoney) {
+			auto it = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(h.item));
+			const int c = it ? CountOf(pc, it) : 0;
+			if (c <= 0) {
+				continue;
+			}
+			CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(it), static_cast<std::int32_t>(c), true,
+				static_cast<RE::TESObjectREFR*>(nullptr));
+			total += c * h.price;
+			n += c;
+			best = h.name;
+		}
+		if (n == 0) {
+			Notify("セレスティーヌ「……蜜の小瓶を、持っていないみたいね。はい、『蜜取りの小瓶』を二つ。昂っている時に使って。空の小瓶と蜂蜜でも作れるわ」");
+			GiveItem(PoolData::kHoneyTool, 2);
+			return;
+		}
+		Gold(total);
+		Notify(std::format("セレスティーヌ「{}本……いちばんいいのは{}ね。（指先に取って、香りを確かめる）……ふふ、正直な体」　{}G", n, best, total));
 	}
 
 	// ------------------------------------------------------------------ startup
