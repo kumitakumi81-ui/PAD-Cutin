@@ -1,0 +1,10 @@
+#pragma once
+// Images for the 体の記録 screen: PNG/JPG files decoded with WIC into D3D11 textures (render thread only).
+namespace BodyTex
+{
+	void*                     Get(const std::wstring& a_path);  // ID3D11ShaderResourceView*, nullptr when missing; cached
+	void                      Forget(const std::wstring& a_path);
+	std::wstring              UserDir();                       // %Downloads%\BFH_体の画像 (created if missing)
+	std::vector<std::wstring> List();                          // image files in UserDir()
+	bool                      Exists(const std::wstring& a_path);
+}

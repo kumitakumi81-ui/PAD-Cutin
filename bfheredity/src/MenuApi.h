@@ -306,4 +306,68 @@ namespace KKMenu
 			f(a_list, a_tex, a_min, a_max, a_uv0, a_uv1, a_col);
 		}
 	}
+
+	// ---- 0.18: a free window with custom drawing (体の記録)
+	inline bool BeginFlags(const char* a_name, int a_flags)
+	{
+		static auto f = Fn<bool (*)(const char*, bool*, int)>("igBegin");
+		return f && f(a_name, nullptr, a_flags);
+	}
+	inline void SetNextWindowPos(ImVec2 a_pos)
+	{
+		static auto f = Fn<void (*)(const ImVec2, int, const ImVec2)>("igSetNextWindowPos");
+		if (f) f(a_pos, 1, ImVec2{ 0, 0 });
+	}
+	inline void SetNextWindowSize(ImVec2 a_size)
+	{
+		static auto f = Fn<void (*)(const ImVec2, int)>("igSetNextWindowSize");
+		if (f) f(a_size, 1);
+	}
+	inline void* WindowDrawList()
+	{
+		static auto f = Fn<void* (*)()>("igGetWindowDrawList");
+		return f ? f() : nullptr;
+	}
+	inline ImVec2 MousePos()
+	{
+		static auto f = Fn<void (*)(ImVec2*)>("igGetMousePos");
+		ImVec2      p{ -1, -1 };
+		if (f) f(&p);
+		return p;
+	}
+	inline bool MouseClicked()
+	{
+		static auto f = Fn<bool (*)(int, bool)>("igIsMouseClicked_Bool");
+		return f && f(0, false);
+	}
+	inline bool KeyPressed(int a_key)
+	{
+		static auto f = Fn<bool (*)(int, bool)>("igIsKeyPressed_Bool");
+		return f && f(a_key, false);
+	}
+	inline void SetCursorScreenPos(ImVec2 a_pos)
+	{
+		static auto f = Fn<void (*)(const ImVec2)>("igSetCursorScreenPos");
+		if (f) f(a_pos);
+	}
+	inline bool Selectable(const char* a_label, bool a_sel)
+	{
+		static auto f = Fn<bool (*)(const char*, bool, int, const ImVec2)>("igSelectable_Bool");
+		return f && f(a_label, a_sel, 0, ImVec2{ 0, 0 });
+	}
+	inline void PushItemWidth(float a_w)
+	{
+		static auto f = Fn<void (*)(float)>("igPushItemWidth");
+		if (f) f(a_w);
+	}
+	inline void PopItemWidth()
+	{
+		static auto f = Fn<void (*)()>("igPopItemWidth");
+		if (f) f();
+	}
+	inline void AddImageRounded(void* a_list, void* a_tex, ImVec2 a_min, ImVec2 a_max, ImVec2 a_uv0, ImVec2 a_uv1, std::uint32_t a_col, float a_round)
+	{
+		static auto f = Fn<void (*)(void*, void*, const ImVec2, const ImVec2, const ImVec2, const ImVec2, std::uint32_t, float, int)>("ImDrawList_AddImageRounded");
+		if (f && a_list && a_tex) f(a_list, a_tex, a_min, a_max, a_uv0, a_uv1, a_col, a_round, 0);
+	}
 }

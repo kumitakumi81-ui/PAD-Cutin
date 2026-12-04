@@ -14,6 +14,7 @@
 
 #include "PoolData.h"
 #include "MenuApi.h"
+#include "BodyTex.h"
 
 #include "Video.h"
 #include "Orb.h"
@@ -78,6 +79,7 @@ namespace
 		bool          shimeGame = true;         // 締めるミニゲーム in OStim scenes with penetration
 		bool          hairGrowth = true;        // her hair down there grows back slowly (Cubic Hairs Renewal)
 		float         hairSpeed = 1.0f;         // 1.0 = about two weeks to grow back, a month to get thick
+		std::uint32_t bodyKey = 0x25;          // 体の記録 (K)
 		bool          outfitGuard = false;      // NPCs left naked for no reason get dressed again
 		bool          wombHud = true;           // the womb HUD (cycle, what is inside, whose child) and the floating lines
 		float         hudScale = 1.0f;
@@ -261,6 +263,8 @@ namespace
 				g_settings.hairGrowth = b();
 			} else if (key == "fhairspeed") {
 				g_settings.hairSpeed = static_cast<float>(std::atof(val.c_str()));
+			} else if (key == "ibodykey") {
+				g_settings.bodyKey = static_cast<std::uint32_t>(std::strtoul(val.c_str(), nullptr, 0));
 			} else if (key == "boutfitguard") {
 				g_settings.outfitGuard = b();
 			} else if (key == "bwombhud") {
@@ -874,6 +878,7 @@ namespace
 
 	void CollectDna();
 
+	void BodyToggle();
 	class InputSink : public RE::BSTEventSink<RE::InputEvent*>
 	{
 	public:
@@ -888,6 +893,13 @@ namespace
 				if (g_settings.videoTestKey != 0 && code == g_settings.videoTestKey) {
 					static bool odd = false;  // each press: ovulation, conception, ovulation, ...
 					Video::Play((odd = !odd) ? L"ovulation" : L"conception");
+					continue;
+				}
+				if (g_settings.bodyKey != 0 && code == g_settings.bodyKey) {
+					auto ui = RE::UI::GetSingleton();
+					if (!(ui && (ui->IsMenuOpen(RE::Console::MENU_NAME) || ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME)))) {
+						SKSE::GetTaskInterface()->AddTask([] { BodyToggle(); });
+					}
 					continue;
 				}
 				if (code != g_settings.renameKey && (g_settings.collectKey == 0 || code != g_settings.collectKey)) {
@@ -1032,8 +1044,10 @@ namespace
 		Later(0.2f, [] { HoldPlayer(false); });
 	}
 
+	std::atomic_bool g_holding = false;
 	void HoldPlayer(bool a_hold)
 	{
+		g_holding = a_hold;
 		if (a_hold) {
 			CallStatic("Game", "DisablePlayerControls", nullptr, true, true, false, false, false, true, true, false, static_cast<std::int32_t>(0));
 		} else {
@@ -2931,7 +2945,35 @@ namespace
 		}
 		LoadSettings(false);
 		const bool hasOStim = RE::TESDataHandler::GetSingleton()->LookupModByName("OStim.esp") != nullptr;
-		const int  which = g_settings.assistFramework == 0 ? (hasOStim ? 2 : 1) : g_settings.assistFramework;
+		if (g_settings.assistFramework == 3) {  // 0.18: ask every time
+			auto msg = RE::TESForm::LookupByID(Own(PoolData::kFrameworkMsg));
+			if (msg) {
+				const RE::FormID id = a->GetFormID();
+				CallMethod(msg, "Message", "Show",
+					[id, a_solo](const RE::BSScript::Variable& v) {
+						const int pick = v.IsInt() ? v.GetSInt() : 2;
+						SKSE::GetTaskInterface()->AddTask([id, a_solo, pick] {
+							auto a = RE::TESForm::LookupByID<RE::Actor>(id);
+							if (pick > 1 || !a) {
+								g_dnaBusy = false;
+								g_sceneAction.clear();
+								g_amountMul = 1.0f;
+								Notify("……今日は、やめておいた");
+								return;
+							}
+							const int  which = pick == 0 ? 2 : 1;
+							const bool ok = which == 2 ? StartSceneOStim(a, a_solo) : StartSceneSexLab(a, a_solo);
+							if (!ok) {
+								Notify(which == 2 ? "OStim が見つかりません" : "SexLab が見つかりません");
+								g_dnaBusy = false;
+							}
+						});
+					},
+					0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+				return;
+			}
+		}
+		const int  which = g_settings.assistFramework == 0 || g_settings.assistFramework == 3 ? (hasOStim ? 2 : 1) : g_settings.assistFramework;
 		const bool ok = which == 2 ? StartSceneOStim(a, a_solo) : StartSceneSexLab(a, a_solo);
 		Log("scene collect ({}): {} with {:08X}: {}", a_solo ? "solo" : "assist", which == 2 ? "OStim" : "SexLab", a->GetFormID(), ok ? "asked" : "not available");
 		if (!ok) {
@@ -3106,6 +3148,7 @@ namespace
 	void Cel3Stage(std::int32_t a_stage);
 	void Cel45(int a_what);
 	void AskWithCondom(RE::FormID a_who);
+	void AskSumata(RE::FormID a_who);
 	void Propose(RE::FormID a_who);
 	void FavorAsk(RE::FormID a_who);
 	void FavorDone(RE::FormID a_who);
@@ -3170,6 +3213,9 @@ namespace
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci >= Own(PoolData::kAskShareFirst) && ci <= Own(PoolData::kAskShareLast)) {
 				Later(0.5f, [who] { ShareFrom(who); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kAskSumata)) {
+				Later(0.5f, [who] { AskSumata(who); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci >= Own(PoolData::kThicketAsk) && ci <= Own(PoolData::kThicketAskLast)) {
 				Later(0.3f, [who] { Hair::ThicketAsk(who); });
@@ -4679,6 +4725,7 @@ namespace
 		return false;
 	}
 	// she hands him one of her condoms: he wears it, they do it, and afterwards he gives her what is in it
+	void BodyCountCondom();
 	void AskWithCondom(RE::FormID a_who)
 	{
 		auto a = RE::TESForm::LookupByID<RE::Actor>(a_who);
@@ -4707,6 +4754,7 @@ namespace
 		const RE::FormID cid = condom->GetFormID();
 		Blush(10.0f);
 		Notify("避妊具を手渡すと、彼は少し照れながら着けた");
+		BodyCountCondom();
 		Later(1.0f, [a_who, cid] {
 			auto a = RE::TESForm::LookupByID<RE::Actor>(a_who);
 			auto c = RE::TESForm::LookupByID(cid);
@@ -4719,6 +4767,75 @@ namespace
 			g_sceneVaginal = true;
 			SceneCollect(a, false);
 		});
+	}
+
+	// 0.18: 素股 — never inside; over panties, bare thighs, or with a condom on him
+	void AskSumata(RE::FormID a_who)
+	{
+		auto msg = RE::TESForm::LookupByID(Own(PoolData::kSumataMsg));
+		if (!msg || g_dnaBusy.load()) {
+			return;
+		}
+		CallMethod(msg, "Message", "Show",
+			[a_who](const RE::BSScript::Variable& v) {
+				const int pick = v.IsInt() ? v.GetSInt() : 3;
+				SKSE::GetTaskInterface()->AddTask([a_who, pick] {
+					auto a = RE::TESForm::LookupByID<RE::Actor>(a_who);
+					auto pc = RE::PlayerCharacter::GetSingleton();
+					if (!a || !pc || pick > 2) {
+						return;
+					}
+					const bool panties = WearsPanties();
+					if (pick == 0 && !panties) {
+						Notify("……今は何も履いていない。布越しにはできない");
+						return;
+					}
+					if (pick > 0 && panties) {
+						Notify("……下着を脱がないと、直には挟めない");
+						return;
+					}
+					if (pick == 2) {
+						RE::TESBoundObject* condom = nullptr;
+						auto inv = pc->GetInventory([](RE::TESBoundObject& o) { return o.IsArmor(); });
+						for (auto& [obj, data] : inv) {
+							if (data.first > 0 && IsCondom(obj) && !(data.second && data.second->IsWorn())) {
+								condom = obj;
+								break;
+							}
+						}
+						if (!condom) {
+							Notify("……避妊具を持っていなかった");
+							return;
+						}
+						CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(condom), static_cast<std::int32_t>(1), true, static_cast<RE::TESObjectREFR*>(a));
+						const RE::FormID cid = condom->GetFormID();
+						BodyCountCondom();
+						Notify("避妊具を着けてもらって、太ももを閉じる。薄い膜越しに、熱が行き来する");
+						Later(1.0f, [a_who, cid] {
+							auto a = RE::TESForm::LookupByID<RE::Actor>(a_who);
+							auto c = RE::TESForm::LookupByID(cid);
+							if (!a || !c) return;
+							CallMethod(a, "Actor", "EquipItem", nullptr, c, true, true);
+							g_amountMul = 1.3f;
+							g_assistCondom = cid;
+							g_sceneAction = "thighjob";
+							SceneCollect(a, false);
+						});
+						return;
+					}
+					DonorCount(a);
+					Blush(pick == 0 ? 20.0f : 30.0f);
+					Notify(pick == 0 ? "下着一枚を隔てて、擦りつけられる。布越しの熱に、思わず声が漏れた" : "太ももを閉じて、彼を挟む。入れないまま、ゆっくりと擦れ合う");
+					Later(1.0f, [a_who, pick] {
+						auto a = RE::TESForm::LookupByID<RE::Actor>(a_who);
+						if (!a) return;
+						g_amountMul = pick == 0 ? 1.2f : 1.3f;
+						g_sceneAction = pick == 0 ? "grindingpenis" : "thighjob";
+						SceneCollect(a, false);
+					});
+				});
+			},
+			0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
 	}
 	struct UsedCondom
 	{
@@ -6082,6 +6199,423 @@ namespace
 		}
 	}
 
+	// ------------------------------------------------------------------ 0.18: 体の記録 — その身に刻まれしもの
+	namespace Body
+	{
+		struct Rec
+		{
+			std::int32_t lipsGave = 0, lipsRecv = 0, front = 0, rear = 0, condom = 0, climax = 0, conceive = 0, sumata = 0, rearRecv = 0, frontRecv = 0;
+			double       lastRear = -100.0;
+			std::int32_t lastState = -1;
+		};
+		Rec g_rec;
+		std::atomic<std::uint32_t> g_sceneFlags{ 0 };   // current scene of the player's thread
+		std::atomic<std::uint32_t> g_threadFlags{ 0 };  // everything seen in this thread
+		enum : std::uint32_t { kOral = 1, kVag = 2, kAnal = 4, kThigh = 8 };
+
+		std::atomic<bool>* g_win = nullptr;
+		bool               g_inner = false;
+		int                g_sel = -1;
+		bool               g_picking = false;
+
+		enum Part { kWomb, kLips, kBreasts, kFlower, kBud, kThicket, kParts };
+		const char*  kKey[kParts] = { "womb", "lips", "breasts", "flower", "bud", "thicket" };
+		const char*  kLabel[kParts] = { "奥の宮", "紅の唇", "双丘", "秘め花", "秘め蕾", "茂み" };
+		struct Pic
+		{
+			std::wstring file;  // in the user folder, empty = default
+			float        x = 0.0f, y = 0.0f, zoom = 1.0f;
+		};
+		Pic  g_pic[kParts];
+		bool g_picLoaded = false, g_picDirty = false;
+
+		std::string U8(const std::wstring& w)
+		{
+			auto u = std::filesystem::path(w).u8string();
+			return std::string(u.begin(), u.end());
+		}
+		std::wstring W(const std::string& s) { return std::filesystem::path(std::u8string(s.begin(), s.end())).wstring(); }
+
+		void LoadPics()
+		{
+			g_picLoaded = true;
+			std::ifstream f(std::filesystem::path(BodyTex::UserDir()) / L"body.ini");
+			std::string   line;
+			while (std::getline(f, line)) {
+				auto eq = line.find('=');
+				if (eq == std::string::npos) continue;
+				const auto key = line.substr(0, eq);
+				std::stringstream rest(line.substr(eq + 1));
+				std::string       file, x, y, z;
+				std::getline(rest, file, '|');
+				std::getline(rest, x, '|');
+				std::getline(rest, y, '|');
+				std::getline(rest, z, '|');
+				for (int i = 0; i < kParts; ++i) {
+					if (key == kKey[i]) {
+						g_pic[i].file = W(file);
+						g_pic[i].x = static_cast<float>(std::atof(x.c_str()));
+						g_pic[i].y = static_cast<float>(std::atof(y.c_str()));
+						g_pic[i].zoom = z.empty() ? 1.0f : std::clamp(static_cast<float>(std::atof(z.c_str())), 0.5f, 4.0f);
+					}
+				}
+			}
+		}
+		void SavePics()
+		{
+			g_picDirty = false;
+			std::ofstream f(std::filesystem::path(BodyTex::UserDir()) / L"body.ini", std::ios::trunc);
+			for (int i = 0; i < kParts; ++i) {
+				f << kKey[i] << '=' << U8(g_pic[i].file) << '|' << g_pic[i].x << '|' << g_pic[i].y << '|' << g_pic[i].zoom << '\n';
+			}
+		}
+		std::wstring PathOf(int a_part)
+		{
+			const auto dir = std::filesystem::path(BodyTex::UserDir());
+			if (!g_pic[a_part].file.empty() && BodyTex::Exists((dir / g_pic[a_part].file).wstring())) {
+				return (dir / g_pic[a_part].file).wstring();
+			}
+			const auto named = (dir / (std::wstring(W(kKey[a_part])) + L".png")).wstring();
+			if (BodyTex::Exists(named)) {
+				return named;
+			}
+			return (std::filesystem::current_path() / L"Data" / L"SKSE" / L"Plugins" / L"BFHeredity" / L"body" / (L"default_" + W(kKey[a_part]) + L".png")).wstring();
+		}
+
+		// ---- what OStim tells us about the player's own thread (0)
+		void SceneChanged(const std::string& a_scene)
+		{
+			CallStatic(
+				"OMetadata", "GetActionTypes",
+				[](const RE::BSScript::Variable& v) {
+					std::uint32_t fl = 0;
+					if (v.IsArray()) {
+						if (auto arr = v.GetArray()) {
+							for (std::uint32_t i = 0; i < arr->size(); ++i) {
+								const auto t = std::string((*arr)[i].GetString());
+								if (t == "blowjob" || t == "deepthroat" || t == "lickingpenis" || t == "suckingpenis") fl |= kOral;
+								else if (t == "vaginalsex") fl |= kVag;
+								else if (t == "analsex") fl |= kAnal;
+								else if (t == "thighjob") fl |= kThigh;
+							}
+						}
+					}
+					g_sceneFlags = fl;
+					g_threadFlags |= fl;
+				},
+				a_scene);
+		}
+		void ThreadEnd()
+		{
+			const auto f = g_threadFlags.exchange(0);
+			g_sceneFlags = 0;
+			if (f & kOral) ++g_rec.lipsGave;
+			if (f & kVag) ++g_rec.front;
+			if (f & kAnal) ++g_rec.rear, g_rec.lastRear = GameDays();
+			if (f & kThigh) ++g_rec.sumata;
+		}
+		void PartnerClimax()
+		{
+			const auto f = g_sceneFlags.load();
+			if (f & kOral) ++g_rec.lipsRecv;
+			else if (f & kAnal) ++g_rec.rearRecv;
+			else if (f & kVag) ++g_rec.frontRecv;
+		}
+		void CountCondom() { ++g_rec.condom; }
+		void Tick()
+		{
+			Womb::Data d;
+			{
+				std::scoped_lock l(Womb::g_lock);
+				d = Womb::g_data;
+			}
+			if (d.state >= 4 && d.state <= 7 && (g_rec.lastState < 4 || g_rec.lastState > 7) && g_rec.lastState >= 0) {
+				++g_rec.conceive;
+			}
+			if (d.state >= 0) g_rec.lastState = d.state;
+		}
+
+		// ---- drawing
+		using V2 = KKMenu::ImVec2;
+		inline std::uint32_t Cl(int r, int g, int b, float a) { return Womb::Col(r, g, b, a); }
+		const char* Times(int n)
+		{
+			static const char* k[] = { "まだ", "一度", "二度", "三度", "四度", "五度", "六度", "七度", "八度", "九度" };
+			return n < 10 ? k[std::max(n, 0)] : "幾度も";
+		}
+
+		void Panel(void* dl, V2 a, V2 b) { KKMenu::AddRectFilled(dl, a, b, Cl(10, 6, 10, 0.62f)), KKMenu::AddRect(dl, a, b, Cl(240, 190, 205, 0.25f), 1.0f); }
+
+		struct Row
+		{
+			std::string k, v, sub;
+			float       gauge = -1.0f;
+		};
+		void Stats(void* dl, float s, float x, float y, float w, const char* title, const char* plain, const std::vector<Row>& rows)
+		{
+			Panel(dl, V2{ x - 14 * s, y - 12 * s }, V2{ x + w * s, y + (44 + rows.size() * 34) * s });
+			KKMenu::AddText(dl, 24 * s, V2{ x, y - 8 * s }, Cl(245, 190, 205, 1.0f), title);
+			KKMenu::AddText(dl, 13 * s, V2{ x + 86 * s, y + 4 * s }, Cl(200, 170, 180, 0.85f), plain);
+			for (std::size_t i = 0; i < rows.size(); ++i) {
+				const float yy = y + (34 + i * 34) * s;
+				KKMenu::AddText(dl, 16 * s, V2{ x, yy }, Cl(225, 212, 212, 1.0f), rows[i].k.c_str());
+				KKMenu::AddText(dl, 16 * s, V2{ x + 142 * s, yy }, Cl(255, 250, 248, 1.0f), rows[i].v.c_str());
+				if (!rows[i].sub.empty()) {
+					KKMenu::AddText(dl, 11 * s, V2{ x + 142 * s, yy + 18 * s }, Cl(160, 150, 150, 0.9f), rows[i].sub.c_str());
+				}
+				if (rows[i].gauge >= 0.0f) {
+					const float g0 = x + 142 * s;
+					KKMenu::AddRectFilled(dl, V2{ g0, yy + 24 * s }, V2{ g0 + 110 * s, yy + 29 * s }, Cl(70, 40, 50, 1.0f));
+					KKMenu::AddRectFilled(dl, V2{ g0, yy + 24 * s }, V2{ g0 + 110 * s * std::clamp(rows[i].gauge, 0.0f, 1.0f), yy + 29 * s }, Cl(240, 120, 150, 1.0f));
+				}
+			}
+		}
+
+		bool Circle(void* dl, float s, int part, float cx, float cy, float r, V2 mouse, bool click)
+		{
+			const V2 c{ cx * s, cy * s };
+			const float R = r * s;
+			KKMenu::AddCircleFilled(dl, c, R + 10 * s, Cl(240, 150, 180, 0.18f), 48);
+			const auto& p = g_pic[part];
+			if (auto tex = BodyTex::Get(PathOf(part))) {
+				const float h = 0.5f / std::max(p.zoom, 0.1f);
+				KKMenu::AddImageRounded(dl, tex, V2{ c.x - R, c.y - R }, V2{ c.x + R, c.y + R }, V2{ 0.5f + p.x - h, 0.5f + p.y - h }, V2{ 0.5f + p.x + h, 0.5f + p.y + h }, 0xFFFFFFFF, R);
+			} else {
+				KKMenu::AddCircleFilled(dl, c, R, Cl(28, 20, 26, 0.9f), 48);
+			}
+			const bool hover = (mouse.x - c.x) * (mouse.x - c.x) + (mouse.y - c.y) * (mouse.y - c.y) < R * R;
+			KKMenu::AddCircle(dl, c, R, g_sel == part ? Cl(255, 235, 150, 1.0f) : (hover ? Cl(255, 225, 235, 1.0f) : Cl(250, 215, 225, 0.9f)), g_sel == part ? 4.0f : 3.0f, 48);
+			const float lw = 70 * s;
+			KKMenu::AddRectFilled(dl, V2{ c.x - lw / 2, c.y + R - 14 * s }, V2{ c.x + lw / 2, c.y + R + 14 * s }, Cl(20, 10, 16, 0.9f));
+			KKMenu::AddText(dl, 15 * s, V2{ c.x - lw / 2 + 8 * s, c.y + R - 10 * s }, Cl(255, 230, 235, 1.0f), kLabel[part]);
+			if (hover && click) {
+				g_sel = g_sel == part ? -1 : part;
+				g_picking = false;
+				return true;
+			}
+			return false;
+		}
+
+		void Silhouette(void* dl, float s, float cx)
+		{
+			const auto col = Cl(46, 38, 62, 0.92f);
+			KKMenu::AddCircleFilled(dl, V2{ cx * s, 143 * s }, 32 * s, col, 32);
+			auto quad = [&](float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3) {
+				const V2 p[4] = { { x0 * s, y0 * s }, { x1 * s, y1 * s }, { x2 * s, y2 * s }, { x3 * s, y3 * s } };
+				KKMenu::AddConvexPolyFilled(dl, p, 4, col);
+			};
+			quad(cx - 12, 170, cx + 12, 170, cx + 15, 200, cx - 15, 200);
+			quad(cx - 58, 205, cx + 58, 205, cx + 40, 330, cx - 40, 330);
+			quad(cx - 40, 330, cx + 40, 330, cx + 62, 440, cx - 62, 440);
+			quad(cx - 62, 440, cx - 4, 440, cx - 10, 700, cx - 38, 700);
+			quad(cx + 4, 440, cx + 62, 440, cx + 38, 700, cx + 10, 700);
+			for (int sg : { -1, 1 }) {
+				KKMenu::AddLine(dl, V2{ (cx + sg * 56) * s, 214 * s }, V2{ (cx + sg * 82) * s, 300 * s }, col, 20 * s);
+				KKMenu::AddLine(dl, V2{ (cx + sg * 82) * s, 300 * s }, V2{ (cx + sg * 96) * s, 400 * s }, col, 18 * s);
+			}
+		}
+
+		void Inner(void* dl, float s, const Womb::Data& d)
+		{
+			const V2 c{ 640 * s, 380 * s };
+			const float R = 250 * s;
+			KKMenu::AddCircleFilled(dl, c, R + 16 * s, Cl(240, 150, 180, 0.15f), 64);
+			if (auto tex = BodyTex::Get(PathOf(kWomb))) {
+				KKMenu::AddImageRounded(dl, tex, V2{ c.x - R, c.y - R }, V2{ c.x + R, c.y + R }, V2{ 0, 0 }, V2{ 1, 1 }, 0xFFFFFFFF, R);
+			}
+			KKMenu::AddCircle(dl, c, R, Cl(250, 215, 225, 0.95f), 3.0f, 64);
+			const float t = static_cast<float>(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
+			// the egg: in the ovary, in the tube (ovulation), or settled inside (conceived)
+			V2 egg{ c.x + R * 0.68f, c.y - R * 0.02f };
+			if (d.state == 1) egg = V2{ c.x + R * (0.55f - 0.25f * std::fmod(d.daysIn, 1.0f)), c.y - R * 0.34f };
+			if (d.state >= 4 && d.state <= 7) egg = V2{ c.x, c.y + R * 0.05f };
+			if (d.state != 3) {
+				const float er = (d.state >= 5 ? 14.0f + 10.0f * (d.state - 5) : 9.0f) * s;
+				KKMenu::AddCircleFilled(dl, egg, er * 1.8f, Cl(255, 240, 220, 0.25f + 0.1f * std::sin(t * 2)), 32);
+				KKMenu::AddCircleFilled(dl, egg, er, Cl(255, 245, 230, 0.95f), 32);
+			}
+			// the seed still alive inside: one swarm per donor, in its race colour, drifting up towards the tubes
+			for (int k = 0; k < std::min(d.donorN, 6); ++k) {
+				const auto& lk = Womb::LookOf(d.donors[k]);
+				for (int i = 0; i < 9; ++i) {
+					const float ph = std::fmod(t * 0.12f + i * 0.11f + k * 0.37f, 1.0f);
+					const float side = (i % 2 ? 1.0f : -1.0f);
+					const V2 p{ c.x + side * R * 0.42f * ph + std::sin(t * 6 + i) * 4 * s, c.y + R * (0.45f - 0.8f * ph) };
+					KKMenu::AddCircleFilled(dl, p, 2.6f * s, Cl(lk.r, lk.g, lk.b, 0.9f * (1.0f - ph * 0.5f)), 10);
+				}
+			}
+			Panel(dl, V2{ 940 * s, 140 * s }, V2{ 1250 * s, 430 * s });
+			KKMenu::AddText(dl, 24 * s, V2{ 956 * s, 150 * s }, Cl(245, 190, 205, 1.0f), "奥の宮の内");
+			KKMenu::AddText(dl, 16 * s, V2{ 956 * s, 196 * s }, Cl(255, 245, 245, 1.0f), std::format("巡り：{}（{:.1f}日目）", Womb::Name(d.state), d.daysIn).c_str());
+			KKMenu::AddText(dl, 16 * s, V2{ 956 * s, 228 * s }, Cl(255, 245, 245, 1.0f), std::format("体内の種：{}人分", d.sperm).c_str());
+			KKMenu::AddText(dl, 16 * s, V2{ 956 * s, 260 * s }, Cl(255, 245, 245, 1.0f), std::format("最近の相手：{}", d.donor.empty() ? "―" : d.donor).c_str());
+			KKMenu::AddText(dl, 16 * s, V2{ 956 * s, 292 * s }, Cl(255, 245, 245, 1.0f), std::format("宿り：{}", d.father.empty() ? "なし" : d.father + "の子").c_str());
+			for (int k = 0; k < std::min(d.donorN, 6); ++k) {
+				const auto& lk = Womb::LookOf(d.donors[k]);
+				KKMenu::AddCircleFilled(dl, V2{ (962 + k * 44) * s, 340 * s }, 6 * s, Cl(lk.r, lk.g, lk.b, 1.0f), 12);
+				KKMenu::AddText(dl, 12 * s, V2{ (952 + k * 44) * s, 352 * s }, Cl(220, 210, 210, 0.9f), lk.name);
+			}
+		}
+
+		void __stdcall Render()
+		{
+			if (!g_picLoaded) LoadPics();
+			const auto vp = KKMenu::MainViewportSize();
+			if (vp.x <= 0) return;
+			KKMenu::SetNextWindowPos(V2{ 0, 0 });
+			KKMenu::SetNextWindowSize(vp);
+			if (!KKMenu::BeginFlags("##BFH_BodyRecord", 431)) {
+				KKMenu::End();
+				return;
+			}
+			auto        dl = KKMenu::WindowDrawList();
+			const float s = std::min(vp.x / 1280.0f, vp.y / 720.0f);
+			const V2    mouse = KKMenu::MousePos();
+			const bool  click = KKMenu::MouseClicked();
+			Womb::Data  d;
+			{
+				std::scoped_lock l(Womb::g_lock);
+				d = Womb::g_data;
+			}
+			KKMenu::AddRectFilled(dl, V2{ 0, 0 }, vp, Cl(6, 4, 8, 0.72f));
+			KKMenu::AddRectFilled(dl, V2{ 0, 0 }, V2{ vp.x, 70 * s }, Cl(0, 0, 0, 0.45f));
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			const char* race = pc && pc->GetRace() ? pc->GetRace()->GetFullName() : "";
+			KKMenu::AddText(dl, 34 * s, V2{ 34 * s, 14 * s }, Cl(250, 232, 228, 1.0f), "その身に刻まれしもの");
+			KKMenu::AddText(dl, 17 * s, V2{ 392 * s, 30 * s }, Cl(225, 205, 205, 0.9f), std::format("― {}（{}）", pc ? pc->GetName() : "", race).c_str());
+			if (KKMenu::KeyPressed(571)) g_inner = !g_inner;  // Z
+			if (KKMenu::KeyPressed(526)) {                     // Esc
+				if (g_win) g_win->store(false);
+				if (g_picDirty) SavePics();
+			}
+			if (g_inner) {
+				Inner(dl, s, d);
+			} else {
+				Silhouette(dl, s, 640);
+				Circle(dl, s, kWomb, 150, 205, 110, mouse, click);
+				Stats(dl, s, 278 * s, 112 * s, 330, "奥の宮", "子宮",
+					{ { "巡り", std::format("{}", Womb::Name(d.state)), std::format("{:.1f}日目", d.daysIn), d.state >= 0 ? std::clamp(d.daysIn / 7.0f, 0.0f, 1.0f) : -1.0f },
+						{ "実を結んだ", Times(g_rec.conceive), std::format("受精 {}回", g_rec.conceive) },
+						{ "産み落とした", Times(static_cast<int>(std::count_if(g_slots.begin(), g_slots.end(), [](const auto& x) { return x.state != State::kFree; }))), "出産" },
+						{ "宿り", d.state >= 4 && d.state <= 7 ? (d.father.empty() ? "誰かの子" : d.father + "の子") : "なし", "妊娠" } });
+				Circle(dl, s, kLips, 890, 195, 88, mouse, click);
+				Stats(dl, s, 1000 * s, 104 * s, 250, "紅の唇", "口", { { "唇で愛した", Times(g_rec.lipsGave), std::format("{}回", g_rec.lipsGave) }, { "唇に受けた", Times(g_rec.lipsRecv), std::format("{}回", g_rec.lipsRecv) } });
+				Circle(dl, s, kBreasts, 1150, 395, 72, mouse, click);
+				const bool milk = d.state == 7 || d.state == 8;
+				Stats(dl, s, 820 * s, 326 * s, 240, "双丘", "胸", { { "張り", d.arousal > 70 || d.state >= 6 ? "張りつめて" : (d.arousal > 35 ? "ほのかに" : "穏やか"), "", std::clamp(std::max(d.arousal / 100.0f, d.state >= 4 && d.state <= 7 ? 0.5f + 0.15f * (d.state - 4) : 0.0f), 0.0f, 1.0f) }, { "乳", milk ? "満ちて" : "まだ", milk ? "母乳 あり" : "母乳 なし" } });
+				Circle(dl, s, kFlower, 410, 555, 95, mouse, click);
+				Stats(dl, s, 30 * s, 340 * s, 300, "秘め花", "前",
+					{ { "白百合", g_rec.front > 0 ? "手折られて" : "手折られず", g_rec.front > 0 ? "純潔 なし" : "純潔 あり" },
+						{ "契り", Times(g_rec.front), std::format("交わり {}回", g_rec.front) },
+						{ "胎の種", d.sperm > 0 ? std::format("{}人分", d.sperm) : "なし", "体内の種" },
+						{ "薄衣ごし", Times(g_rec.condom), std::format("避妊具 {}回", g_rec.condom) },
+						{ "果て", Times(g_rec.climax), std::format("絶頂 {}回", g_rec.climax) },
+						{ "茂み", Hair::g.cutDay < 0 ? "―" : Hair::kStage[Hair::Stage()], "下の毛" } });
+				Circle(dl, s, kBud, 905, 585, 95, mouse, click);
+				Stats(dl, s, 1022 * s, 506 * s, 240, "秘め蕾", "後ろ",
+					{ { "蕾での契り", Times(g_rec.rear), std::format("{}回", g_rec.rear) },
+						{ "蕾", GameDays() - g_rec.lastRear < 1.0 ? "ほころんで" : "慎ましく", "状態" },
+						{ "秘めた小瓶", g_carry.where == 3 ? "一本" : "なし", "隠した物" } });
+				Circle(dl, s, kThicket, 560, 640, 52, mouse, click);
+			}
+			// footer and the picture editor of the chosen circle
+			KKMenu::AddRectFilled(dl, V2{ 30 * s, 672 * s }, V2{ 520 * s, 706 * s }, Cl(10, 6, 10, 0.7f));
+			KKMenu::AddText(dl, 15 * s, V2{ 44 * s, 680 * s }, Cl(225, 215, 215, 1.0f), g_inner ? "Z：外へ戻る　　Esc：閉じる" : "Z：内観にて覗く　丸を押す：絵を替える　Esc：閉じる");
+			if (g_sel >= 0 && !g_inner) {
+				const float ex = vp.x - 420 * s, ey = 80 * s;
+				Panel(dl, V2{ ex - 10 * s, ey - 8 * s }, V2{ vp.x - 20 * s, ey + (g_picking ? 420 : 230) * s });
+				KKMenu::SetCursorScreenPos(V2{ ex, ey });
+				KKMenu::Text(std::format("{} の絵：{}", kLabel[g_sel], g_pic[g_sel].file.empty() ? std::string("最初の絵") : U8(g_pic[g_sel].file)).c_str());
+				if (KKMenu::Button("フォルダの絵から選ぶ")) g_picking = !g_picking;
+				KKMenu::SameLine();
+				if (KKMenu::Button("最初の絵に戻す")) {
+					g_pic[g_sel] = Pic{};
+					g_picDirty = true;
+				}
+				KKMenu::PushItemWidth(260 * s);
+				g_picDirty |= KKMenu::SliderFloat("左右", &g_pic[g_sel].x, -0.5f, 0.5f);
+				g_picDirty |= KKMenu::SliderFloat("上下", &g_pic[g_sel].y, -0.5f, 0.5f);
+				g_picDirty |= KKMenu::SliderFloat("拡大", &g_pic[g_sel].zoom, 0.5f, 4.0f);
+				KKMenu::PopItemWidth();
+				KKMenu::Text("絵の置き場所：ダウンロード\\BFH_体の画像");
+				if (g_picking) {
+					static std::vector<std::wstring> s_files;
+					static int                       s_frame = 0;
+					if ((s_frame++ % 120) == 0) s_files = BodyTex::List();
+					if (s_files.empty()) KKMenu::Text("（フォルダに絵がありません）");
+					for (auto& f : s_files) {
+						if (KKMenu::Selectable(U8(f).c_str(), f == g_pic[g_sel].file)) {
+							BodyTex::Forget((std::filesystem::path(BodyTex::UserDir()) / f).wstring());
+							g_pic[g_sel] = Pic{ f };
+							g_picDirty = true;
+							g_picking = false;
+						}
+					}
+				}
+				if (g_picDirty && click) SavePics();
+			}
+			KKMenu::End();
+		}
+
+		void Toggle()
+		{
+			if (!g_win) return;
+			const bool open = !g_win->load();
+			if (open) {
+				g_inner = false;
+				g_sel = -1;
+				g_picking = false;
+			} else if (g_picDirty) {
+				SavePics();
+			}
+			g_win->store(open);
+		}
+
+		void Init()
+		{
+			if (KKMenu::Installed()) {
+				g_win = KKMenu::AddWindow(Render);
+				if (g_win) g_win->store(false);
+			}
+		}
+	}
+
+	// ------------------------------------------------------------------ 0.18: after an OStim scene the controls sometimes stay off
+	namespace Unstick
+	{
+		float g_endedAt = -1.0f;  // real seconds (poll clock) the player's thread ended
+		float g_clock = 0.0f;
+		int   g_stuck = 0;
+		void  Ended() { g_endedAt = g_clock; g_stuck = 0; }
+		void  Tick()
+		{
+			g_clock += 1.0f;
+			if (g_endedAt < 0.0f || g_clock - g_endedAt > 30.0f) return;
+			auto cm = RE::ControlMap::GetSingleton();
+			auto ui = RE::UI::GetSingleton();
+			if (!cm || (ui && ui->GameIsPaused()) || g_inserting || Cutin::g.active || Cutin::g_pending || g_holding) {
+				g_stuck = 0;
+				return;
+			}
+			if (cm->IsMovementControlsEnabled()) {
+				g_stuck = 0;
+				return;
+			}
+			if (++g_stuck >= 4) {
+				CallStatic("OActor", "IsInOStim", [](const RE::BSScript::Variable& v) {
+					if (v.IsBool() && !v.GetBool()) {
+						CallStatic("Game", "EnablePlayerControls", nullptr, true, true, true, true, true, true, true, true, static_cast<std::int32_t>(0));
+						Log("unstick: controls were still off after the scene; turned them back on");
+					}
+				}, static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()));
+				g_endedAt = -1.0f;
+			}
+		}
+	}
+
+	void BodyToggle() { Body::Toggle(); }
+	void BodyCountCondom() { Body::CountCondom(); }
+
 	// ------------------------------------------------------------------ 0.17: outfit guard — an NPC left naked for no reason gets dressed again
 	namespace Guard
 	{
@@ -6178,6 +6712,8 @@ namespace
 			CheckDibella3();
 			Hair::Tick();
 			Guard::Tick();
+			Body::Tick();
+			Unstick::Tick();
 			if (auto f = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kNoPantiesFaction))) {
 				auto pc = RE::PlayerCharacter::GetSingleton();
 				const bool bare = !WearsPanties();
@@ -6312,6 +6848,9 @@ namespace
 		if (a_ser->OpenRecord('HAIR', 1)) {
 			a_ser->WriteRecordData(Hair::g);
 		}
+		if (a_ser->OpenRecord('BREC', 1)) {
+			a_ser->WriteRecordData(Body::g_rec);
+		}
 		if (!a_ser->OpenRecord(kSerDna, 1)) {
 			return;
 		}
@@ -6359,6 +6898,7 @@ namespace
 		g_pact = PactState{};
 		g_night = NightState{};
 		Hair::g = Hair::State{};
+		Body::g_rec = Body::Rec{};
 		g_balShown = -1;
 		for (auto& d : g_dna) {
 			if (d.tier) {
@@ -6389,6 +6929,11 @@ namespace
 			}
 			if (type == kSerBal) {
 				a_ser->ReadRecordData(g_bal);
+				continue;
+			}
+			if (type == 'BREC') {
+				Body::g_rec = Body::Rec{};
+				a_ser->ReadRecordData(&Body::g_rec, std::min<std::uint32_t>(length, sizeof(Body::Rec)));
 				continue;
 			}
 			if (type == 'HAIR') {
@@ -6914,6 +7459,9 @@ namespace
 				d = Womb::g_data;
 			}
 			static const char* kState[] = { "卵胞期", "排卵", "黄体期", "月経", "受精・着床", "妊娠（初期）", "妊娠（中期）", "妊娠（後期）", "回復期" };
+			if (KKMenu::Button("体の記録の画面を開く")) {
+				BodyToggle();
+			}
 			KKMenu::SeparatorText("体の記録（簡易）");
 			KKMenu::Text(std::format("周期：{}（{:.1f}日目）", d.state >= 0 && d.state <= 8 ? kState[d.state] : "?", d.daysIn).c_str());
 			int bottles = 0;
@@ -7420,12 +7968,46 @@ namespace
 	public:
 		RE::BSEventNotifyControl ProcessEvent(const SKSE::ModCallbackEvent* a_ev, RE::BSTEventSource<SKSE::ModCallbackEvent>*) override
 		{
-			if (!a_ev || a_ev->eventName != "ostim_actor_orgasm" || !a_ev->sender) {
+			if (!a_ev) {
+				return RE::BSEventNotifyControl::kContinue;
+			}
+			// 0.18: the player's own thread (0) feeds 体の記録, and its end arms the control check
+			if (static_cast<int>(a_ev->numArg) == 0) {
+				if (a_ev->eventName == "ostim_thread_scenechanged") {
+					const std::string sc(a_ev->strArg.c_str());
+					SKSE::GetTaskInterface()->AddTask([sc] { Body::SceneChanged(sc); });
+					return RE::BSEventNotifyControl::kContinue;
+				}
+				if (a_ev->eventName == "ostim_thread_start") {
+					Body::g_threadFlags = 0;
+					SKSE::GetTaskInterface()->AddTask([] {
+						CallStatic("OThread", "GetScene", [](const RE::BSScript::Variable& v) {
+							if (v.IsString()) {
+								const std::string sc(v.GetString());
+								SKSE::GetTaskInterface()->AddTask([sc] { Body::SceneChanged(sc); });
+							}
+						}, static_cast<std::int32_t>(0));
+					});
+					return RE::BSEventNotifyControl::kContinue;
+				}
+				if (a_ev->eventName == "ostim_thread_end") {
+					SKSE::GetTaskInterface()->AddTask([] { Body::ThreadEnd(); Unstick::Ended(); });
+					return RE::BSEventNotifyControl::kContinue;
+				}
+			}
+			if (a_ev->eventName != "ostim_actor_orgasm" || !a_ev->sender) {
 				return RE::BSEventNotifyControl::kContinue;
 			}
 			auto a = a_ev->sender->As<RE::Actor>();
 			const int tid = static_cast<int>(a_ev->numArg);
-			if (!a || a->IsPlayerRef() || tid == 0) {  // thread 0 is always the player's
+			if (a && tid == 0) {  // thread 0 is always the player's
+				if (a->IsPlayerRef()) {
+					SKSE::GetTaskInterface()->AddTask([] { ++Body::g_rec.climax; });
+				} else {
+					SKSE::GetTaskInterface()->AddTask([] { Body::PartnerClimax(); });
+				}
+			}
+			if (!a || a->IsPlayerRef() || tid == 0) {
 				return RE::BSEventNotifyControl::kContinue;
 			}
 			const RE::FormID id = a->GetFormID();
@@ -7772,6 +8354,7 @@ namespace
 				KKMenu::RegisterHudElement(Womb::Hud);
 				KKMenu::RegisterHudElement(Shime::Hud);
 				KKMenu::AddSectionItem("BF Heredity/体の記録", Shime::Record);
+				Body::Init();
 			}
 			std::thread([] {
 				for (;;) {
