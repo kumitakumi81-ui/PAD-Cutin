@@ -214,6 +214,13 @@
           }
         },
         {
+          "id": "iBodyKey:Scene",
+          "text": "体の記録を開くキー",
+          "type": "keymap",
+          "help": "「その身に刻まれしもの」（体の記録）の画面を開け閉めする。初期は K。F1 の BF Heredity → 体の記録 からも開ける",
+          "valueOptions": { "sourceType": "ModSettingInt" }
+        },
+        {
           "id": "bHairGrowth:Scene",
           "text": "下の毛が伸びる",
           "type": "toggle",
@@ -424,12 +431,13 @@
           "id": "iAssistFramework:DNA",
           "text": "「手伝ってあげる」に使うもの",
           "type": "enum",
-          "help": "自動：OStim があれば OStim、なければ SexLab",
+          "help": "自動：OStim があれば OStim、なければ SexLab。毎回選ぶ：始める直前に「OStim で／SexLab で／やめる」を聞く",
           "valueOptions": {
             "options": [
               "自動",
               "SexLab",
-              "OStim"
+              "OStim",
+              "毎回選ぶ"
             ],
             "sourceType": "ModSettingInt"
           }
