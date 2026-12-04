@@ -75,6 +75,7 @@ namespace
 		bool          needVial = true;          // collecting takes an empty vial (immersive); without one nothing can be caught
 		float         condomFreshDays = 0.5f;   // a used condom kept without a vial dries out after this many days
 		float         potionVial = 0.5f;        // chance a drunk potion leaves its empty vial behind
+		bool          shimeGame = true;         // 締めるミニゲーム in OStim scenes with penetration
 		bool          wombHud = true;           // the womb HUD (cycle, what is inside, whose child) and the floating lines
 		float         hudScale = 1.0f;
 		std::int32_t  hudCorner = 0;            // 0 bottom left, 1 bottom right, 2 top left, 3 top right
@@ -251,6 +252,8 @@ namespace
 				g_settings.leakTrail = b();
 			} else if (key == "fleakslowmo") {
 				g_settings.leakSlowmo = static_cast<float>(std::atof(val.c_str()));
+			} else if (key == "bshimegame") {
+				g_settings.shimeGame = b();
 			} else if (key == "bwombhud") {
 				g_settings.wombHud = b();
 			} else if (key == "fhudscale") {
@@ -5633,6 +5636,435 @@ namespace
 		Log("co-save: {} child(ren) restored", restored);
 	}
 
+	// ------------------------------------------------------------------ 0.16.0: 締めるミニゲーム「受け入れて、締める」
+	// While the player is in an OStim scene that has penetration with her as the receiver, the beat comes from the two pelvises:
+	// when he draws back (they move apart) she holds Shift to tighten, when he comes in she lets go. Graded once per stroke.
+	namespace Shime
+	{
+		struct Pop
+		{
+			std::string   text;
+			std::uint32_t col;
+			float         size;
+			float         born;
+			float         dx;
+			float         y;
+		};
+		struct View
+		{
+			bool  on = false;
+			float heat = 0.0f, uzu = 0.0f, sync = 0.2f;
+			bool  pull = false;
+			float closeT = 0.0f;  // the bud clenches (0..1)
+			float climaxT = -100.0f;
+			int   ok = 0, kara = 0, miss = 0;
+			std::string partner;
+		};
+		inline std::mutex       g_vlock;
+		inline View             g_view;
+		inline std::deque<Pop>  g_pops;
+		inline std::atomic<float> g_clock{ 0.0f };
+		inline std::atomic<bool>  g_shift{ false };
+
+		// game-thread state
+		inline bool       s_active = false;
+		inline int        s_tid = -1;
+		inline RE::FormID s_partner = 0;
+		inline float      s_checkIn = 0.0f;
+		inline bool       s_asking = false;
+		inline bool       s_paused = false;  // the scene moved to something without penetration: wait
+		inline float      s_d = -1.0f, s_dPrev = -1.0f;
+		inline int        s_dir = 0;  // +1 apart (he draws back), -1 together
+		inline float      s_pullT = 0, s_pullHeld = 0, s_pushT = 0, s_pushHeld = 0;
+		inline float      s_lo = 1e9f, s_hi = -1e9f, s_flatT = 0.0f, s_synth = 0.0f;
+		inline float      s_heat = 0.0f, s_uzu = 0.0f, s_heatPrev = 0.0f;
+		inline int        s_ok = 0, s_kara = 0, s_miss = 0, s_streak = 0;
+		inline float      s_sync = 0.2f;
+		inline float      g_mul = 1.0f;  // the last scene's amount multiplier (for the sample / what she keeps)
+
+		class InputSink : public RE::BSTEventSink<RE::InputEvent*>
+		{
+		public:
+			RE::BSEventNotifyControl ProcessEvent(RE::InputEvent* const* a_ev, RE::BSTEventSource<RE::InputEvent*>*) override
+			{
+				for (auto e = a_ev ? *a_ev : nullptr; e; e = e->next) {
+					if (auto b = e->AsButtonEvent(); b && b->GetDevice() == RE::INPUT_DEVICE::kKeyboard && (b->GetIDCode() == 0x2A || b->GetIDCode() == 0x36)) {
+						g_shift = b->IsPressed();
+					}
+				}
+				return RE::BSEventNotifyControl::kContinue;
+			}
+		};
+		inline InputSink g_input;
+
+		inline void Pop1(const char* a_text, std::uint32_t a_col, float a_size, float a_dx, float a_y)
+		{
+			std::scoped_lock l(g_vlock);
+			g_pops.push_back({ a_text, a_col, a_size, g_clock.load(), a_dx, a_y });
+			while (g_pops.size() > 8) {
+				g_pops.pop_front();
+			}
+		}
+
+		inline RE::NiPoint3 Pelvis(RE::Actor* a)
+		{
+			auto root = a ? a->Get3D() : nullptr;
+			auto node = root ? root->GetObjectByName("NPC Pelvis [Pelv]") : nullptr;
+			return node ? node->world.translate : (a ? a->GetPosition() : RE::NiPoint3{});
+		}
+
+		inline void Publish()
+		{
+			std::scoped_lock l(g_vlock);
+			g_view.on = s_active;
+			g_view.heat = s_heat;
+			g_view.uzu = s_uzu;
+			g_view.sync = s_sync;
+			g_view.pull = s_dir > 0;
+			g_view.ok = s_ok;
+			g_view.kara = s_kara;
+			g_view.miss = s_miss;
+		}
+
+		inline void Finish()
+		{
+			if (!s_active) {
+				return;
+			}
+			s_active = false;
+			g_mul = std::clamp(0.8f + 0.06f * s_ok + 0.12f * s_kara - 0.03f * s_miss, 0.8f, 1.6f);
+			Notify(std::format("締め：ぴったり{}・絡みつき{}・外し{}（量 ×{:.2f}）", s_ok, s_kara, s_miss, g_mul));
+			Log("shime: done ok {} kara {} miss {} -> x{:.2f}", s_ok, s_kara, s_miss, g_mul);
+			Publish();
+			Womb::g_hideForGame = false;
+		}
+
+		inline void Start(int a_tid, RE::Actor* a_him)
+		{
+			s_active = true;
+			s_paused = false;
+			s_tid = a_tid;
+			s_partner = a_him->GetFormID();
+			s_d = s_dPrev = -1.0f;
+			s_dir = 0;
+			s_pullT = s_pullHeld = s_pushT = s_pushHeld = 0;
+			s_lo = 1e9f;
+			s_hi = -1e9f;
+			s_flatT = s_synth = 0;
+			s_ok = s_kara = s_miss = s_streak = 0;
+			s_sync = 0.2f;
+			s_heat = s_uzu = s_heatPrev = 0;
+			{
+				std::scoped_lock l(g_vlock);
+				g_view = View{};
+				g_view.partner = a_him->GetDisplayFullName() ? a_him->GetDisplayFullName() : "";
+				g_pops.clear();
+			}
+			Womb::g_hideForGame = true;
+			Log("shime: start thread {} with {:08X}", a_tid, s_partner);
+			Publish();
+		}
+
+		inline void Excite(RE::Actor* a, float a_v)
+		{
+			if (a) {
+				CallStatic("OActor", "ModifyExcitement", nullptr, a, a_v, false);
+			}
+		}
+
+		// one stroke is over (he came back in): grade how she held it
+		inline void Grade()
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			auto him = RE::TESForm::LookupByID<RE::Actor>(s_partner);
+			const float pf = s_pullT > 0.05f ? s_pullHeld / s_pullT : 0.0f;
+			const float nf = s_pushT > 0.05f ? s_pushHeld / s_pushT : 0.0f;
+			s_pullT = s_pullHeld = s_pushT = s_pushHeld = 0;
+			if (pf < 0.15f && nf < 0.15f) {
+				return;  // she did nothing this stroke
+			}
+			if (pf >= 0.85f && nf < 0.35f) {
+				++s_kara;
+				++s_streak;
+				Excite(him, 12.0f);
+				Excite(pc, 6.0f);
+				s_sync = std::min(1.0f, s_sync + 0.12f);
+				Pop1("絡みつく", 0xFFEBD7FF, 46.0f, 0.0f, 0.30f);
+				Pop1("熱 ＋＋", 0xFFB996FF, 40.0f, -0.18f, 0.18f);
+				Blush(6.0f);
+				std::scoped_lock l(g_vlock);
+				g_view.closeT = 1.0f;
+			} else if (pf >= 0.45f && nf < 0.35f) {
+				++s_ok;
+				++s_streak;
+				Excite(him, 6.0f);
+				Excite(pc, 3.0f);
+				s_sync = std::min(1.0f, s_sync + 0.07f);
+				Pop1(s_streak >= 3 ? "熱 ＋（連続）" : "熱 ＋", 0xFFC3A5FF, 38.0f, -0.18f, 0.18f);
+				std::scoped_lock l(g_vlock);
+				g_view.closeT = 0.7f;
+			} else {
+				++s_miss;
+				s_streak = 0;
+				Excite(pc, 5.0f);
+				s_sync = std::max(0.0f, s_sync - 0.1f);
+				Pop1("疼き ＋", 0xFFFFAFE1, 38.0f, 0.18f, 0.18f);
+			}
+		}
+
+		// every 50 ms on the game thread
+		inline void Tick(float a_dt)
+		{
+			g_clock = g_clock.load() + a_dt;
+			if (!g_settings.shimeGame) {
+				if (s_active) {
+					Finish();
+				}
+				return;
+			}
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc) {
+				return;
+			}
+			// once a second: is she in an OStim scene with penetration, and who is with her
+			s_checkIn -= a_dt;
+			if (s_checkIn <= 0.0f && !s_asking) {
+				s_checkIn = 1.0f;
+				s_asking = true;
+				CallStatic("OActor", "GetThreadID", [](const RE::BSScript::Variable& v) {
+					const int tid = v.IsInt() ? v.GetSInt() : -1;
+					if (tid < 0) {
+						s_asking = false;
+						Finish();
+						return;
+					}
+					CallStatic("OThread", "GetScene", [tid](const RE::BSScript::Variable& s) {
+						const std::string scene = s.IsString() ? std::string(s.GetString()) : std::string();
+						if (scene.empty()) {
+							s_asking = false;
+							return;
+						}
+						CallStatic("OMetadata", "FindAnyActionCSV", [tid](const RE::BSScript::Variable& r) {
+							const bool pen = r.IsInt() && r.GetSInt() >= 0;
+							if (!pen) {
+								s_asking = false;
+								s_paused = s_active;
+								return;
+							}
+							if (s_active && s_tid == tid) {
+								s_asking = false;
+								s_paused = false;
+								return;
+							}
+							auto base = RE::PlayerCharacter::GetSingleton()->GetActorBase();
+							if (!base || base->GetSex() != RE::SEX::kFemale) {
+								s_asking = false;
+								return;
+							}
+							// find him: the first actor in the thread who is not her
+							CallStatic("OThread", "GetActor", [tid](const RE::BSScript::Variable& a0) {
+								auto first = AsForm(a0) ? AsForm(a0)->As<RE::Actor>() : nullptr;
+								CallStatic("OThread", "GetActor", [tid, first](const RE::BSScript::Variable& a1) {
+									s_asking = false;
+									auto second = AsForm(a1) ? AsForm(a1)->As<RE::Actor>() : nullptr;
+									auto him = first && !first->IsPlayerRef() ? first : (second && !second->IsPlayerRef() ? second : nullptr);
+									if (him && !s_active) {
+										Start(tid, him);
+									}
+								}, tid, static_cast<std::int32_t>(1));
+							}, tid, static_cast<std::int32_t>(0));
+						}, scene, std::string("vaginalsex,analsex"));
+					}, tid);
+				}, static_cast<RE::Actor*>(pc));
+			}
+			if (!s_active) {
+				return;
+			}
+			if (s_paused) {
+				s_pullT = s_pullHeld = s_pushT = s_pushHeld = 0;
+				return;
+			}
+			auto him = RE::TESForm::LookupByID<RE::Actor>(s_partner);
+			if (!him) {
+				Finish();
+				return;
+			}
+			// heat gauges from OStim (async, a little late is fine)
+			CallStatic("OActor", "GetExcitement", [](const RE::BSScript::Variable& v) {
+				const float x = (v.IsFloat() ? v.GetFloat() : 0.0f) / 100.0f;
+				if (s_heatPrev > 0.85f && x < 0.3f) {  // he climaxed
+					Pop1("果て", 0xFFAA78FF, 84.0f, 0.0f, 0.34f);
+					Pop1(s_kara >= 2 || s_ok >= 6 ? "精 ＋＋＋" : s_ok >= 3 ? "精 ＋＋" : "精 ＋", 0xFFF0E8FF, 60.0f, 0.0f, 0.48f);
+					std::scoped_lock l(g_vlock);
+					g_view.climaxT = g_clock.load();
+				}
+				s_heatPrev = x;
+				s_heat = std::clamp(x, 0.0f, 1.0f);
+			}, him);
+			CallStatic("OActor", "GetExcitement", [](const RE::BSScript::Variable& v) { s_uzu = std::clamp((v.IsFloat() ? v.GetFloat() : 0.0f) / 100.0f, 0.0f, 1.0f); },
+				static_cast<RE::Actor*>(pc));
+
+			// the beat: distance of the two pelvises
+			const float d = Pelvis(pc).GetDistance(Pelvis(him));
+			s_d = s_d < 0.0f ? d : s_d * 0.4f + d * 0.6f;
+			s_lo = std::min(s_lo, s_d);
+			s_hi = std::max(s_hi, s_d);
+			int dir = s_dir;
+			if (s_dPrev >= 0.0f) {
+				const float dd = s_d - s_dPrev;
+				if (dd > 0.12f) {
+					dir = +1;
+				} else if (dd < -0.12f) {
+					dir = -1;
+				}
+			}
+			s_dPrev = s_d;
+			// a scene with hardly any movement: fall back to a steady beat of about one stroke a second
+			if (s_hi - s_lo < 1.0f) {
+				s_flatT += a_dt;
+			} else {
+				s_flatT = 0.0f;
+			}
+			if (s_flatT > 3.0f) {
+				s_synth += a_dt;
+				dir = std::sin(s_synth * 6.2832f) > 0.0f ? +1 : -1;
+			}
+			if (dir != s_dir) {
+				if (s_dir == -1 && dir == +1) {
+					Grade();  // he was in, now draws back: the previous stroke is complete
+					s_lo = 1e9f;
+					s_hi = -1e9f;
+				}
+				s_dir = dir;
+			}
+			const bool held = g_shift.load();
+			if (s_dir > 0) {
+				s_pullT += a_dt;
+				s_pullHeld += held ? a_dt : 0.0f;
+			} else if (s_dir < 0) {
+				s_pushT += a_dt;
+				s_pushHeld += held ? a_dt : 0.0f;
+			}
+			Publish();
+		}
+
+		// render thread
+		inline std::uint32_t C(int r, int g, int b, float a) { return Womb::Col(r, g, b, a); }
+		inline void __stdcall Hud()
+		{
+			auto       dl = KKMenu::ForegroundDrawList();
+			const auto vp = KKMenu::MainViewportSize();
+			if (!dl || vp.x <= 0.0f) {
+				return;
+			}
+			View              v;
+			std::vector<Pop>  pops;
+			{
+				std::scoped_lock l(g_vlock);
+				v = g_view;
+				pops.assign(g_pops.begin(), g_pops.end());
+				g_view.closeT = std::max(0.0f, g_view.closeT - 0.04f);
+			}
+			const float t = g_clock.load();
+			if (!v.on && t - v.climaxT > 3.0f) {
+				return;
+			}
+			const float s = vp.y / 1080.0f * std::clamp(g_settings.hudScale, 0.5f, 2.0f);
+			auto        V = [](float x, float y) { return KKMenu::ImVec2{ x, y }; };
+			// rose pulse on the screen edges
+			const float pulse = 0.5f + 0.5f * std::sin(t * 6.0f);
+			const float ea = 0.10f + 0.22f * v.heat * pulse;
+			KKMenu::AddRectGradient(dl, V(0, 0), V(vp.x, 70 * s), C(255, 110, 160, ea), C(255, 110, 160, ea), C(255, 110, 160, 0), C(255, 110, 160, 0));
+			KKMenu::AddRectGradient(dl, V(0, vp.y - 70 * s), V(vp.x, vp.y), C(255, 110, 160, 0), C(255, 110, 160, 0), C(255, 110, 160, ea), C(255, 110, 160, ea));
+			// panel bottom-left
+			const float x0 = 28 * s, y0 = vp.y - 190 * s;
+			KKMenu::AddRectFilled(dl, V(x0, y0), V(x0 + 380 * s, y0 + 150 * s), C(10, 0, 8, 0.6f));
+			KKMenu::AddText(dl, 26 * s, V(x0 + 18 * s, y0 + 12 * s), C(255, 225, 235, 1), "受け入れて、締める");
+			const char*   names[3] = { "相手の熱", "自分の疼き", "鼓動の重なり" };
+			const float   vals[3] = { v.heat, v.uzu, v.sync };
+			const std::uint32_t cols[3] = { C(255, 110, 150, 1), C(205, 130, 240, 1), C(255, 200, 120, 1) };
+			for (int i = 0; i < 3; ++i) {
+				const float yy = y0 + 56 * s + i * 30 * s;
+				KKMenu::AddText(dl, 19 * s, V(x0 + 18 * s, yy - 4 * s), C(235, 210, 220, 0.9f), names[i]);
+				KKMenu::AddRectFilled(dl, V(x0 + 150 * s, yy + 3 * s), V(x0 + 360 * s, yy + 13 * s), C(60, 30, 45, 0.8f));
+				KKMenu::AddRectFilled(dl, V(x0 + 150 * s, yy + 3 * s), V(x0 + (150 + 210 * vals[i]) * s, yy + 13 * s), cols[i]);
+			}
+			// the bud bottom-right: clenches on a good squeeze, warms with his heat
+			const float cx = vp.x - 150 * s, cy = vp.y - 175 * s, R = 92 * s;
+			KKMenu::AddCircleFilled(dl, V(cx, cy), R, C(45, 8, 28, 0.9f), 48);
+			KKMenu::AddCircle(dl, V(cx, cy), R, C(255, 210, 225, 0.85f), 2.0f * s, 48);
+			const float op = 0.85f - 0.45f * v.closeT - 0.1f * (v.pull ? 1.0f : 0.0f);
+			const int   rings[3] = { 7, 6, 5 };
+			const float rads[3] = { 64, 44, 27 };
+			const std::uint32_t pc_[3] = { C(205, 65, 100, 0.92f), C(228, 90, 125, 0.92f), C(248, 125, 155, 0.92f) };
+			for (int r = 0; r < 3; ++r) {
+				for (int k = 0; k < rings[r]; ++k) {
+					const float ang = k * 6.2832f / rings[r] + r * 0.4f + t * 0.15f;
+					const float rr = rads[r] * s * op;
+					KKMenu::AddCircleFilled(dl, V(cx + std::cos(ang) * rr * 0.6f, cy + std::sin(ang) * rr * 0.6f), rads[r] * s * 0.22f, pc_[r], 20);
+				}
+			}
+			KKMenu::AddCircleFilled(dl, V(cx, cy), 10 * s, C(255, 210, 150, 0.6f + 0.4f * v.heat), 20);
+			// the key: lights while he draws back
+			const float kx = cx - 55 * s, ky = cy + R + 14 * s;
+			KKMenu::AddRectFilled(dl, V(kx, ky), V(kx + 110 * s, ky + 30 * s), v.pull ? C(255, 120, 165, 0.92f) : C(20, 0, 12, 0.8f));
+			KKMenu::AddRect(dl, V(kx, ky), V(kx + 110 * s, ky + 30 * s), C(255, 220, 230, 0.9f), 1.5f * s);
+			KKMenu::AddText(dl, 18 * s, V(kx + 12 * s, ky + 5 * s), C(255, 255, 255, 1), "Shift 締める");
+			// two hearts at the top, closing in as they fall in step
+			const float hx = 34 * s * (1.0f - v.sync), hy = 42 * s;
+			KKMenu::AddCircleFilled(dl, V(vp.x * 0.5f - hx - 10 * s, hy), 9 * s, C(255, 120, 160, 0.9f), 16);
+			KKMenu::AddCircleFilled(dl, V(vp.x * 0.5f + hx + 10 * s, hy), 9 * s, C(200, 150, 255, 0.9f), 16);
+			// floating words
+			for (auto& p : pops) {
+				const float age = t - p.born;
+				const float life = p.size > 55.0f ? 1.8f : 1.3f;
+				if (age < 0.0f || age > life) {
+					continue;
+				}
+				const float a = std::min({ 1.0f, age / 0.15f, (life - age) / 0.5f });
+				const float sz = p.size * s;
+				const float w = sz * 0.95f * static_cast<float>(p.text.size()) / 3.0f;
+				const float x = vp.x * (0.5f + p.dx) - w * 0.5f, y = vp.y * p.y - 26.0f * s * age;
+				KKMenu::AddText(dl, sz, V(x + 2 * s, y + 3 * s), C(30, 0, 15, 0.6f * a), p.text.c_str());
+				KKMenu::AddText(dl, sz, V(x, y), (p.col & 0x00FFFFFFu) | (static_cast<std::uint32_t>(a * 255.0f) << 24), p.text.c_str());
+			}
+		}
+
+		// the F1 menu: a plain list of what the mod knows (until the 体の記録 screen exists)
+		inline void __stdcall Record()
+		{
+			Womb::Data d;
+			{
+				std::scoped_lock l(Womb::g_lock);
+				d = Womb::g_data;
+			}
+			static const char* kState[] = { "卵胞期", "排卵", "黄体期", "月経", "受精・着床", "妊娠（初期）", "妊娠（中期）", "妊娠（後期）", "回復期" };
+			KKMenu::SeparatorText("体の記録（簡易）");
+			KKMenu::Text(std::format("周期：{}（{:.1f}日目）", d.state >= 0 && d.state <= 8 ? kState[d.state] : "?", d.daysIn).c_str());
+			int bottles = 0;
+			for (auto& x : g_dna) {
+				if (auto it = x.tier ? RE::TESForm::LookupByID<RE::TESBoundObject>(x.item) : nullptr) {
+					bottles += CountOf(RE::PlayerCharacter::GetSingleton(), it);
+				}
+			}
+			KKMenu::Text(std::format("体内に残っている種：{}人分　最近の相手：{}", d.sperm, d.donor.empty() ? "―" : d.donor).c_str());
+			if (!d.father.empty()) {
+				KKMenu::Text(std::format("お腹の子の父親：{}", d.father).c_str());
+			}
+			KKMenu::Text(std::format("持っている精液の瓶：{}本", bottles).c_str());
+			KKMenu::Text(std::format("使用済みの避妊具（瓶に移す前）：{}個", g_heldCondoms.size()).c_str());
+			KKMenu::Text(RE::Calendar::GetSingleton()->GetDaysPassed() < g_aphUntil ? "媚薬：効いている" : "媚薬：なし");
+			KKMenu::SeparatorText("締め（最後の場面）");
+			View v;
+			{
+				std::scoped_lock l(g_vlock);
+				v = g_view;
+			}
+			KKMenu::Text(std::format("ぴったり {}／絡みつき {}／外し {}　量 ×{:.2f}", v.ok, v.kara, v.miss, g_mul).c_str());
+			KKMenu::Text(g_settings.shimeGame ? "締めるミニゲーム：オン（MCM で切り替え）" : "締めるミニゲーム：オフ");
+		}
+	}
+
 	// ------------------------------------------------------------------ startup
 	void OnMessage(SKSE::MessagingInterface::Message* a_msg)
 	{
@@ -5644,15 +6076,20 @@ namespace
 				KKMenu::RegisterHudElement(Cutin::DrawLetterbox);
 				KKMenu::RegisterHudElement(Video::Draw);
 				KKMenu::RegisterHudElement(Womb::Hud);
+				KKMenu::RegisterHudElement(Shime::Hud);
+				KKMenu::AddSectionItem("BF Heredity/体の記録", Shime::Record);
 			}
 			std::thread([] {
 				for (;;) {
 					std::this_thread::sleep_for(50ms);
-					SKSE::GetTaskInterface()->AddTask([] { Cutin::Poll(); FetusPose(); });
+					SKSE::GetTaskInterface()->AddTask([] { Cutin::Poll(); FetusPose(); Shime::Tick(0.05f); });
 				}
 			}).detach();
 			BuildSlots();
 			BuildDna();
+			if (auto input = RE::BSInputDeviceManager::GetSingleton()) {
+				input->AddEventSink(&Shime::g_input);
+			}
 			if (auto holder = RE::ScriptEventSourceHolder::GetSingleton()) {
 				holder->AddEventSink<RE::TESEquipEvent>(&g_equip);
 				holder->AddEventSink<RE::TESTopicInfoEvent>(&g_topic);

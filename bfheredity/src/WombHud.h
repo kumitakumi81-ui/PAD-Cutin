@@ -71,6 +71,7 @@ namespace Womb
 	inline std::mutex g_lock;
 	inline Data       g_data;
 	inline bool       g_show = true;
+	inline std::atomic<bool> g_hideForGame{ false };  // the 締め minigame panel takes the corner while it runs
 	inline float      g_scale = 1.0f;
 	inline int        g_corner = 0;  // 0 bottom left, 1 bottom right, 2 top left, 3 top right
 
@@ -490,7 +491,7 @@ namespace Womb
 			std::scoped_lock l(g_lock);
 			st = g_data.state;
 		}
-		if (g_show && st >= 0) {
+		if (g_show && st >= 0 && !g_hideForGame.load()) {
 			Draw(dl, vp, dt, t);
 		}
 	}
