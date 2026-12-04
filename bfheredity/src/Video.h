@@ -14,7 +14,10 @@ namespace Video
 	};
 	inline Settings g_cfg;
 
-	bool Play(const std::wstring& a_name);  // any thread; false when one is playing or the file is missing
+	bool Play(const std::wstring& a_name, bool a_full = false);  // any thread; false when one is playing or the file is missing
+	bool Playing();
+	bool Exists(const std::wstring& a_name);
+	void Veil(float a_to, float a_seconds);  // a white veil over the whole screen (0 = none, 1 = white), eased over a_seconds
 	void Stop();
 	void __stdcall Draw();  // SKSE Menu Framework HUD callback
 }

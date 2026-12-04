@@ -26,6 +26,9 @@ namespace Video
 	inline std::atomic<bool>         g_playing{ false };
 	inline std::atomic<bool>         g_stop{ false };
 	inline std::atomic<long long>    g_startNs{ 0 }, g_endNs{ 0 };
+	inline std::atomic<bool>         g_full{ false };
+	inline std::atomic<float>        g_veilFrom{ 0 }, g_veilTo{ 0 }, g_veilDur{ 0.01f };
+	inline std::atomic<long long>    g_veilStart{ 0 };
 
 	// render thread only
 	inline ID3D11Texture2D*          g_tex = nullptr;
@@ -133,7 +136,7 @@ namespace Video
 	inline std::filesystem::path Dir() { return std::filesystem::current_path() / "Data" / "BFHeredity" / "Video"; }
 
 	// any thread
-	bool Play(const std::wstring& a_name)
+	bool Play(const std::wstring& a_name, bool a_full)
 	{
 		if (g_playing.exchange(true)) {
 			return false;
@@ -146,6 +149,7 @@ namespace Video
 			return false;
 		}
 		g_stop = false;
+		g_full = a_full;
 		g_endNs = 0;
 		{
 			std::scoped_lock lk(g_lock);
@@ -157,6 +161,26 @@ namespace Video
 		}
 		std::thread(Decode, video.wstring()).detach();
 		return true;
+	}
+
+	bool Playing() { return g_playing.load(); }
+	bool Exists(const std::wstring& a_name)
+	{
+		std::error_code ec;
+		return std::filesystem::exists(Dir() / (a_name + L".mp4"), ec);
+	}
+	float VeilNow()
+	{
+		const float k = std::clamp(static_cast<float>((NowNs() - g_veilStart.load()) * 1e-9) / std::max(g_veilDur.load(), 0.01f), 0.0f, 1.0f);
+		const float e = k * k * (3 - 2 * k);
+		return g_veilFrom + (g_veilTo - g_veilFrom) * e;
+	}
+	void Veil(float a_to, float a_seconds)
+	{
+		g_veilFrom = VeilNow();
+		g_veilTo = a_to;
+		g_veilDur = a_seconds;
+		g_veilStart = NowNs();
 	}
 
 	void Stop()
@@ -188,8 +212,18 @@ namespace Video
 		}
 	}
 
+	void DrawVideo();
 	// render thread (SKSE Menu Framework HUD callback)
 	void __stdcall Draw()
+	{
+		DrawVideo();
+		const float v = VeilNow();
+		if (v > 0.003f) {
+			const auto vp = KKMenu::MainViewportSize();
+			KKMenu::AddRectFilled(KKMenu::ForegroundDrawList(), KKMenu::ImVec2{ 0, 0 }, vp, (static_cast<std::uint32_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f) << 24) | 0x00F8F4FF);
+		}
+	}
+	void DrawVideo()
 	{
 		const long long now = NowNs();
 		const long long end = g_endNs.load();
@@ -231,6 +265,16 @@ namespace Video
 		}
 		auto        list = KKMenu::ForegroundDrawList();
 		const auto  vp = KKMenu::MainViewportSize();
+		if (g_full) {  // the whole screen: black behind, the film fitted inside
+			const auto  A = static_cast<std::uint32_t>(alpha * 255.0f) & 0xFF;
+			const float ar = static_cast<float>(g_texW) / static_cast<float>(g_texH);
+			float       w = vp.x, h = vp.x / ar;
+			if (h > vp.y) h = vp.y, w = vp.y * ar;
+			const KKMenu::ImVec2 a{ (vp.x - w) * 0.5f, (vp.y - h) * 0.5f }, b{ a.x + w, a.y + h };
+			KKMenu::AddRectFilled(list, KKMenu::ImVec2{ 0, 0 }, vp, A << 24);
+			KKMenu::AddImage(list, g_srv, a, b, (A << 24) | 0x00FFFFFF);
+			return;
+		}
 		const float w = vp.x * std::clamp(g_cfg.width, 0.1f, 0.8f);
 		const float h = w * static_cast<float>(g_texH) / static_cast<float>(g_texW);
 		const float m = vp.x * std::clamp(g_cfg.margin, 0.0f, 0.2f);

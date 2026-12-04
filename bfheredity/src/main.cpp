@@ -5660,21 +5660,60 @@ namespace
 	}
 
 	// the camera sinks toward her lower belly, then the film takes over: as if looking inside
+	// 0.18.2 (the decided camera_work_sample): behind -> round to the front and down to the belly (slow at the end) -> the belly
+	// glows -> white -> the inside film over the whole screen -> white -> back to her face with a line under her breath
+	void WombCinematicEnd(std::wstring a_kind, int a_tries)
+	{
+		if (Video::Playing() && a_tries < 120) {
+			Later(0.25f, [a_kind, a_tries] { WombCinematicEnd(a_kind, a_tries + 1); });
+			return;
+		}
+		Video::Veil(1.0f, 0.25f);
+		Later(0.35f, [a_kind] {
+			Video::Veil(0.0f, 0.7f);
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (pc && g_settings.camera) {
+				Camera(pc, 2.6f, false, 0.0f, 1u << (30 - 30));  // her face
+			}
+			static const char* kOvu[] = { "……っ、また……", "……奥が、ふわっとした……", "……今、何か……出た……" };
+			static const char* kCon[] = { "……っ……今の、なに……", "……あったかい……奥が……", "……宿った、かもしれない……" };
+			static const char* kImp[] = { "……とくん、って……", "……根を、下ろしたみたい……" };
+			static const char* kPul[] = { "……っ、疼く……", "……奥が、脈打ってる……" };
+			const char* line = a_kind == L"inside_ovulation" ? kOvu[std::rand() % 3] : a_kind == L"inside_conception" ? kCon[std::rand() % 3] : a_kind == L"inside_implant" ? kImp[std::rand() % 2] : kPul[std::rand() % 2];
+			Later(0.9f, [line] { Womb::Push(line, "", Womb::Col(255, 220, 235, 1.0f)); });
+		});
+	}
+
 	void WombCinematic(std::wstring a_name, std::wstring a_fallback)
 	{
 		auto pc = RE::PlayerCharacter::GetSingleton();
+		const std::wstring inside = a_name.starts_with(L"conception") ? L"inside_conception" : (L"inside_" + a_fallback);
 		auto play = [a_name, a_fallback] {
 			if (!Video::Play(a_name) && a_name != a_fallback) {
 				Video::Play(a_fallback);
 			}
 		};
-		if (!g_settings.camera || !pc || pc->IsInCombat()) {
-			play();
+		if (!g_settings.camera || !pc || pc->IsInCombat() || !Video::Exists(inside)) {
+			if (!g_settings.camera || !pc || pc->IsInCombat()) {
+				play();
+				return;
+			}
+			Camera(pc, 3.2f, false, 0.0f, 1u << (49 - 30));  // waist: settles on the lower belly
+			Later(0.9f, [] { BellyPulse(0.06f); });
+			Later(1.7f, play);
 			return;
 		}
-		Camera(pc, 3.2f, false, 0.0f, 1u << (49 - 30));  // waist: settles on the lower belly
-		Later(0.9f, [] { BellyPulse(0.06f); });
-		Later(1.7f, play);
+		Camera(pc, 3.4f, true, 0.0f, 1u << (49 - 30));  // from behind, round to the front, down to the belly
+		Later(2.2f, [] { BellyPulse(0.06f); });
+		Later(2.5f, [] { Video::Veil(1.0f, 0.6f); });
+		Later(3.15f, [inside] {
+			if (Video::Play(inside, true)) {
+				Video::Veil(0.0f, 0.5f);
+				Later(0.5f, [inside] { WombCinematicEnd(inside, 0); });
+			} else {
+				Video::Veil(0.0f, 0.4f);
+			}
+		});
 	}
 
 
