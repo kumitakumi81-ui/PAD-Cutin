@@ -6279,6 +6279,20 @@ namespace
 			if (BodyTex::Exists(named)) {
 				return named;
 			}
+			if (a_part == kWomb) {  // 0.18.1: the rendered womb for the current state (ovulating, conceived, carrying...)
+				int st = -1;
+				{
+					std::scoped_lock l(Womb::g_lock);
+					st = Womb::g_data.state;
+				}
+				static const wchar_t* kSt[] = { L"follicular", L"ovulation", L"luteal", L"menstruation", L"fertilized", L"early", L"mid", L"late", L"luteal" };
+				if (st >= 0 && st <= 8) {
+					const auto p = (std::filesystem::current_path() / L"Data" / L"SKSE" / L"Plugins" / L"BFHeredity" / L"body" / (std::wstring(L"default_womb_") + kSt[st] + L".png")).wstring();
+					if (BodyTex::Exists(p)) {
+						return p;
+					}
+				}
+			}
 			return (std::filesystem::current_path() / L"Data" / L"SKSE" / L"Plugins" / L"BFHeredity" / L"body" / (L"default_" + W(kKey[a_part]) + L".png")).wstring();
 		}
 
@@ -6439,7 +6453,8 @@ namespace
 			V2 egg{ c.x + R * 0.68f, c.y - R * 0.02f };
 			if (d.state == 1) egg = V2{ c.x + R * (0.55f - 0.25f * std::fmod(d.daysIn, 1.0f)), c.y - R * 0.34f };
 			if (d.state >= 4 && d.state <= 7) egg = V2{ c.x, c.y + R * 0.05f };
-			if (d.state != 3) {
+			const bool rendered = PathOf(kWomb).find(L"default_womb_") != std::wstring::npos;
+			if (d.state != 3 && !rendered) {
 				const float er = (d.state >= 5 ? 14.0f + 10.0f * (d.state - 5) : 9.0f) * s;
 				KKMenu::AddCircleFilled(dl, egg, er * 1.8f, Cl(255, 240, 220, 0.25f + 0.1f * std::sin(t * 2)), 32);
 				KKMenu::AddCircleFilled(dl, egg, er, Cl(255, 245, 230, 0.95f), 32);
