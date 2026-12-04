@@ -214,6 +214,27 @@
           }
         },
         {
+          "id": "bHairGrowth:Scene",
+          "text": "下の毛が伸びる",
+          "type": "toggle",
+          "help": "Cubic Hairs Renewal の陰毛を、剃ってからの日数で自動で付け替える。つるつる→チクチク→生えかけ→整う→濃い→茂り放題。服を着ている間は外れる。剃刀（錬金台で作れる）で剃ったり形を整えたりできる",
+          "valueOptions": { "sourceType": "ModSettingBool" }
+        },
+        {
+          "id": "fHairSpeed:Scene",
+          "text": "伸びる速さ",
+          "type": "slider",
+          "help": "1.0 で、剃ってから約2週間で生え揃い、約1か月で濃くなる（ゲーム内日数）。0.5 で倍の日数",
+          "valueOptions": { "min": 0.2, "max": 3.0, "step": 0.1, "formatString": "{1}", "sourceType": "ModSettingFloat" }
+        },
+        {
+          "id": "bOutfitGuard:Scene",
+          "text": "服戻しガード",
+          "type": "toggle",
+          "help": "行為中でも泳いでもいないのに、1分以上胴体の服を着ていないNPCに、本来の服を着せ直す（SOS などで脱げたままになるのを防ぐ）。仲間は対象外",
+          "valueOptions": { "sourceType": "ModSettingBool" }
+        },
+        {
           "id": "bShimeGame:Scene",
           "text": "締めるミニゲーム",
           "type": "toggle",
