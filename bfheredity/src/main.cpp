@@ -76,6 +76,9 @@ namespace
 		float         condomFreshDays = 0.5f;   // a used condom kept without a vial dries out after this many days
 		float         potionVial = 0.5f;        // chance a drunk potion leaves its empty vial behind
 		bool          shimeGame = true;         // 締めるミニゲーム in OStim scenes with penetration
+		bool          hairGrowth = true;        // her hair down there grows back slowly (Cubic Hairs Renewal)
+		float         hairSpeed = 1.0f;         // 1.0 = about two weeks to grow back, a month to get thick
+		bool          outfitGuard = true;       // NPCs left naked for no reason get dressed again
 		bool          wombHud = true;           // the womb HUD (cycle, what is inside, whose child) and the floating lines
 		float         hudScale = 1.0f;
 		std::int32_t  hudCorner = 0;            // 0 bottom left, 1 bottom right, 2 top left, 3 top right
@@ -254,6 +257,12 @@ namespace
 				g_settings.leakSlowmo = static_cast<float>(std::atof(val.c_str()));
 			} else if (key == "bshimegame") {
 				g_settings.shimeGame = b();
+			} else if (key == "bhairgrowth") {
+				g_settings.hairGrowth = b();
+			} else if (key == "fhairspeed") {
+				g_settings.hairSpeed = static_cast<float>(std::atof(val.c_str()));
+			} else if (key == "boutfitguard") {
+				g_settings.outfitGuard = b();
 			} else if (key == "bwombhud") {
 				g_settings.wombHud = b();
 			} else if (key == "fhudscale") {
@@ -2666,6 +2675,7 @@ namespace
 	}
 
 	void TakeHoney();
+	namespace Hair { void UseRazor(); }
 	bool UsePregnancyItem(RE::FormID a_item)
 	{
 		if (a_item == Own(PoolData::kAphOil)) {
@@ -2674,6 +2684,10 @@ namespace
 		}
 		if (a_item == Own(PoolData::kAphDrink)) {
 			UseAphDrink();
+			return true;
+		}
+		if (a_item == Own(PoolData::kRazor)) {
+			Later(0.3f, [] { Hair::UseRazor(); });
 			return true;
 		}
 		if (a_item == Own(PoolData::kHoneyTool)) {
@@ -5748,6 +5762,287 @@ namespace
 		GiveDnaBF(h.owner);
 	}
 
+	// ------------------------------------------------------------------ 0.17: her own hair down there grows back slowly (Cubic Hairs Renewal)
+	namespace Hair
+	{
+		// [colour][shape]  shapes: 0 NeatTrim 1 Normal 2 Bushy 3 VeryBushy 4 Heart 5 Stripe 6 LandingStripe 7 Triangle 8 SmallStripe
+		constexpr std::uint32_t kCubic[8][9] = {
+			{ 0x80A, 0x809, 0xD62, 0x807, 0x80C, 0x80D, 0x80B, 0x84C, 0x808 },  // black
+			{ 0x83C, 0x83B, 0x835, 0x838, 0x836, 0x839, 0x837, 0x848, 0x83A },  // dark brown
+			{ 0x828, 0x827, 0x82B, 0x82C, 0x82A, 0x845, 0x829, 0x849, 0x826 },  // brown
+			{ 0x83D, 0x83E, 0x844, 0x841, 0x843, 0x840, 0x842, 0x847, 0x83F },  // light brown
+			{ 0x812, 0x813, 0x80F, 0x80E, 0x810, 0x815, 0x811, 0x84B, 0x814 },  // blonde
+			{ 0x822, 0x821, 0x825, 0x81E, 0x824, 0x81F, 0x823, 0x846, 0x820 },  // platinum
+			{ 0x81A, 0x819, 0x81D, 0x816, 0x81C, 0x817, 0x81B, 0x84A, 0x818 },  // ginger
+			{ 0x830, 0x831, 0x82D, 0x834, 0x82E, 0x833, 0x82F, 0x84D, 0x832 },  // custom
+		};
+		constexpr const char* kPlugin = "CubicHairRenewal.esp";
+		static const char*    kStage[] = { "つるつる", "チクチク（生えかけ前）", "生えかけ", "整っている", "濃い", "茂り放題" };
+		static const char*    kShape[] = { "", "", "", "", "ハート", "細いライン", "ランディングストリップ", "逆三角", "" };
+
+		struct State
+		{
+			double       cutDay = -1.0;    // growth counts from here (scaled by the speed setting)
+			double       styleDay = -1.0;  // a shape cut with the razor holds for a while
+			std::int32_t style = -1;       // 4..7 while a shape holds
+			std::int32_t lastStage = -1;
+			double       itchNext = 0.0;
+		};
+		State g;
+
+		float Speed() { return std::clamp(g_settings.hairSpeed, 0.1f, 5.0f); }
+		float Grown()
+		{
+			if (g.cutDay < 0.0) {
+				g.cutDay = GameDays() - 20.0 / Speed();  // start "整っている"
+			}
+			return static_cast<float>((GameDays() - g.cutDay) * Speed());
+		}
+		int StageOf(float a_g) { return a_g < 2 ? 0 : a_g < 6 ? 1 : a_g < 14 ? 2 : a_g < 30 ? 3 : a_g < 45 ? 4 : 5; }
+		int Stage() { return StageOf(Grown()); }
+		bool Styled() { return g.style >= 4 && g.styleDay >= 0.0 && (GameDays() - g.styleDay) * Speed() < 14.0; }
+
+		int Colour(RE::Actor* a)
+		{
+			auto base = a ? a->GetActorBase() : nullptr;
+			auto hc = base && base->headRelatedData ? base->headRelatedData->hairColor : nullptr;
+			if (!hc) {
+				return 2;
+			}
+			const float r = hc->color.red, gr = hc->color.green, b = hc->color.blue;
+			const float lum = 0.3f * r + 0.59f * gr + 0.11f * b;
+			if (r > gr * 1.3f && r > b * 1.5f && lum > 55.0f) {
+				return 6;
+			}
+			return lum < 35 ? 0 : lum < 70 ? 1 : lum < 110 ? 2 : lum < 150 ? 3 : lum < 205 ? 4 : 5;
+		}
+
+		RE::TESObjectARMO* Want(RE::Actor* a)
+		{
+			int shape = -1;
+			if (Styled()) {
+				shape = g.style;
+			} else {
+				switch (Stage()) {
+				case 2: shape = 0; break;
+				case 3: shape = 1; break;
+				case 4: shape = 2; break;
+				case 5: shape = 3; break;
+				default: break;
+				}
+			}
+			if (shape < 0) {
+				return nullptr;
+			}
+			return RE::TESDataHandler::GetSingleton()->LookupForm<RE::TESObjectARMO>(kCubic[Colour(a)][shape], kPlugin);
+		}
+
+		bool IsCubic(RE::TESForm* f)
+		{
+			if (!f) {
+				return false;
+			}
+			auto file = f->GetFile(0);
+			return file && _stricmp(file->GetFilename().data(), kPlugin) == 0;
+		}
+
+		void Apply()
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc || !RE::TESDataHandler::GetSingleton()->LookupModByName(kPlugin)) {
+				return;
+			}
+			auto want = pc->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kBody) ? nullptr : Want(pc);  // hidden under clothes, like skin
+			auto worn = pc->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kDecapitate);
+			if (worn == want) {
+				return;
+			}
+			auto em = RE::ActorEquipManager::GetSingleton();
+			if (worn && IsCubic(worn)) {
+				em->UnequipObject(pc, worn, nullptr, 1, nullptr, true, false, false, true);
+				pc->RemoveItem(worn, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+			}
+			if (want) {
+				if (CountOf(pc, want) <= 0) {
+					pc->AddObjectToContainer(want, nullptr, 1, nullptr);
+				}
+				em->EquipObject(pc, want, nullptr, 1, nullptr, true, false, false, true);
+			}
+		}
+
+		void Tick()
+		{
+			if (!g_settings.hairGrowth) {
+				return;
+			}
+			const int st = Stage();
+			if (g.lastStage >= 0 && st != g.lastStage && !Styled()) {
+				static const char* kGrow[] = { "", "……肌がむずむずしてきた。剃ったところが、少しずつ伸び始めている", "指でなぞると、柔らかい毛が生え始めているのがわかる",
+					"下の毛が、すっかり生え揃った", "茂みが濃くなってきた。下着の中が、少し蒸れる", "茂り放題になっている。……自分の匂いが、前より濃い気がする" };
+				if (st > g.lastStage && st < 6) {
+					Notify(kGrow[st]);
+				}
+			}
+			g.lastStage = st;
+			// stubble itches: now and then, a small flush while she moves about
+			if (st == 1 && GameDays() >= g.itchNext) {
+				g.itchNext = GameDays() + (2.0 + std::rand() % 4) / 24.0;
+				auto pc = RE::PlayerCharacter::GetSingleton();
+				static RE::NiPoint3 s_last{};
+				const auto here = pc ? pc->GetPosition() : RE::NiPoint3{};
+				const bool moved = pc && here.GetDistance(s_last) > 30.0f;
+				s_last = here;
+				if (moved) {
+					Blush(4.0f);
+					static const char* kItch[] = { "歩くたびに、生えかけの毛先が下着に擦れて……くすぐったい", "チクチクする。……つい、太腿をすり合わせてしまう", "布越しにこすれる感触が、妙に気になる" };
+					Notify(kItch[std::rand() % 3]);
+				}
+			}
+			Apply();
+		}
+
+		// the razor: shave it all, cut a shape, or just tidy
+		void UseRazor()
+		{
+			auto msg = RE::TESForm::LookupByID(Own(PoolData::kRazorMsg));
+			if (auto razor = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kRazor))) {  // the razor is kept
+				RE::PlayerCharacter::GetSingleton()->AddObjectToContainer(razor, nullptr, 1, nullptr);
+			}
+			if (!msg) {
+				return;
+			}
+			CallMethod(msg, "Message", "Show",
+				[](const RE::BSScript::Variable& v) {
+					const int pick = v.IsInt() ? v.GetSInt() : 6;
+					SKSE::GetTaskInterface()->AddTask([pick] {
+						const float now = GameDays();
+						const float grown = Grown();
+						switch (pick) {
+						case 0:
+							g.cutDay = now;
+							g.style = -1;
+							Blush(15.0f);
+							Notify(grown >= 30 ? "濃い茂みに刃を当てる。……少しずつ肌が見えてきて、最後はつるつるになった" : "刃を滑らせて、すっかり剃り落とした。空気が触れて、すうすうする");
+							break;
+						case 1:
+						case 2:
+						case 3:
+						case 4:
+							if (grown < 6.0f) {
+								Notify("まだ短すぎて、形にならない。……もう少し伸びるのを待とう");
+								return;
+							}
+							g.style = 3 + pick;  // 4 heart, 5 stripe, 6 landing strip, 7 triangle
+							g.styleDay = now;
+							g.cutDay = now - 8.0 / Speed();
+							Blush(10.0f);
+							Notify(std::format("鏡の前で、慎重に刃を動かす。……{}の形に整った", kShape[g.style]));
+							break;
+						case 5:
+							if (grown > 16.0f) {
+								g.cutDay = now - 16.0 / Speed();
+							}
+							g.style = -1;
+							Notify("毛先だけを揃えた。こざっぱりした");
+							break;
+						default:
+							return;
+						}
+						g.lastStage = Stage();
+						Apply();
+					});
+				},
+				0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+		}
+
+		std::string Line()
+		{
+			if (!g_settings.hairGrowth) {
+				return "下の毛：管理しない（MCM でオフ）";
+			}
+			if (!RE::TESDataHandler::GetSingleton()->LookupModByName(kPlugin)) {
+				return "下の毛：Cubic Hairs Renewal が入っていない";
+			}
+			const float gr = Grown();
+			const int   st = StageOf(gr);
+			static const float kNext[] = { 2, 6, 14, 30, 45, 0 };
+			std::string s = Styled() ? std::format("下の毛：{}の形（あと{:.0f}日ほどで崩れる）", kShape[g.style], (14.0 - (GameDays() - g.styleDay) * Speed()) / Speed())
+			                         : std::format("下の毛：{}", kStage[st]);
+			if (st < 5 && !Styled()) {
+				s += std::format("　次の段階まで あと{:.0f}日", std::max(0.0f, (kNext[st] - gr) / Speed()));
+			}
+			return s;
+		}
+	}
+
+	// ------------------------------------------------------------------ 0.17: outfit guard — an NPC left naked for no reason gets dressed again
+	namespace Guard
+	{
+		std::unordered_map<RE::FormID, float> g_since;  // real seconds naked
+		float                                 g_clock = 0.0f;
+
+		void Tick()
+		{
+			g_clock += 1.0f;
+			if (!g_settings.outfitGuard || g_inserting) {
+				return;
+			}
+			if (std::fmod(g_clock, 5.0f) != 0.0f) {
+				return;
+			}
+			auto pl = RE::ProcessLists::GetSingleton();
+			if (!pl) {
+				return;
+			}
+			std::unordered_map<RE::FormID, float> seen;
+			for (auto& h : pl->highActorHandles) {
+				auto a = h.get();
+				if (!a || a->IsDead() || a->IsPlayerRef() || a->IsPlayerTeammate() || a->IsInCombat() || a->AsActorState()->IsSwimming() || a->GetOccupiedFurniture()) {
+					continue;
+				}
+				auto base = a->GetActorBase();
+				if (!base || !base->defaultOutfit || a->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kBody)) {
+					continue;
+				}
+				bool dresses = false;  // only outfits that actually have something for the body
+				for (auto f : base->defaultOutfit->outfitItems) {
+					if (f && (f->GetFormType() == RE::FormType::LeveledItem || (f->As<RE::TESObjectARMO>() && f->As<RE::TESObjectARMO>()->HasPartOf(RE::BGSBipedObjectForm::BipedObjectSlot::kBody)))) {
+						dresses = true;
+						break;
+					}
+				}
+				if (!dresses) {
+					continue;
+				}
+				const auto id = a->GetFormID();
+				const float since = g_since.contains(id) ? g_since[id] : g_clock;
+				seen[id] = since;
+				if (g_clock - since < 60.0f) {
+					continue;
+				}
+				seen[id] = g_clock;  // try again in a minute if it did not take
+				CallStatic(
+					"OActor", "IsInOStim",
+					[id](const RE::BSScript::Variable& v) {
+						if (v.IsBool() && v.GetBool()) {
+							return;
+						}
+						SKSE::GetTaskInterface()->AddTask([id] {
+							auto a = RE::TESForm::LookupByID<RE::Actor>(id);
+							auto base = a ? a->GetActorBase() : nullptr;
+							if (!a || !base || !base->defaultOutfit || a->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kBody)) {
+								return;
+							}
+							CallMethod(a, "Actor", "SetOutfit", nullptr, base->defaultOutfit, false);
+							Log("outfit guard: dressed {:08X} again", id);
+						});
+					},
+					static_cast<RE::Actor*>(a));
+			}
+			g_since = std::move(seen);
+		}
+	}
+
 	void Poll()
 	{
 		if (g_ready) {
@@ -5765,6 +6060,8 @@ namespace
 			CheckCelestine810();
 			CarrierTick();
 			CheckDibella3();
+			Hair::Tick();
+			Guard::Tick();
 			if (auto f = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kNoPantiesFaction))) {
 				auto pc = RE::PlayerCharacter::GetSingleton();
 				const bool bare = !WearsPanties();
@@ -5896,6 +6193,9 @@ namespace
 		if (a_ser->OpenRecord('NGHT', 1)) {
 			a_ser->WriteRecordData(g_night);
 		}
+		if (a_ser->OpenRecord('HAIR', 1)) {
+			a_ser->WriteRecordData(Hair::g);
+		}
 		if (!a_ser->OpenRecord(kSerDna, 1)) {
 			return;
 		}
@@ -5942,6 +6242,7 @@ namespace
 		g_balx = BalExtra{};
 		g_pact = PactState{};
 		g_night = NightState{};
+		Hair::g = Hair::State{};
 		g_balShown = -1;
 		for (auto& d : g_dna) {
 			if (d.tier) {
@@ -5972,6 +6273,11 @@ namespace
 			}
 			if (type == kSerBal) {
 				a_ser->ReadRecordData(g_bal);
+				continue;
+			}
+			if (type == 'HAIR') {
+				Hair::g = Hair::State{};
+				a_ser->ReadRecordData(&Hair::g, std::min<std::uint32_t>(length, sizeof(Hair::State)));
 				continue;
 			}
 			if (type == 'NGHT') {
@@ -6507,6 +6813,7 @@ namespace
 			KKMenu::Text(std::format("持っている精液の瓶：{}本", bottles).c_str());
 			KKMenu::Text(std::format("使用済みの避妊具（瓶に移す前）：{}個", g_heldCondoms.size()).c_str());
 			KKMenu::Text(RE::Calendar::GetSingleton()->GetDaysPassed() < g_aphUntil ? "媚薬：効いている" : "媚薬：なし");
+			KKMenu::Text(Hair::Line().c_str());
 			KKMenu::SeparatorText("締め（最後の場面）");
 			View v;
 			{
