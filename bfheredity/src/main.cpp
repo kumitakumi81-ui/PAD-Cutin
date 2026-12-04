@@ -3120,6 +3120,35 @@ namespace
 			} else if (ci == Own(PoolData::kCel6Give)) {
 				Later(0.5f, [] { Cel45(61); });
 				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel11Next)) {
+				QuestStage(QuestOf(PoolData::kCel11Quest), 10, { 10, 20, 25 }, 30);
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel11Give)) {
+				Later(0.5f, [] { Cel810Give(11); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel12Next)) {
+				QuestStage(QuestOf(PoolData::kCel12Quest), 10, { 10, 20 }, 30);
+				if (auto it = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kCodexCopy))) {
+					RE::PlayerCharacter::GetSingleton()->AddObjectToContainer(it, nullptr, 1, nullptr);
+				}
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel12Give)) {
+				Later(0.5f, [] { Cel810Give(12); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kUragTrade)) {
+				Later(1.0f, [who] {
+					auto u = RE::TESForm::LookupByID<RE::Actor>(who);
+					auto it = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kCodexCopy));
+					if (!u || !it) {
+						return;
+					}
+					CallMethod(static_cast<RE::TESObjectREFR*>(RE::PlayerCharacter::GetSingleton()), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(it),
+						static_cast<std::int32_t>(1), true, static_cast<RE::TESObjectREFR*>(u));
+					DonorCount(u);
+					g_amountMul = 1.0f;
+					CollectFrom(u);
+				});
+				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel8Next)) {
 				QuestStage(QuestOf(PoolData::kCel8Quest), 10, { 10, 20, 25 }, 30);
 				return RE::BSEventNotifyControl::kContinue;
@@ -3768,7 +3797,7 @@ namespace
 		int        whereA = -1, whereB = -1;
 		RE::FormID itemA = 0, itemB = 0;
 	};
-	Carry2     g_c8, g_c9, g_c10;
+	Carry2     g_c8, g_c9, g_c10, g_c11;
 	RE::FormID g_lastWs = 0;
 
 	const Dna* HeldDna(RE::FormID a_owner, RE::FormID a_race)
@@ -3963,6 +3992,48 @@ namespace
 				}
 			}
 		}
+		// ---- 11: out of Castle Dour
+		static RE::FormID s_lastCell = 0;
+		auto cell = pc->GetParentCell();
+		const RE::FormID cellId = cell ? cell->GetFormID() : 0;
+		if (const auto st = StageOf(PoolData::kCel11Quest); st == 10 || st == 20) {
+			auto t = HeldDna(0x0001327E, 0);  // General Tullius
+			if (st == 10 && t) {
+				g_c11 = Carry2{};
+				g_c11.itemA = t->item;
+				QuestStage(QuestOf(PoolData::kCel11Quest), 20, { 10, 20, 25 }, 30);
+			} else if (st == 20) {
+				if (!t) {
+					QuestStage(QuestOf(PoolData::kCel11Quest), 10, { 10, 20, 25 }, 30);
+					CarryReset();
+				} else {
+					if (!g_c11.asked && cellId == 0x000213A0) {  // inside Castle Dour
+						g_c11.asked = true;
+						AskWhere("……城の兵は、出ていく者を必ず調べる。将軍の瓶は、どこに？", g_c11.itemA, [](int w) { g_c11.whereA = w; });
+					}
+					SprintFlavor(g_c11.whereA);
+					if (s_lastCell == 0x000213A0 && cellId != 0x000213A0 && cellId) {
+						if (g_c11.whereA <= 1) {
+							TakeForm(g_c11.itemA, 1);
+							Notify("帝国兵「止まれ。持ち物を見せろ。……将軍の部屋の香の匂いがするな、この小瓶。没収だ」");
+							QuestStage(QuestOf(PoolData::kCel11Quest), 10, { 10, 20, 25 }, 30);
+							CarryReset();
+						} else {
+							Blush(18.0f);
+							Notify("帝国兵は荷物と外套を手早く調べ、顎で門を示した。「よし、行け」");
+							QuestStage(QuestOf(PoolData::kCel11Quest), 25, { 10, 20, 25 }, 30);
+						}
+					}
+				}
+			}
+		}
+		if (cellId) {
+			s_lastCell = cellId;
+		}
+		// ---- 12: Urag's
+		if (StageOf(PoolData::kCel12Quest) == 10 && HeldDna(0x0001C193, 0)) {
+			QuestStage(QuestOf(PoolData::kCel12Quest), 20, { 10, 20 }, 30);
+		}
 		if (wsId) {
 			g_lastWs = wsId;
 		}
@@ -4007,11 +4078,25 @@ namespace
 				Notify("セレスティーヌ「……ケマツ？　アリクル戦士の頭の？　ふふ、大物ね」");
 			}
 			QuestStage(QuestOf(PoolData::kCel9Quest), 30, { 10, 20, 25 }, 30);
-		} else {
+		} else if (a_ch == 10) {
 			inside = true;
 			take(g_c10.itemA);
 			Gold(900);
 			QuestStage(QuestOf(PoolData::kCel10Quest), 30, { 10, 20, 25 }, 30);
+		} else if (a_ch == 11) {
+			inside = true;
+			take(g_c11.itemA);
+			Gold(1000);
+			QuestStage(QuestOf(PoolData::kCel11Quest), 30, { 10, 20, 25 }, 30);
+		} else if (a_ch == 12) {
+			auto u = HeldDna(0x0001C193, 0);
+			if (!u) {
+				Notify("セレスティーヌ「……ウラッグの瓶が見当たらないわよ？」");
+				return;
+			}
+			take(u->item);
+			Gold(800);
+			QuestStage(QuestOf(PoolData::kCel12Quest), 30, { 10, 20 }, 30);
 		}
 		if (inside) {
 			Fade(2.0f);
