@@ -6573,20 +6573,35 @@ namespace
 				Circle(dl, s, kBreasts, 1150, 395, 72, mouse, click);
 				const bool milk = d.state == 7 || d.state == 8;
 				Stats(dl, s, 820 * s, 326 * s, 240, "双丘", "胸", { { "張り", d.arousal > 70 || d.state >= 6 ? "張りつめて" : (d.arousal > 35 ? "ほのかに" : "穏やか"), "", std::clamp(std::max(d.arousal / 100.0f, d.state >= 4 && d.state <= 7 ? 0.5f + 0.15f * (d.state - 4) : 0.0f), 0.0f, 1.0f) }, { "乳", milk ? "満ちて" : "まだ", milk ? "母乳 あり" : "母乳 なし" } });
-				Circle(dl, s, kFlower, 410, 555, 95, mouse, click);
-				Stats(dl, s, 30 * s, 340 * s, 300, "秘め花", "前",
+				Circle(dl, s, kFlower, 440, 610, 78, mouse, click);
+				Stats(dl, s, 30 * s, 340 * s, 285, "秘め花", "前",
 					{ { "白百合", g_rec.front > 0 ? "手折られて" : "手折られず", g_rec.front > 0 ? "純潔 なし" : "純潔 あり" },
 						{ "契り", Times(g_rec.front), std::format("交わり {}回", g_rec.front) },
 						{ "胎の種", d.sperm > 0 ? std::format("{}人分", d.sperm) : "なし", "体内の種" },
 						{ "薄衣ごし", Times(g_rec.condom), std::format("避妊具 {}回", g_rec.condom) },
 						{ "果て", Times(g_rec.climax), std::format("絶頂 {}回", g_rec.climax) },
 						{ "茂み", Hair::g.cutDay < 0 ? "―" : Hair::kStage[Hair::Stage()], "下の毛" } });
+				// 胎の熱: aphrodisiac, the ache, how ripe, the brand, and how many of the times were behind
+				{
+					const double left = (g_aphUntil - GameDays()) * 24.0 * 60.0;  // game minutes
+					int ripe = d.state == 1 ? 5 : (d.state == 0 ? std::clamp(1 + static_cast<int>(d.daysIn / 3.0f), 1, 4) : (d.state == 2 ? 2 : 1));
+					if (left > 0) ripe = std::min(5, ripe + 1);
+					std::string stars;
+					for (int i = 0; i < 5; ++i) stars += i < ripe ? "★" : "☆";
+					const char* brand = g_bal.start <= 0.0 ? "なし" : (g_bal.dormant ? "眠っている" : "刻まれて");
+					Stats(dl, s, 340 * s, 312 * s, 255, "胎の熱", "その他",
+						{ { "媚薬", left > 0 ? "奥まで" : "なし", left > 0 ? std::format("残り {:.0f}分", left) : "" },
+							{ "疼き", std::format("{:.0f}%", d.arousal), "", std::clamp(d.arousal / 100.0f, 0.0f, 1.0f) },
+							{ "排卵しやすさ", stars, "" },
+							{ "烙印", brand, "" },
+							{ "うち後ろ", Times(g_rec.rear), std::format("交わりのうち {}回", g_rec.rear) } });
+				}
 				Circle(dl, s, kBud, 905, 585, 95, mouse, click);
 				Stats(dl, s, 1022 * s, 506 * s, 240, "秘め蕾", "後ろ",
 					{ { "蕾での契り", Times(g_rec.rear), std::format("{}回", g_rec.rear) },
 						{ "蕾", GameDays() - g_rec.lastRear < 1.0 ? "ほころんで" : "慎ましく", "状態" },
 						{ "秘めた小瓶", g_carry.where == 3 ? "一本" : "なし", "隠した物" } });
-				Circle(dl, s, kThicket, 560, 640, 52, mouse, click);
+				Circle(dl, s, kThicket, 600, 645, 50, mouse, click);
 			}
 			// footer and the picture editor of the chosen circle
 			KKMenu::AddRectFilled(dl, V2{ 30 * s, 672 * s }, V2{ 520 * s, 706 * s }, Cl(10, 6, 10, 0.7f));
