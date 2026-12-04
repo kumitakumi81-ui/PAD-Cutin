@@ -6385,6 +6385,39 @@ namespace
 			}
 		}
 
+
+		// 0.18.1: the same living picture as the womb HUD (AI-painted / rendered loops in Data/BFHeredity/Orb): the egg, the
+		// travelling zygote, implantation, and the child of the father's race growing in three steps
+		bool WombOrb(void* dl, KKMenu::ImVec2 c, float D, const Womb::Data& d, float s, float t)
+		{
+			if (d.state < 0) return false;
+			const float prog = std::clamp(d.daysIn / Womb::Length(d.state), 0.0f, 1.0f);
+			const bool  preg = d.state >= 4 && d.state <= 7;
+			bool        ok = false;
+			if (d.state >= 5 && d.state <= 7) {
+				static const char* kRaceKey[] = { "human", "orc", "elf", "khajiit", "argonian", "human", "human", "human" };
+				const int   step = d.state == 5 ? (prog < 0.5f ? 1 : 2) : 3;
+				char        nm[48];
+				std::snprintf(nm, sizeof(nm), "fetus_%s_%d", kRaceKey[std::clamp(d.fatherLook, 0, 7)], step);
+				const bool own = d.fatherLook >= Womb::kOrc && d.fatherLook <= Womb::kArgonian;
+				ok = Orb::Draw(dl, nm, c.x, c.y, D, t, 1.0f, true, own ? 0xFFFFFFu : Womb::Tint(d.fatherLook));
+				if (!ok) {
+					std::snprintf(nm, sizeof(nm), "fetus_human_%d", step);
+					ok = Orb::Draw(dl, nm, c.x, c.y, D, t, 1.0f, true, Womb::Tint(d.fatherLook));
+				}
+			}
+			if (!ok) {
+				const char* nm = d.state == 3 ? "menses" : (d.state >= 5 && d.state <= 7) ? "preg" : d.state == 4 ? (d.daysIn < 3.0f ? "morula" : "implant") : "egg";
+				ok = Orb::Draw(dl, nm, c.x, c.y, D, t, d.state == 8 || d.state == 2 ? 0.75f : 1.0f, true, preg ? Womb::Tint(d.fatherLook) : 0xFFFFFFu);
+			}
+			if (ok) {
+				if (preg) Womb::DrawZygoteAccent(dl, d.fatherLook, c, D, s, t);
+				if (d.sperm > 0 && d.state < 4) Womb::DrawSperm(dl, d, c, D * 0.47f, D * 0.12f, s, t);
+			}
+			return ok;
+		}
+		bool WombCustom() { return !g_pic[kWomb].file.empty() || BodyTex::Exists((std::filesystem::path(BodyTex::UserDir()) / L"womb.png").wstring()); }
+		float Now() { return static_cast<float>(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count()); }
 		bool Circle(void* dl, float s, int part, float cx, float cy, float r, V2 mouse, bool click)
 		{
 			const V2 c{ cx * s, cy * s };
@@ -6392,7 +6425,13 @@ namespace
 			KKMenu::AddCircleFilled(dl, c, R + 10 * s, Cl(240, 150, 180, 0.18f), 48);
 			const auto& p = g_pic[part];
 			const auto path = PathOf(part);
-			if (auto tex = BodyTex::Get(path)) {
+			Womb::Data wd;
+			if (part == kWomb) {
+				std::scoped_lock l(Womb::g_lock);
+				wd = Womb::g_data;
+			}
+			if (part == kWomb && !WombCustom() && (KKMenu::AddCircleFilled(dl, c, R, Cl(30, 8, 22, 0.95f), 48), WombOrb(dl, c, R * 2.0f, wd, s, Now()))) {
+			} else if (auto tex = BodyTex::Get(path)) {
 				// keep the picture's shape: the circle shows a square cut from it (the short side), then zoomed
 				int iw = 1, ih = 1;
 				BodyTex::Size(path, iw, ih);
@@ -6440,7 +6479,13 @@ namespace
 			const V2 c{ 640 * s, 380 * s };
 			const float R = 250 * s;
 			KKMenu::AddCircleFilled(dl, c, R + 16 * s, Cl(240, 150, 180, 0.15f), 64);
-			if (const auto path = PathOf(kWomb); auto tex = BodyTex::Get(path)) {
+			bool orbDrawn = false;
+			if (!WombCustom()) {
+				KKMenu::AddCircleFilled(dl, c, R, Cl(30, 8, 22, 0.95f), 64);
+				orbDrawn = WombOrb(dl, c, R * 2.0f, d, s, Now());
+			}
+			if (orbDrawn) {
+			} else if (const auto path = PathOf(kWomb); auto tex = BodyTex::Get(path)) {
 				int iw = 1, ih = 1;
 				BodyTex::Size(path, iw, ih);
 				const float side = static_cast<float>(std::min(iw, ih));
@@ -6453,14 +6498,14 @@ namespace
 			V2 egg{ c.x + R * 0.68f, c.y - R * 0.02f };
 			if (d.state == 1) egg = V2{ c.x + R * (0.55f - 0.25f * std::fmod(d.daysIn, 1.0f)), c.y - R * 0.34f };
 			if (d.state >= 4 && d.state <= 7) egg = V2{ c.x, c.y + R * 0.05f };
-			const bool rendered = PathOf(kWomb).find(L"default_womb_") != std::wstring::npos;
+			const bool rendered = orbDrawn || PathOf(kWomb).find(L"default_womb_") != std::wstring::npos;
 			if (d.state != 3 && !rendered) {
 				const float er = (d.state >= 5 ? 14.0f + 10.0f * (d.state - 5) : 9.0f) * s;
 				KKMenu::AddCircleFilled(dl, egg, er * 1.8f, Cl(255, 240, 220, 0.25f + 0.1f * std::sin(t * 2)), 32);
 				KKMenu::AddCircleFilled(dl, egg, er, Cl(255, 245, 230, 0.95f), 32);
 			}
 			// the seed still alive inside: one swarm per donor, in its race colour, drifting up towards the tubes
-			for (int k = 0; k < std::min(d.donorN, 6); ++k) {
+			for (int k = 0; k < (orbDrawn ? 0 : std::min(d.donorN, 6)); ++k) {
 				const auto& lk = Womb::LookOf(d.donors[k]);
 				for (int i = 0; i < 9; ++i) {
 					const float ph = std::fmod(t * 0.12f + i * 0.11f + k * 0.37f, 1.0f);
