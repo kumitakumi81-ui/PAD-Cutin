@@ -42,6 +42,7 @@ jobs:
           mkdir -p out/SKSE/Plugins
           cp build/BFHeredity.dll out/SKSE/Plugins/
           cp bfheredity/dist/SKSE/Plugins/BFHeredity.ini out/SKSE/Plugins/
+          if [ -d bfheredity/dist/SKSE/Plugins/BFHeredity ]; then cp -r bfheredity/dist/SKSE/Plugins/BFHeredity out/SKSE/Plugins/; fi
           cp bfheredity/dist/BFHeredity.esp out/
           cp -r bfheredity/dist/SEQ bfheredity/dist/Scripts bfheredity/dist/MCM out/
           mkdir -p out/meshes/actors/character/animations out/meshes/actors/character/behaviors
