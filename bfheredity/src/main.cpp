@@ -6573,6 +6573,15 @@ namespace
 		{ 3, "自分の蜜を小瓶に一本、持ってくる", "「……あんた自身の蜜が欲しい。小瓶に一本。交換だ」" },
 		{ 4, "彼の膝に座って、一杯付き合う", "「俺の膝に座って、一杯付き合ってくれ。……それだけで、出そうな気がする」" },
 		{ 5, "ここで一曲、踊って見せる", "「瓶もいいが、まずは目の前で踊ってくれ。ゆっくりな」" },
+		{ 6, "彼の前で、服を一枚ずつ脱いで見せる", "「……服を、一枚ずつ。俺の目の前で脱いでいってくれ。急がなくていい」" },
+		{ 7, "首筋に口づけをする", "「首筋に、口づけを一つ。……それで十分だ」" },
+		{ 8, "宿の湯で、彼の背中を流す", "「宿の湯で、背中を流してくれないか。……手が届かなくてな」" },
+		{ 9, "ほかの男の種の小瓶を、一本見せる", "「……聞いたぞ。他の男のも集めてるんだろ。見せてくれ。負けるわけにはいかない」" },
+		{ 10, "避妊具を一つ持ってくる（それを着けて、する）", "「瓶じゃなく……避妊具を持ってきてくれ。それを着けて、あんたと。中身は好きにしていい」" },
+		{ 11, "目の前で、香油を胸に塗って見せる", "「あの甘い香油を持ってきて、目の前で胸に塗ってみせてくれ」" },
+		{ 12, "手を握って、目を見て、名前を呼ぶ", "「……笑うなよ。手を握って、俺の名前を呼んでくれ。それだけでいい」" },
+		{ 13, "汗だくになるまで走ってから、会いに来る", "「次は、走ってきてくれ。息が上がって、汗の匂いがするくらい」" },
+		{ 14, "夜更けに、もう一度会いに来る", "「昼間は人目がある。夜更けに、もう一度来てくれ」" },
 	};
 	void FavorAsk(RE::FormID a_who)
 	{
@@ -6670,9 +6679,106 @@ namespace
 			});
 			collect(1.2f);
 			break;
-		default:
+		case 5:
 			CallMethod(a, "Actor", "RemoveFromFaction", nullptr, fac);
 			Later(1.0f, [a_who] { AskWithShow(a_who, 1); });
+			return;
+		case 6:
+			CallMethod(pc, "Actor", "UnequipItemSlot", nullptr, static_cast<std::int32_t>(32));
+			Blush(18.0f);
+			Notify("ゆっくりと、一枚ずつ。床に落ちる布の音に、彼の息が荒くなっていく");
+			collect(1.2f);
+			break;
+		case 7:
+			Blush(12.0f);
+			Notify("彼の首筋に、そっと唇を寄せる。……脈が、跳ねたのがわかった");
+			collect(1.1f);
+			break;
+		case 8:
+			Fade(3.0f);
+			Later(2.0f, [] {
+				Blush(18.0f);
+				Notify("湯気の中、泡立てた布で広い背中を流す。……振り向いた彼の目が、熱を帯びていた");
+			});
+			collect(1.15f);
+			break;
+		case 9: {
+			const Dna* other = nullptr;
+			for (auto& d : g_dna) {
+				auto it = RE::TESForm::LookupByID<RE::TESBoundObject>(d.item);
+				if (d.tier > 0 && d.owner != a_who && it && CountOf(pc, it) > 0) {
+					other = &d;
+					break;
+				}
+			}
+			if (!other) {
+				Notify("……ほかの男の小瓶を持っていなかった");
+				return;
+			}
+			Notify("小瓶を見せると、彼は灯りに透かして眉をひそめた。「……" + other->name + "か。……見てろ、俺の方が上だ」");
+			collect(1.3f);
+			break;
+		}
+		case 10: {
+			bool has = false;
+			auto inv = pc->GetInventory([](RE::TESBoundObject& o) { return o.IsArmor(); });
+			for (auto& [obj, data] : inv) {
+				if (data.first > 0 && IsCondom(obj)) {
+					has = true;
+				}
+			}
+			if (!has) {
+				Notify("……避妊具を持っていなかった");
+				return;
+			}
+			CallMethod(a, "Actor", "RemoveFromFaction", nullptr, fac);
+			Later(1.0f, [a_who] { AskWithCondom(a_who); });
+			return;
+		}
+		case 11: {
+			auto oil = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kAphOil));
+			if (!oil || CountOf(pc, oil) < 1) {
+				Notify("……蜜の香油を持っていなかった");
+				return;
+			}
+			CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(oil), static_cast<std::int32_t>(1), true,
+				static_cast<RE::TESObjectREFR*>(nullptr));
+			Blush(20.0f);
+			Notify("香油を手のひらで温めて、胸元に塗り広げていく。甘い匂いが立ちのぼり、彼は瞬きも忘れていた");
+			collect(1.25f);
+			break;
+		}
+		case 12:
+			Blush(10.0f);
+			Notify(std::string("彼の手を握って、目を見て、名前を呼ぶ。「……") + (a->GetDisplayFullName() ? a->GetDisplayFullName() : "") + "」……彼は照れたように笑った");
+			collect(1.05f);
+			break;
+		case 13: {
+			auto av = pc->AsActorValueOwner();
+			const float base = std::max(1.0f, av->GetBaseActorValue(RE::ActorValue::kStamina));
+			if (av->GetActorValue(RE::ActorValue::kStamina) / base > 0.5f) {
+				Notify("……まだ息が上がっていない。走ってから来ないと（スタミナが半分以下）");
+				return;
+			}
+			Blush(15.0f);
+			Notify("息を切らして駆け寄ると、彼は首筋の汗の匂いを深く吸い込んだ");
+			collect(1.15f);
+			break;
+		}
+		case 14: {
+			auto cal = RE::Calendar::GetSingleton();
+			const float hour = cal ? cal->GetHour() : 12.0f;
+			if (hour > 4.0f && hour < 20.0f) {
+				Notify("……まだ明るい。夜更け（20時〜4時）に来ないと");
+				return;
+			}
+			Blush(15.0f);
+			Notify("夜更けの静けさの中、彼は扉を細く開けて、黙って手招きした");
+			collect(1.2f);
+			break;
+		}
+		default:
+			CallMethod(a, "Actor", "RemoveFromFaction", nullptr, fac);
 			return;
 		}
 		CallMethod(a, "Actor", "RemoveFromFaction", nullptr, fac);
