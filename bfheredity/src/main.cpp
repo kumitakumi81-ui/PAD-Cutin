@@ -2665,6 +2665,7 @@ namespace
 		Notify("甘い蜜酒が喉を落ちていく。……頬が、熱い");
 	}
 
+	void TakeHoney();
 	bool UsePregnancyItem(RE::FormID a_item)
 	{
 		if (a_item == Own(PoolData::kAphOil)) {
@@ -6823,15 +6824,15 @@ namespace
 				return;
 			}
 			if (k == 21) {  // someone must be around: another person within sight, outdoors or in a busy room
-				bool near = false;
+				bool someone = false;
 				for (auto& h : RE::ProcessLists::GetSingleton()->highActorHandles) {
 					auto o = h.get();
 					if (o && o.get() != a && !o->IsPlayerRef() && !o->IsDead() && o->GetPosition().GetDistance(pc->GetPosition()) < 1500.0f) {
-						near = true;
+						someone = true;
 						break;
 					}
 				}
-				if (!near) {
+				if (!someone) {
 					Notify("……誰もいない。人の気配がある場所でないと、と彼は首を振った");
 					return;
 				}
