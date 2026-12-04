@@ -2745,6 +2745,15 @@ namespace
 
 	bool g_sceneOral = false;  // the next assist scene is by mouth
 	bool g_sceneVaginal = false;  // the next assist scene is with her (he wears the condom she gave him)
+	std::string g_sceneAction;    // the next assist scene's OStim action, when a favour asks for a particular one (boobjob, thighjob...)
+	std::string SexLabTagOf(const std::string& a_action)
+	{
+		if (a_action == "boobjob") return "Boobjob";
+		if (a_action == "thighjob") return "Thighjob";
+		if (a_action == "blowjob") return "Blowjob";
+		if (a_action == "malemasturbation") return "Masturbation";
+		return "Handjob";
+	}
 	bool StartSceneOStim(RE::Actor* a_npc, bool a_solo)
 	{
 		if (!RE::TESDataHandler::GetSingleton()->LookupModByName("OStim.esp")) {
@@ -2787,7 +2796,7 @@ namespace
 					},
 					actors, scene, static_cast<RE::TESObjectREFR*>(nullptr));
 			},
-			actors, std::string(a_solo ? "malemasturbation" : (std::exchange(g_sceneVaginal, false) ? "vaginalsex" : std::exchange(g_sceneOral, false) ? "blowjob" : "handjob")));
+			actors, a_solo ? std::string("malemasturbation") : !g_sceneAction.empty() ? std::exchange(g_sceneAction, std::string()) : std::string(std::exchange(g_sceneVaginal, false) ? "vaginalsex" : std::exchange(g_sceneOral, false) ? "blowjob" : "handjob"));
 		return true;
 	}
 
@@ -2814,7 +2823,7 @@ namespace
                 });
             },
             a_solo ? a_npc : static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()), a_solo ? none : a_npc, none, none, none, none, std::string("BFHCollect"),
-            std::string(a_solo ? "Masturbation" : (std::exchange(g_sceneVaginal, false) ? "Vaginal" : std::exchange(g_sceneOral, false) ? "Blowjob" : "Handjob")));
+            a_solo ? std::string("Masturbation") : !g_sceneAction.empty() ? SexLabTagOf(std::exchange(g_sceneAction, std::string())) : std::string(std::exchange(g_sceneVaginal, false) ? "Vaginal" : std::exchange(g_sceneOral, false) ? "Blowjob" : "Handjob"));
 		return ok;
 	}
 
@@ -6584,6 +6593,14 @@ namespace
 		{ 12, "手を握って、目を見て、名前を呼ぶ", "「……笑うなよ。手を握って、俺の名前を呼んでくれ。それだけでいい」" },
 		{ 13, "汗だくになるまで走ってから、会いに来る", "「次は、走ってきてくれ。息が上がって、汗の匂いがするくらい」" },
 		{ 14, "夜更けに、もう一度会いに来る", "「昼間は人目がある。夜更けに、もう一度来てくれ」" },
+		{ 15, "胸で挟んであげる", "「……その胸で、挟んでくれないか。最後は瓶に出す。約束だ」" },
+		{ 16, "太ももで挟んであげる（入れない）", "「入れはしない。……太ももで、挟ませてくれ」" },
+		{ 17, "後ろから、お尻で擦らせてあげる", "「後ろを向いてくれ。……尻に、擦りつけさせてほしい」" },
+		{ 18, "下着越しに擦りつけさせてあげる", "「その下着の上から……擦らせてくれ。布一枚だけ、残したままで」" },
+		{ 19, "脚を開いて見せる（彼は自分で、最後はそこへ）", "「脚を開いて、見せてくれ。触らない。俺は自分でする。……最後は、そこに出させてくれ」" },
+		{ 20, "口で受け止めて、それを瓶に移す", "「口で、全部受け止めてくれ。……それを瓶に移すところまで、見せてほしい」" },
+		{ 21, "人に見られるかもしれない場所で、口でする", "「ここじゃつまらない。……誰か通るかもしれない所で、してくれ」" },
+		{ 22, "胸にかけさせてあげる（瓶にはそこから掬う）", "「その胸に、かけさせてくれ。瓶には……そこから掬えばいい」" },
 	};
 	void FavorAsk(RE::FormID a_who)
 	{
@@ -6594,8 +6611,11 @@ namespace
 		}
 		static std::mt19937 s_rng{ std::random_device{}() };
 		int i = std::uniform_int_distribution<int>(0, static_cast<int>(std::size(kFavors)) - 1)(s_rng);
-		if ((i == 0 && !WearsPanties()) || (i == 1 && !WearsPanties())) {  // nothing to take off / already bare: ask something else
+		if ((i == 0 || i == 1) && !WearsPanties()) {  // nothing to take off / already bare: ask something else
 			i = 4;
+		}
+		if (i == 18 && !WearsPanties()) {
+			i = 16;
 		}
 		CallMethod(a, "Actor", "AddToFaction", nullptr, fac);
 		CallMethod(a, "Actor", "SetFactionRank", nullptr, fac, static_cast<std::int32_t>(i + 1));
@@ -6778,6 +6798,61 @@ namespace
 			Notify("夜更けの静けさの中、彼は扉を細く開けて、黙って手招きした");
 			collect(1.2f);
 			break;
+		}
+		case 15:
+		case 16:
+		case 17:
+		case 18:
+		case 19:
+		case 20:
+		case 21:
+		case 22: {
+			const int k = kFavors[i].kind;
+			if (k == 18 && !WearsPanties()) {
+				Notify("……下着を履いていない。「布一枚だけ」の約束だった");
+				return;
+			}
+			if (k == 21) {  // someone must be around: another person within sight, outdoors or in a busy room
+				bool near = false;
+				for (auto& h : RE::ProcessLists::GetSingleton()->highActorHandles) {
+					auto o = h.get();
+					if (o && o.get() != a && !o->IsPlayerRef() && !o->IsDead() && o->GetPosition().GetDistance(pc->GetPosition()) < 1500.0f) {
+						near = true;
+						break;
+					}
+				}
+				if (!near) {
+					Notify("……誰もいない。人の気配がある場所でないと、と彼は首を振った");
+					return;
+				}
+			}
+			static const char* acts[] = { "boobjob", "thighjob", "buttjob", "grindingpenis", "malemasturbation", "blowjob", "blowjob", "malemasturbation" };
+			static const float muls[] = { 1.35f, 1.3f, 1.3f, 1.25f, 1.2f, 1.45f, 1.4f, 1.2f };
+			static const char* lines[] = {
+				"胸元をはだけて、彼を迎え入れる。……熱い脈動が、胸の谷間で跳ねた",
+				"太ももを閉じて、彼を挟む。入れないまま、ゆっくりと擦れ合う",
+				"後ろを向いて、腰を少し突き出す。……肌の上を、熱が何度も往復する",
+				"下着一枚を隔てて、擦りつけられる。布越しの熱に、思わず声が漏れた",
+				"脚を開いて、彼の視線を受け止める。触れられないのに、体の奥が疼いた",
+				"彼の前に膝をつく。……最後の一滴まで、口で受け止めて",
+				"物陰の向こうで、誰かの足音がする。……見つかるかもしれない、その緊張が熱を煽る",
+				"胸元をはだけて、彼の前に。……肌の上に落ちた熱を、指でそっと小瓶へ",
+			};
+			const int j = k - 15;
+			CallMethod(a, "Actor", "RemoveFromFaction", nullptr, fac);
+			DonorCount(a);
+			Blush(25.0f);
+			Notify(lines[j]);
+			Later(1.0f, [a_who, j] {
+				auto a = RE::TESForm::LookupByID<RE::Actor>(a_who);
+				if (!a) {
+					return;
+				}
+				g_amountMul = muls[j];
+				g_sceneAction = acts[j];
+				SceneCollect(a, false);
+			});
+			return;
 		}
 		default:
 			CallMethod(a, "Actor", "RemoveFromFaction", nullptr, fac);
