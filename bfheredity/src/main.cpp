@@ -2710,6 +2710,7 @@ namespace
 		g_dnaBusy = false;
 	}
 
+	bool g_sceneOral = false;  // the next assist scene is by mouth
 	bool StartSceneOStim(RE::Actor* a_npc, bool a_solo)
 	{
 		if (!RE::TESDataHandler::GetSingleton()->LookupModByName("OStim.esp")) {
@@ -2752,7 +2753,7 @@ namespace
 					},
 					actors, scene, static_cast<RE::TESObjectREFR*>(nullptr));
 			},
-			actors, std::string(a_solo ? "malemasturbation" : "handjob"));
+			actors, std::string(a_solo ? "malemasturbation" : (std::exchange(g_sceneOral, false) ? "blowjob" : "handjob")));
 		return true;
 	}
 
@@ -2779,13 +2780,29 @@ namespace
                 });
             },
             a_solo ? a_npc : static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()), a_solo ? none : a_npc, none, none, none, none, std::string("BFHCollect"),
-            std::string(a_solo ? "Masturbation" : "Handjob"));
+            std::string(a_solo ? "Masturbation" : (std::exchange(g_sceneOral, false) ? "Blowjob" : "Handjob")));
 		return ok;
 	}
 
 	// a_solo: he does it himself in a SexLab / OStim scene (so OStrands, OCum, 3D CumFX and the like draw it); else the player helps
 	// panties handed over, or a strip dance in front of him: he gives more the more he is shown
-	void AskWithShow(RE::FormID a_who, bool a_strip)
+	void DonorCount(RE::Actor* a)
+	{
+		if (auto fac = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kDonorFaction)); fac && a) {
+			const auto rank = a->IsInFaction(fac) ? a->GetFactionRank(fac, false) + 1 : 0;
+			if (!a->IsInFaction(fac)) {
+				CallMethod(a, "Actor", "AddToFaction", nullptr, fac);
+			}
+			CallMethod(a, "Actor", "SetFactionRank", nullptr, fac, static_cast<std::int32_t>(std::min(rank, 100)));
+		}
+	}
+	bool WearsPanties()
+	{
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		return pc && pc->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kModPelvisSecondary) != nullptr;
+	}
+	// a_mode: 0 panties handed over, 1 strip dance, 2 lifting the hem with nothing underneath
+	void AskWithShow(RE::FormID a_who, int a_mode)
 	{
 		LoadSettings(false);
 		auto a = RE::TESForm::LookupByID<RE::Actor>(a_who);
@@ -2793,14 +2810,19 @@ namespace
 		if (!a || !pc) {
 			return;
 		}
-		if (auto fac = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kDonorFaction))) {
-			const auto rank = a->IsInFaction(fac) ? a->GetFactionRank(fac, false) + 1 : 0;
-			if (!a->IsInFaction(fac)) {
-				CallMethod(a, "Actor", "AddToFaction", nullptr, fac);
-			}
-			CallMethod(a, "Actor", "SetFactionRank", nullptr, fac, static_cast<std::int32_t>(std::min(rank, 100)));
+		DonorCount(a);
+		if (a_mode == 2) {
+			Blush(18.0f);
+			Notify(pc->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kBody) ? "裾をそっと持ち上げる。……その下には、何もない。彼の喉が鳴った" : "隠すものは、最初から何もない。脚を少し開いて、彼の目の前に立つ");
+			g_amountMul = 1.15f;
+			CollectFrom(a);
+			return;
 		}
-		if (!a_strip) {
+		if (a_mode == 0) {
+			if (!WearsPanties()) {
+				Notify("……今日は、下着を履いていなかった");
+				return;
+			}
 			// the underwear she has on (slot 52) goes to him; without any, she hands over the thin cloth under her clothes
 			if (auto worn = pc->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kModPelvisSecondary)) {
 				CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(worn), static_cast<std::int32_t>(1), true,
@@ -2820,7 +2842,10 @@ namespace
 		const bool danced = Anim(pc, dance);
 		Blush(20.0f);
 		Notify(danced ? "服を一枚ずつ落としながら、彼の前で腰を揺らす……視線が肌に貼りつく" : "服を落として、彼の前でゆっくり体を揺らす……視線が肌に貼りつく");
-		g_amountMul = 1.3f;
+		g_amountMul = WearsPanties() ? 1.3f : 1.4f;  // nothing underneath from the start: the last cloth falls and there is only skin
+		if (!WearsPanties()) {
+			Notify("……最後の一枚は、最初から無かった");
+		}
 		CollectFrom(a);
 		Later(g_settings.collectSeconds + 1.5f, [] {
 			auto pc = RE::PlayerCharacter::GetSingleton();
@@ -3283,7 +3308,7 @@ namespace
 															(ai >= Own(PoolData::kAskSeduceFirst) && ai <= Own(PoolData::kAskSeduceLast))) {
 				const bool seduce = ai >= Own(PoolData::kAskSeduceFirst);
 				const bool trade = !seduce && ai >= Own(PoolData::kAskTradeFirst);
-				g_amountMul = seduce ? 1.5f : 0.8f;  // directly > a plain ask or a paid one
+				g_amountMul = seduce ? 1.2f : 0.8f;  // her hands > a plain ask or a paid one
 				Later(1.0f, [who, seduce, trade] {
 					LoadSettings(false);
 					auto a = RE::TESForm::LookupByID<RE::Actor>(who);
@@ -3314,9 +3339,26 @@ namespace
 				});
 				return RE::BSEventNotifyControl::kContinue;
 			}
+			if (const auto ai = a_event->topicInfoFormID; ai >= Own(PoolData::kAskMouthFirst) && ai <= Own(PoolData::kAskMouthLast)) {
+				Later(1.0f, [who] {
+					auto a = RE::TESForm::LookupByID<RE::Actor>(who);
+					if (!a) {
+						return;
+					}
+					DonorCount(a);
+					g_amountMul = 1.4f;  // by mouth
+					g_sceneOral = true;
+					SceneCollect(a, false);
+				});
+				return RE::BSEventNotifyControl::kContinue;
+			}
+			if (const auto ai = a_event->topicInfoFormID; ai >= Own(PoolData::kAskBareFirst) && ai <= Own(PoolData::kAskBareLast)) {
+				Later(1.0f, [who] { AskWithShow(who, 2); });
+				return RE::BSEventNotifyControl::kContinue;
+			}
 			if (const auto ai = a_event->topicInfoFormID; (ai >= Own(PoolData::kAskPantsFirst) && ai <= Own(PoolData::kAskPantsLast)) || (ai >= Own(PoolData::kAskStripFirst) && ai <= Own(PoolData::kAskStripLast))) {
 				const bool strip = ai >= Own(PoolData::kAskStripFirst);
-				Later(1.0f, [who, strip] { AskWithShow(who, strip); });
+				Later(1.0f, [who, strip] { AskWithShow(who, strip ? 1 : 0); });
 				return RE::BSEventNotifyControl::kContinue;
 			}
 			if (!s_info || a_event->topicInfoFormID != s_info) {
@@ -5188,6 +5230,13 @@ namespace
 			CheckCelestine2();
 			CheckCelestine3();
 			CheckDibella();
+			if (auto f = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kNoPantiesFaction))) {
+				auto pc = RE::PlayerCharacter::GetSingleton();
+				const bool bare = !WearsPanties();
+				if (bare != pc->IsInFaction(f)) {
+					CallMethod(pc, "Actor", bare ? "AddToFaction" : "RemoveFromFaction", nullptr, f);
+				}
+			}
 			UpdateWomb();
 			CheckMood();
 			UpdateFetus();
