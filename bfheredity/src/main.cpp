@@ -78,7 +78,7 @@ namespace
 		bool          shimeGame = true;         // 締めるミニゲーム in OStim scenes with penetration
 		bool          hairGrowth = true;        // her hair down there grows back slowly (Cubic Hairs Renewal)
 		float         hairSpeed = 1.0f;         // 1.0 = about two weeks to grow back, a month to get thick
-		bool          outfitGuard = true;       // NPCs left naked for no reason get dressed again
+		bool          outfitGuard = false;      // NPCs left naked for no reason get dressed again
 		bool          wombHud = true;           // the womb HUD (cycle, what is inside, whose child) and the floating lines
 		float         hudScale = 1.0f;
 		std::int32_t  hudCorner = 0;            // 0 bottom left, 1 bottom right, 2 top left, 3 top right
