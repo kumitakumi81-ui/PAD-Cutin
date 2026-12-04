@@ -231,7 +231,7 @@
           "id": "bOutfitGuard:Scene",
           "text": "服戻しガード",
           "type": "toggle",
-          "help": "行為中でも泳いでもいないのに、1分以上胴体の服を着ていないNPCに、本来の服を着せ直す（SOS などで脱げたままになるのを防ぐ）。仲間は対象外",
+          "help": "行為中でも泳いでもいないのに、2分以上胴体の服を着ていないNPCに、本来の服を着せ直す（SOS などで脱げたままになるのを防ぐ）。仲間は対象外",
           "valueOptions": { "sourceType": "ModSettingBool" }
         },
         {
