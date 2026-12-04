@@ -2675,7 +2675,7 @@ namespace
 	}
 
 	void TakeHoney();
-	namespace Hair { void UseRazor(); }
+	namespace Hair { void UseRazor(); void ThicketAsk(RE::FormID a_who); void ThicketGive(RE::FormID a_who); }
 	bool UsePregnancyItem(RE::FormID a_item)
 	{
 		if (a_item == Own(PoolData::kAphOil)) {
@@ -3170,6 +3170,12 @@ namespace
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci >= Own(PoolData::kAskShareFirst) && ci <= Own(PoolData::kAskShareLast)) {
 				Later(0.5f, [who] { ShareFrom(who); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci >= Own(PoolData::kThicketAsk) && ci <= Own(PoolData::kThicketAskLast)) {
+				Later(0.3f, [who] { Hair::ThicketAsk(who); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci >= Own(PoolData::kThicketGive) && ci <= Own(PoolData::kThicketGiveLast)) {
+				Later(0.6f, [who] { Hair::ThicketGive(who); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCelBuyHoney)) {
 				Later(0.8f, [] { CelBuyHoney(); });
@@ -5787,6 +5793,7 @@ namespace
 			std::int32_t style = -1;       // 4..7 while a shape holds
 			std::int32_t lastStage = -1;
 			double       itchNext = 0.0;
+			std::int32_t given = 0;  // 茂みの所望: bit per requester
 		};
 		State g;
 
@@ -5973,6 +5980,106 @@ namespace
 			}
 			return s;
 		}
+
+		// ------------------------------------------------------------------ 0.17: 茂みの所望 — three people want her thicket; once given, wait for it to grow back
+		int Requester(RE::Actor* a)
+		{
+			auto base = a ? a->GetActorBase() : nullptr;
+			const auto id = base ? base->GetFormID() : 0;
+			return id == Own(PoolData::kBard) ? 0 : id == Own(PoolData::kLysia) ? 1 : id == Own(PoolData::kCelestine) ? 2 : -1;
+		}
+
+		void ThicketAsk(RE::FormID a_who)
+		{
+			const int r = Requester(RE::TESForm::LookupByID<RE::Actor>(a_who));
+			auto      q = QuestOf(PoolData::kThicketQuest);
+			if (r < 0 || !q) {
+				return;
+			}
+			if (!q->IsRunning() || q->GetCurrentStageID() < 10) {
+				QuestStage(q, 10, {}, 20);
+			}
+			if (!(g.given & (1 << r))) {
+				CallMethod(q, "Quest", "SetObjectiveDisplayed", nullptr, 11 + r, true, true);
+			}
+		}
+
+		void ThicketGive(RE::FormID a_who)
+		{
+			auto a = RE::TESForm::LookupByID<RE::Actor>(a_who);
+			const int r = Requester(a);
+			if (r < 0) {
+				return;
+			}
+			const int st = Styled() ? 2 : Stage();
+			if (!g_settings.hairGrowth || !RE::TESDataHandler::GetSingleton()->LookupModByName(kPlugin)) {
+				Notify("（MCM の「下の毛が伸びる」と Cubic Hairs Renewal が必要）");
+				return;
+			}
+			if (st < 3) {
+				static const char* kShort[] = { "……まだ短いね。もう少し伸びるまで、待ってるよ",
+					"女神に捧げるには、まだ若すぎるわ。生え揃ってからいらっしゃい",
+					"これじゃ足りないわ。……触媒は、濃いほどいいの。伸ばしてきて" };
+				Notify(kShort[r]);
+				return;
+			}
+			auto msg = RE::TESForm::LookupByID(Own(PoolData::kThicketMsg));
+			if (!msg) {
+				return;
+			}
+			CallMethod(msg, "Message", "Show",
+				[a_who, r, st](const RE::BSScript::Variable& v) {
+					const int pick = v.IsInt() ? v.GetSInt() : 3;
+					if (pick < 0 || pick > 2) {
+						return;
+					}
+					SKSE::GetTaskInterface()->AddTask([a_who, r, st, pick] {
+						// [requester][how]
+						static const char* kLine[3][3] = {
+							{ "自分で刃を当てて、切り取った一房を彼の掌にのせる。セリアンは指でそっと撫でて、頬を赤くした",
+								"セリアンが跪いて、震える手で刃を当てる。「……動かないで」　吐息が肌にかかるたび、腰が逃げそうになる",
+								"剃り終えた彼の指が、つるつるになった肌から離れない。「……もう少しだけ、触れていいかい」　頷くと、彼はそっと唇を寄せた" },
+							{ "女神像の前で自ら剃り、銀の皿に茂みを捧げる。リュシアが祈りの言葉を囁いた",
+								"リュシアが香油を指に取り、肌に塗り広げてから刃を滑らせる。「女神は、恥じらいもお喜びになるの」　香りと指先に、膝が震えた",
+								"剃り終えたリュシアの指が、香油に濡れた肌をゆっくりとなぞる。「……これも、奉納のうちよ」" },
+							{ "自分で剃った茂みを、セレスティーヌの小瓶に詰める。彼女は瓶を光にかざして、満足そうに目を細めた",
+								"セレスティーヌが冷たい刃を当てる。「じっとして。……一本も、無駄にしたくないの」　剃られていく感触に、息が浅くなる",
+								"剃り終えたセレスティーヌが、つるりとした肌に頬を寄せる。「……生えてくるまで、ここはわたしが温めておくわ」" },
+						};
+						Notify(kLine[r][pick]);
+						Blush(pick == 0 ? 15.0f : pick == 1 ? 45.0f : 70.0f);
+						const int k = st - 2;  // 1 整っている, 2 濃い, 3 茂り放題
+						switch (r) {
+						case 0: Gold(120 * k); break;
+						case 1: Gold(80 * k); GiveItem(PoolData::kAphOil, 1); break;
+						default: Gold(200 * k); GiveItem(PoolData::kHoneyTool, 1); break;
+						}
+						if (k >= 2) {
+							Notify(k >= 3 ? "「……こんなに豊かなのは初めて」　相手の声が上ずっていた" : "「濃いね……いい匂いがする」");
+						}
+						g.cutDay = GameDays();
+						g.style = -1;
+						g.lastStage = 0;
+						Apply();
+						auto q = QuestOf(PoolData::kThicketQuest);
+						if (q && !(g.given & (1 << r))) {
+							g.given |= 1 << r;
+							CallMethod(q, "Quest", "SetObjectiveCompleted", nullptr, 11 + r, true);
+							if (g.given == 7) {
+								QuestStage(q, 20, {}, 20);
+							}
+						}
+						if (pick == 2) {
+							Later(2.0f, [a_who] {
+								if (auto a = RE::TESForm::LookupByID<RE::Actor>(a_who)) {
+									StartSceneOStim(a, false);
+								}
+							});
+						}
+					});
+				},
+				0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+		}
 	}
 
 	// ------------------------------------------------------------------ 0.17: outfit guard — an NPC left naked for no reason gets dressed again
@@ -6037,7 +6144,7 @@ namespace
 							Log("outfit guard: dressed {:08X} again", id);
 						});
 					},
-					static_cast<RE::Actor*>(a));
+					static_cast<RE::Actor*>(a.get()));
 			}
 			g_since = std::move(seen);
 		}
