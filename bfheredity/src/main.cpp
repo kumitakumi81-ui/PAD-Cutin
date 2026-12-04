@@ -3078,6 +3078,9 @@ namespace
 	void Cel3Stage(std::int32_t a_stage);
 	void Cel45(int a_what);
 	void AskWithCondom(RE::FormID a_who);
+	void Cel810Give(int a_ch);
+	RE::TESQuest* QuestOf(std::uint32_t a_local);
+	void QuestStage(RE::TESQuest* q, std::int32_t a_stage, std::initializer_list<std::int32_t> a_objectives, std::int32_t a_done);
 	void Dib1Stage(std::int32_t a_stage);
 	void ShelfStart();
 	void ShelfGive();
@@ -3116,6 +3119,24 @@ namespace
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel6Give)) {
 				Later(0.5f, [] { Cel45(61); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel8Next)) {
+				QuestStage(QuestOf(PoolData::kCel8Quest), 10, { 10, 20, 25 }, 30);
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel9Next)) {
+				QuestStage(QuestOf(PoolData::kCel9Quest), 10, { 10, 20, 25 }, 30);
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel10Next)) {
+				QuestStage(QuestOf(PoolData::kCel10Quest), 10, { 10, 20, 25 }, 30);
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel8Give)) {
+				Later(0.5f, [] { Cel810Give(8); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel9Give)) {
+				Later(0.5f, [] { Cel810Give(9); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel10Give)) {
+				Later(0.5f, [] { Cel810Give(10); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel7Dibella)) {
 				Dib1Stage(5);
@@ -3499,6 +3520,7 @@ namespace
 		float sprint = 0.0f;
 	};
 	CarryState g_carry;
+	bool g_hideKeep = false;  // the vial goes inside but stays hers (a quest still needs it in her pack)
 	void CarryInside(bool a_on)
 	{
 		auto pc = RE::PlayerCharacter::GetSingleton();
@@ -3734,6 +3756,269 @@ namespace
 			QuestStage(q5, 30, { 10, 20 }, 30);
 			break;
 		}
+	}
+
+
+	// ------------------------------------------------------------------ 0.16.1: chapters 8-10
+	// 8: two brothers' vials, kept apart (front / back); 9: a Redguard's, kept warm (inside, front best);
+	// 10: Thongvor's, out through the Markarth gate (inside only)
+	struct Carry2
+	{
+		bool       asked = false, inspected = false;
+		int        whereA = -1, whereB = -1;
+		RE::FormID itemA = 0, itemB = 0;
+	};
+	Carry2     g_c8, g_c9, g_c10;
+	RE::FormID g_lastWs = 0;
+
+	const Dna* HeldDna(RE::FormID a_owner, RE::FormID a_race)
+	{
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		for (auto& d : g_dna) {
+			auto it = RE::TESForm::LookupByID<RE::TESBoundObject>(d.item);
+			if (d.tier > 0 && it && CountOf(pc, it) > 0 && (a_owner ? d.owner == a_owner : d.race == a_race)) {
+				return &d;
+			}
+		}
+		return nullptr;
+	}
+	std::int32_t StageOf(std::uint32_t a_quest)
+	{
+		auto q = QuestOf(a_quest);
+		return q ? static_cast<std::int32_t>(q->GetCurrentStageID()) : 0;
+	}
+	// where to hide one vial; the answer comes back through a_done (0 bag, 1 pocket, 2 front, 3 back)
+	void AskWhere(const std::string& a_intro, RE::FormID a_item, std::function<void(int)> a_done)
+	{
+		auto msg = RE::TESForm::LookupByID(Own(PoolData::kHideMsg));
+		if (!msg) {
+			a_done(0);
+			return;
+		}
+		Notify(a_intro);
+		CallMethod(msg, "Message", "Show",
+			[a_item, a_done](const RE::BSScript::Variable& v) {
+				int  b = v.IsInt() ? v.GetSInt() : 0;
+				auto pc = RE::PlayerCharacter::GetSingleton();
+				auto pocket = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kPocketFaction));
+				if (b == 1 && !(pocket && pc->IsInFaction(pocket))) {
+					Notify("隠しポケットはまだない。荷物の中に入れたままにする");
+					b = 0;
+				}
+				if (b >= 2) {
+					Blush(20.0f);
+					CarryInside(true);
+					g_hideKeep = true;
+					HideInsideAnim(a_item);
+					Notify(b == 2 ? "……物陰で、そっと前に収める。小瓶の冷たさが、奥で体温に馴染んでいく" : "……後ろに、ゆっくり押し込む。歩くたびに、そこにあると思い知らされる");
+				} else if (b == 1) {
+					Notify("ローブの裏の隠しポケットに滑り込ませた");
+				}
+				a_done(b);
+			},
+			0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+	}
+	void TakeFromHer(RE::FormID a_item, RE::Actor* a_to)
+	{
+		auto it = RE::TESForm::LookupByID<RE::TESBoundObject>(a_item);
+		if (it) {
+			CallMethod(static_cast<RE::TESObjectREFR*>(RE::PlayerCharacter::GetSingleton()), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(it),
+				static_cast<std::int32_t>(1), true, static_cast<RE::TESObjectREFR*>(a_to));
+		}
+	}
+	void SprintFlavor(int a_where)
+	{
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		static float s_t = 0.0f;
+		if (a_where >= 2 && pc->AsActorState()->IsSprinting()) {
+			s_t += 1.0f;
+			if (static_cast<int>(s_t) % 6 == 3) {
+				Blush(10.0f);
+				Notify(a_where == 2 ? "……走ると、奥で小瓶が擦れる。息が上がる" : "……走るたびに、後ろが疼く");
+			}
+		}
+	}
+	void CheckCelestine810()
+	{
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		static std::mt19937 s_rng{ std::random_device{}() };
+		auto roll = [](float p) { return std::uniform_real_distribution<float>(0, 1)(s_rng) < p; };
+		// ---- 8: the brothers
+		if (const auto st = StageOf(PoolData::kCel8Quest); st == 10 || st == 20) {
+			auto a = HeldDna(0x00013BBD, 0);  // Balgruuf
+			auto b = HeldDna(0x00013BBC, 0);  // Hrongar
+			if (st == 10 && a && b) {
+				g_c8 = Carry2{};
+				g_c8.itemA = a->item;
+				g_c8.itemB = b->item;
+				QuestStage(QuestOf(PoolData::kCel8Quest), 20, { 10, 20, 25 }, 30);
+			} else if (st == 20) {
+				if (!a || !b) {
+					QuestStage(QuestOf(PoolData::kCel8Quest), 10, { 10, 20, 25 }, 30);
+					CarryReset();
+					return;
+				}
+				auto fara = FindLoaded(0x0001C197);
+				const float d = fara ? pc->GetPosition().GetDistance(fara->GetPosition()) : 1e9f;
+				if (!g_c8.asked && d < 1800.0f) {
+					g_c8.asked = true;
+					AskWhere("……兄の瓶は、どこに？", g_c8.itemA, [](int w) {
+						g_c8.whereA = w;
+						Later(1.5f, [] {
+							AskWhere("……弟の瓶は、どこに？", g_c8.itemB, [](int w2) { g_c8.whereB = w2; });
+						});
+					});
+				}
+				SprintFlavor(std::max(g_c8.whereA, g_c8.whereB));
+				if (g_c8.whereB >= 0 && !g_c8.inspected && d < 320.0f) {
+					g_c8.inspected = true;
+					bool lost = false;
+					for (auto [w, item] : { std::pair{ g_c8.whereA, g_c8.itemA }, std::pair{ g_c8.whereB, g_c8.itemB } }) {
+						if (w == 0 || (w == 1 && roll(0.5f))) {
+							TakeFromHer(item, fara);
+							lost = true;
+						}
+					}
+					if (lost) {
+						Notify("ファラルダ「……その小瓶は何？　怪しげな薬は持ち込ませないわ」――見つかった瓶は取り上げられた。もう一度、兄弟から貰い直さなければ");
+						QuestStage(QuestOf(PoolData::kCel8Quest), 10, { 10, 20, 25 }, 30);
+						CarryReset();
+					} else {
+						Blush(15.0f);
+						Notify(g_c8.whereA >= 2 && g_c8.whereB >= 2 ? "ファラルダ「……歩き方が変ね。足でも痛めたの？　……通りなさい」" : "ファラルダ「……通っていいわ」");
+						QuestStage(QuestOf(PoolData::kCel8Quest), 25, { 10, 20, 25 }, 30);
+					}
+				}
+			}
+		}
+		// ---- 9: the desert blood, kept warm
+		if (const auto st = StageOf(PoolData::kCel9Quest); st == 10 || st == 20) {
+			auto r = HeldDna(0, 0x00013748);  // Redguard
+			if (st == 10 && r) {
+				g_c9 = Carry2{};
+				g_c9.itemA = r->item;
+				if (r->owner == 0x00021601) {
+					Notify("ケマツの種だ。……砂漠の剣士の頭。セレスティーヌは喜ぶだろう");
+				}
+				QuestStage(QuestOf(PoolData::kCel9Quest), 20, { 10, 20, 25 }, 30);
+			} else if (st == 20) {
+				if (!r) {
+					QuestStage(QuestOf(PoolData::kCel9Quest), 10, { 10, 20, 25 }, 30);
+					CarryReset();
+					return;
+				}
+				auto fara = FindLoaded(0x0001C197);
+				const float d = fara ? pc->GetPosition().GetDistance(fara->GetPosition()) : 1e9f;
+				if (!g_c9.asked && d < 2500.0f) {
+					g_c9.asked = true;
+					AskWhere("……雪原の風が冷たい。砂漠の瓶は、どこで温める？", g_c9.itemA, [](int w) { g_c9.whereA = w; });
+				}
+				SprintFlavor(g_c9.whereA);
+				if (g_c9.whereA >= 0 && !g_c9.inspected && d < 320.0f) {
+					g_c9.inspected = true;
+					if (g_c9.whereA <= 1) {
+						Notify("……取り出した小瓶は、すっかり冷え切っていた。中のものは、もう動いていない");
+						TakeForm(g_c9.itemA, 1);
+						QuestStage(QuestOf(PoolData::kCel9Quest), 10, { 10, 20, 25 }, 30);
+						CarryReset();
+					} else {
+						Blush(12.0f);
+						Notify("……体の奥で、小瓶はまだ温かい");
+						QuestStage(QuestOf(PoolData::kCel9Quest), 25, { 10, 20, 25 }, 30);
+					}
+				}
+			}
+		}
+		// ---- 10: out through the Markarth gate
+		auto ws = pc->GetWorldspace();
+		const RE::FormID wsId = ws ? ws->GetFormID() : 0;
+		if (const auto st = StageOf(PoolData::kCel10Quest); st == 10 || st == 20) {
+			auto t = HeldDna(0x000133BB, 0);  // Thongvor
+			if (st == 10 && t) {
+				g_c10 = Carry2{};
+				g_c10.itemA = t->item;
+				QuestStage(QuestOf(PoolData::kCel10Quest), 20, { 10, 20, 25 }, 30);
+			} else if (st == 20) {
+				if (!t) {
+					QuestStage(QuestOf(PoolData::kCel10Quest), 10, { 10, 20, 25 }, 30);
+					CarryReset();
+				} else {
+					if (!g_c10.asked && wsId == 0x00016D71) {  // in Markarth's streets
+						g_c10.asked = true;
+						AskWhere("……門の番は、荷物も服の裏も調べる。トングヴォルの瓶は、どこに？", g_c10.itemA, [](int w) { g_c10.whereA = w; });
+					}
+					SprintFlavor(g_c10.whereA);
+					if (g_lastWs == 0x00016D71 && wsId == 0x0000003C) {  // just went out through the gate
+						if (g_c10.whereA <= 1) {
+							TakeForm(g_c10.itemA, 1);
+							Notify("門の番「待て。……この小瓶は何だ。シルバーブラッドの館の印？　預かる」――瓶は取り上げられた");
+							QuestStage(QuestOf(PoolData::kCel10Quest), 10, { 10, 20, 25 }, 30);
+							CarryReset();
+						} else {
+							Blush(18.0f);
+							Notify("門の番は荷物をひっくり返し、外套の裏まで探った。……何も出てこない。「行け」");
+							QuestStage(QuestOf(PoolData::kCel10Quest), 25, { 10, 20, 25 }, 30);
+						}
+					}
+				}
+			}
+		}
+		if (wsId) {
+			g_lastWs = wsId;
+		}
+	}
+	void Cel810Give(int a_ch)
+	{
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		auto take = [](RE::FormID a_item) {
+			if (a_item) {
+				TakeForm(a_item, 1);
+			}
+		};
+		bool inside = false;
+		if (a_ch == 8) {
+			if (g_c8.whereA == g_c8.whereB && g_c8.whereA >= 2) {
+				take(g_c8.itemA);
+				take(g_c8.itemB);
+				Notify("セレスティーヌ「……二本とも同じ所に入れたの？　蓋が緩んで、混ざってる。これじゃ比べられないわ。……もう一度」");
+				QuestStage(QuestOf(PoolData::kCel8Quest), 10, { 10, 20, 25 }, 30);
+				CarryReset();
+				return;
+			}
+			inside = g_c8.whereA >= 2 || g_c8.whereB >= 2;
+			take(g_c8.itemA);
+			take(g_c8.itemB);
+			Gold(700);
+			QuestStage(QuestOf(PoolData::kCel8Quest), 30, { 10, 20, 25 }, 30);
+		} else if (a_ch == 9) {
+			inside = true;
+			const bool kematu = [] {
+				for (auto& d : g_dna) {
+					if (d.item == g_c9.itemA) {
+						return d.owner == 0x00021601;
+					}
+				}
+				return false;
+			}();
+			take(g_c9.itemA);
+			Gold(g_c9.whereA == 2 ? 800 : 600);
+			if (kematu) {
+				Gold(200);
+				Notify("セレスティーヌ「……ケマツ？　アリクル戦士の頭の？　ふふ、大物ね」");
+			}
+			QuestStage(QuestOf(PoolData::kCel9Quest), 30, { 10, 20, 25 }, 30);
+		} else {
+			inside = true;
+			take(g_c10.itemA);
+			Gold(900);
+			QuestStage(QuestOf(PoolData::kCel10Quest), 30, { 10, 20, 25 }, 30);
+		}
+		if (inside) {
+			Fade(2.0f);
+			Notify("……セレスティーヌの工房の奥で、ようやく取り出せた");
+		}
+		CarryReset();
+		(void)pc;
 	}
 
 	// ---- Dibella arc, chapter 1: Lysia appears by the shrine in the Temple of Dibella
@@ -4834,6 +5119,10 @@ namespace
 			Notify("……魂石は、もうどこにも見えない");
 			return;
 		}
+		if (std::exchange(g_hideKeep, false)) {
+			Notify("……小瓶は、もう外からは見えない");
+			return;
+		}
 		if (auto item = RE::TESForm::LookupByID<RE::TESBoundObject>(a_item)) {
 			pc->RemoveItem(item, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
 			g_night.vial = a_item;
@@ -5312,6 +5601,7 @@ namespace
 			CheckCelestine2();
 			CheckCelestine3();
 			CheckDibella();
+			CheckCelestine810();
 			if (auto f = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kNoPantiesFaction))) {
 				auto pc = RE::PlayerCharacter::GetSingleton();
 				const bool bare = !WearsPanties();
