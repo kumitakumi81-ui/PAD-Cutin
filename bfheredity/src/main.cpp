@@ -11090,13 +11090,54 @@ namespace
 			CallStatic("NiOverride", "UpdateModelWeight", nullptr, ref);
 			g_shown = a_v;
 		}
+		// 0.18.28: when her milk comes in (the injection, or late in carrying): the camera comes round to her breasts, they swell,
+		// white, then the film of the milk glands filling (inside_lactation.mp4), white, and back to her face
+		void FilmEnd(int a_tries)
+		{
+			if (Video::Playing() && a_tries < 120) {
+				Later(0.25f, [a_tries] { FilmEnd(a_tries + 1); });
+				return;
+			}
+			Video::Veil(1.0f, 0.25f);
+			Later(0.35f, [] {
+				Video::Veil(0.0f, 0.7f);
+				auto pc = RE::PlayerCharacter::GetSingleton();
+				if (pc && g_settings.camera) {
+					Camera(pc, 2.6f, false, 0.0f, 1u << (30 - 30));  // her face
+				}
+				static const char* kLine[] = { "……胸が、熱く張って……", "……奥から、何か満ちてくる……", "……先が、じんとする……" };
+				const char* line = kLine[std::rand() % 3];
+				Later(0.9f, [line] { Womb::Push(line, "", Womb::Col(255, 236, 240, 1.0f)); });
+			});
+		}
+		void Film()
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!g_settings.camera || !pc || pc->IsInCombat() || !Video::Exists(L"inside_lactation")) {
+				return;
+			}
+			Log("milk: the milk film");
+			Camera(pc, 3.4f, true, 0.0f, 1u << (32 - 30));  // from behind, round to the front, onto her breasts
+			Later(1.6f, [] { Swell(std::min(1.0f, g_full + 0.45f)); });  // they swell as it comes in
+			Later(2.4f, [] { Video::Veil(1.0f, 0.6f); });
+			Later(3.05f, [] {
+				if (Video::Play(L"inside_lactation", true)) {
+					Video::Veil(0.0f, 0.5f);
+					Later(0.5f, [] { FilmEnd(0); });
+				} else {
+					Video::Veil(0.0f, 0.4f);
+				}
+			});
+		}
 		void Inject()
 		{
 			const double now = GameDays();
+			const bool wasOn = On();
 			g_until = std::max(g_until, now) + std::max(1.0f, g_settings.lactHours) / 24.0;
 			g_full = std::max(g_full, 0.25f);
 			g_last = now;
 			Notify("……細い針が、胸の付け根に沈む。胸の奥が、じんと熱く張っていく");
+			if (!wasOn) Later(1.2f, [] { Film(); });  // the first time it comes in, not on a top-up
 			Womb::Pop("乳", "＋＋", Womb::Col(255, 236, 240, 1.0f));
 			Blush(20.0f);
 			Save();
@@ -11237,6 +11278,15 @@ namespace
 			const float  hrs = static_cast<float>(std::max(0.0, now - g_last) * 24.0);
 			g_last = now;
 			const bool on = On();
+			{
+				static int s_wasPreg = -1;  // -1: not known yet (just loaded)
+				const bool preg = Pregnant();
+				if (s_wasPreg == 0 && preg && GameDays() >= g_until) {
+					Notify("……胸の奥が張ってきた。乳が、出るようになったらしい");
+					Later(1.0f, [] { Film(); });
+				}
+				s_wasPreg = preg ? 1 : 0;
+			}
 			if (on) {
 				g_full = std::min(1.0f, g_full + hrs * (Pregnant() ? 0.08f : 0.12f));
 			} else if (g_full > 0.0f) {
