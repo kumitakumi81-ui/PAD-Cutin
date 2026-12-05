@@ -3735,8 +3735,15 @@ namespace
 		}
 		const auto prev = static_cast<std::int32_t>(q->GetCurrentStageID());
 		for (auto o : a_objectives) {
-			if (o == prev && a_stage != prev) {
+			if (o == prev && a_stage > prev) {
 				CallMethod(q, "Quest", "SetObjectiveCompleted", nullptr, o, true);
+			}
+		}
+		if (a_stage < prev) {  // 0.18.5: sent back (vial taken, lost...) -> the later objectives disappear again
+			for (auto obj : q->objectives) {
+				if (obj && obj->index > static_cast<std::uint16_t>(a_stage)) {
+					obj->state = RE::QUEST_OBJECTIVE_STATE::kDormant;
+				}
 			}
 		}
 		CallMethod(q, "Quest", "SetCurrentStageID", nullptr, a_stage);
@@ -4093,6 +4100,10 @@ namespace
 				g_c8.itemB = b->item;
 				QuestStage(QuestOf(PoolData::kCel8Quest), 20, { 10, 20, 25 }, 30);
 			} else if (st == 20) {
+				if (a && b) {  // 0.18.5: the carry state is not in the save - after a load, take the vials she holds again
+					g_c8.itemA = a->item;
+					g_c8.itemB = b->item;
+				}
 				if (!a || !b) {
 					QuestStage(QuestOf(PoolData::kCel8Quest), 10, { 10, 20, 25 }, 30);
 					CarryReset();
@@ -4142,6 +4153,9 @@ namespace
 				}
 				QuestStage(QuestOf(PoolData::kCel9Quest), 20, { 10, 20, 25 }, 30);
 			} else if (st == 20) {
+				if (r) {
+					g_c9.itemA = r->item;
+				}
 				if (!r) {
 					QuestStage(QuestOf(PoolData::kCel9Quest), 10, { 10, 20, 25 }, 30);
 					CarryReset();
@@ -4179,6 +4193,9 @@ namespace
 				g_c10.itemA = t->item;
 				QuestStage(QuestOf(PoolData::kCel10Quest), 20, { 10, 20, 25 }, 30);
 			} else if (st == 20) {
+				if (t) {
+					g_c10.itemA = t->item;
+				}
 				if (!t) {
 					QuestStage(QuestOf(PoolData::kCel10Quest), 10, { 10, 20, 25 }, 30);
 					CarryReset();
@@ -4188,7 +4205,7 @@ namespace
 						AskWhere("……門の番は、荷物も服の裏も調べる。トングヴォルの瓶は、どこに？", g_c10.itemA, [](int w) { g_c10.whereA = w; });
 					}
 					SprintFlavor(g_c10.whereA);
-					if (g_lastWs == 0x00016D71 && wsId == 0x0000003C) {  // just went out through the gate
+					if (g_lastWs == 0x00016D71 && wsId && wsId != 0x00016D71) {  // just went out through the gate (0.18.5: or fast-travelled to any other worldspace)
 						if (g_c10.whereA <= 1) {
 							TakeForm(g_c10.itemA, 1);
 							Notify("門の番「待て。……この小瓶は何だ。シルバーブラッドの館の印？　預かる」――瓶は取り上げられた");
@@ -4214,6 +4231,9 @@ namespace
 				g_c11.itemA = t->item;
 				QuestStage(QuestOf(PoolData::kCel11Quest), 20, { 10, 20, 25 }, 30);
 			} else if (st == 20) {
+				if (t) {
+					g_c11.itemA = t->item;
+				}
 				if (!t) {
 					QuestStage(QuestOf(PoolData::kCel11Quest), 10, { 10, 20, 25 }, 30);
 					CarryReset();
@@ -4240,6 +4260,30 @@ namespace
 		}
 		if (cellId) {
 			s_lastCell = cellId;
+		}
+		// ---- 0.18.5: reached the Midden still at "carry it back" (nobody stopped her: Faralda dead or elsewhere, another route) -> through
+		if (cellId == 0x0002BCD7) {
+			struct G
+			{
+				std::uint32_t quest;
+				Carry2*       c;
+				bool          warm;
+			};
+			const G gs[] = { { PoolData::kCel8Quest, &g_c8, false }, { PoolData::kCel9Quest, &g_c9, true }, { PoolData::kCel10Quest, &g_c10, false }, { PoolData::kCel11Quest, &g_c11, false } };
+			for (auto& g : gs) {
+				if (StageOf(g.quest) != 20 || !g.c->itemA || CountOf(pc, RE::TESForm::LookupByID<RE::TESBoundObject>(g.c->itemA)) <= 0) {
+					continue;
+				}
+				if (g.warm && g.c->whereA >= 0 && g.c->whereA <= 1) {
+					Notify("……取り出した小瓶は、すっかり冷え切っていた。中のものは、もう動いていない");
+					TakeForm(g.c->itemA, 1);
+					QuestStage(QuestOf(g.quest), 10, { 10, 20, 25 }, 30);
+					CarryReset();
+					continue;
+				}
+				Notify("……誰にも呼び止められずに、ミッデンまで戻ってこられた");
+				QuestStage(QuestOf(g.quest), 25, { 10, 20, 25 }, 30);
+			}
 		}
 		// ---- 12: Urag's
 		if (StageOf(PoolData::kCel12Quest) == 10 && HeldDna(0x0001C193, 0)) {
@@ -4335,10 +4379,16 @@ namespace
 			return;
 		}
 		auto shrine = RE::TESForm::LookupByID<RE::TESObjectREFR>(0x00107D8F);  // ShrineofDibella
-		if (!shrine || !shrine->Is3DLoaded()) {
+		static int s_waits = 0;
+		RE::TESObjectREFR* at = shrine && shrine->Is3DLoaded() ? shrine : nullptr;
+		if (!at && ++s_waits > 8) {  // 0.18.5: the shrine isn't loaded (moved/disabled by another mod) -> she comes to the player
+			at = pc;
+		}
+		if (!at) {
 			return;
 		}
-		if (PlaceOwn(PoolData::kLysia, shrine, -90.0f, 60.0f)) {
+		s_waits = 0;
+		if (PlaceOwn(PoolData::kLysia, at, at == pc ? 150.0f : -90.0f, 60.0f)) {
 			Dib1Stage(10);
 		}
 	}
@@ -5432,7 +5482,7 @@ namespace
 	RE::TESQuest* NightQuest() { return RE::TESDataHandler::GetSingleton()->LookupForm<RE::TESQuest>(PoolData::kNightQuest, kPlugin); }
 	void NightStage(std::int32_t a_stage)
 	{
-		static constexpr std::int32_t kObj[] = { 10, 20, 30, 35 };
+		static constexpr std::int32_t kObj[] = { 10, 20, 25, 30, 35 };
 		const auto has = [](std::int32_t st) { return std::find(std::begin(kObj), std::end(kObj), st) != std::end(kObj); };
 		auto q = NightQuest();
 		if (q && has(g_night.stage)) {
@@ -6221,7 +6271,7 @@ namespace
 			if (r < 0 || !q) {
 				return;
 			}
-			if (!q->IsRunning() || q->GetCurrentStageID() < 10) {
+			if (q->GetCurrentStageID() < 10) {  // 0.18.5: asking again after it is done must not reopen it
 				QuestStage(q, 10, {}, 20);
 			}
 			if (!(g.given & (1 << r))) {
@@ -7317,6 +7367,7 @@ namespace
 			}
 		}
 		Log("co-save: {} child(ren) restored", restored);
+		g_c8 = g_c9 = g_c10 = g_c11 = Carry2{};  // 0.18.5: the carry questions belong to the save that was playing
 	}
 
 	// ------------------------------------------------------------------ 0.16.0: 締めるミニゲーム「受け入れて、締める」
