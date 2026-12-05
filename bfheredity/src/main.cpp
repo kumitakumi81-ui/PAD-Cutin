@@ -4022,6 +4022,20 @@ namespace
 				});
 				return RE::BSEventNotifyControl::kContinue;
 			}
+			if (const auto ti = a_event->topicInfoFormID; ti == Own(PoolData::kLetBreast) || ti == Own(PoolData::kLetSpank) || ti == Own(PoolData::kLetGrope)) {
+				// 0.18.18: he touches / spanks her in an OStim scene with that action, and gives his seed at the end
+				const char* act = ti == Own(PoolData::kLetBreast) ? "gropingbreast" : ti == Own(PoolData::kLetSpank) ? "spanking" : "gropingbutt";
+				LaterSave(1.0f, [who, act] {
+					if (auto a = RE::TESForm::LookupByID<RE::Actor>(who)) {
+						Blush(25.0f);
+						g_sceneAction = act;
+						g_amountMul = 1.2f;
+						DonorCount(a);
+						SceneCollect(a, false);
+					}
+				});
+				return RE::BSEventNotifyControl::kContinue;
+			}
 			if (a_event->topicInfoFormID == Own(PoolData::kAskTuft)) {  // 0.18.18: a tuft of her hair, for his seed
 				LaterSave(1.0f, [who] { GiftTuft(who); });
 				return RE::BSEventNotifyControl::kContinue;
@@ -10573,7 +10587,7 @@ namespace
 
 	// ------------------------------------------------------------------ 0.18.18: every man has his own wish (what he asks in return for his seed)
 	// 0 money, 1 curious, 2 wants to watch, 3 her underwear, 4 her mouth, 5 bare (she may offer a condom), 6 shy, 7 a favour in return,
-	// 8 a tuft of her hair, 9 her honey
+	// 8 a tuft of her hair, 9 her honey, 10 her breasts, 11 to spank her, 12 to touch her all over
 	namespace Desire
 	{
 		int Pick(RE::Actor* a)
@@ -10583,15 +10597,15 @@ namespace
 			h ^= h >> 15;
 			const auto race = a->GetRace() ? a->GetRace()->GetFormID() : 0;
 			if (race == 0x00013747) {  // Orcs: bold
-				static const int kOrc[] = { 5, 2, 4, 0, 5, 7, 8 };
-				return kOrc[h % 7];
+				static const int kOrc[] = { 5, 2, 4, 0, 5, 7, 8, 11, 12 };
+				return kOrc[h % 9];
 			}
 			if (race == 0x00013748) {  // Redguards
-				static const int kRg[] = { 0, 5, 2, 7, 4, 1, 9 };
-				return kRg[h % 7];
+				static const int kRg[] = { 0, 5, 2, 7, 4, 1, 9, 10, 11 };
+				return kRg[h % 9];
 			}
-			static const int kAny[] = { 0, 1, 2, 3, 4, 5, 5, 6, 7, 8, 9 };  // bare is asked most often
-			return kAny[h % 11];
+			static const int kAny[] = { 0, 1, 2, 3, 4, 5, 5, 6, 7, 8, 9, 10, 11, 12 };  // bare is asked most often
+			return kAny[h % 14];
 		}
 		void Assign(RE::Actor* a)
 		{
