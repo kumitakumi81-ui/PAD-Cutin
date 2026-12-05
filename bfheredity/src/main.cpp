@@ -11036,8 +11036,25 @@ namespace
 			return h % 5 == 0;  // about one man in five
 		}
 		RE::TESQuest* Lactis() { return RE::TESDataHandler::GetSingleton()->LookupForm<RE::TESQuest>(0xD61, "OninusLactis.esp"); }
+		// 0.18.27: MilkFX (our OStrands fork) - real fluid from her nipples that lands on him and runs down skin
+		bool MilkFX()
+		{
+			static int s_has = -1;
+			if (s_has < 0) {
+				std::error_code ec;
+				s_has = std::filesystem::exists("Data/SKSE/Plugins/MilkFX.dll", ec) ? 1 : 0;
+				Log("milk: MilkFX {}", s_has ? "found" : "not installed (Lactis particles only)");
+			}
+			return s_has == 1;
+		}
 		void Squirt(float a_sec, int a_level)
 		{
+			if (MilkFX()) {
+				static const float kStrength[] = { 0.35f, 0.9f, 1.6f };
+				SKSE::ModCallbackEvent ev{ "MilkFX_Lactate", "", kStrength[std::clamp(a_level, 0, 2)], RE::PlayerCharacter::GetSingleton() };
+				SKSE::GetModCallbackEventSource()->SendEvent(&ev);
+				if (a_level == 0) return;  // a small leak: the fluid alone
+			}
 			if (auto q = Lactis()) {
 				CallMethod(q, "OninusLactis", "PlayNippleSquirt", nullptr, static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()), a_sec,
 					static_cast<std::int32_t>(std::clamp(a_level, 0, 2)));
