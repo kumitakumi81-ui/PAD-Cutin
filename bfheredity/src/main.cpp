@@ -1284,6 +1284,7 @@ namespace
 	}
 
 	float  g_amountMul = 1.0f;  // how the sample was asked for changes how much comes out (strip dance > panties > plain ask)
+	namespace Lact { bool Buffed(RE::FormID a_him); }
 	void CollectFrom(RE::Actor* a)
 	{
 		if (!g_settings.dna) {
@@ -1364,6 +1365,9 @@ namespace
 				float mul = std::exchange(g_amountMul, 1.0f);
 				if (RE::Calendar::GetSingleton()->GetDaysPassed() < g_aphUntil) {
 					mul *= 1.2f;  // heat in the air: he gives more
+				}
+				if (Lact::Buffed(id)) {
+					mul *= 1.35f;  // 0.18.26: fed on her milk, his seed is richer
 				}
 				vir *= mul;
 				if (g_settings.needVial && !TakeEmptyVial()) {
@@ -2830,6 +2834,7 @@ namespace
 
 	void TakeHoney();
 	namespace Hair { void UseRazor(); void ThicketAsk(RE::FormID a_who); void ThicketGive(RE::FormID a_who); }
+	namespace Bite { void Tick(); }
 	namespace Lact { bool On(); float Full(); float HoursLeft(); bool Pregnant(); void Inject(); void Climax(); void Tick(); void Load(); void Reset(); bool Fan(RE::Actor* a); }
 	bool UsePregnancyItem(RE::FormID a_item)
 	{
@@ -6861,7 +6866,7 @@ namespace
 	}
 
 	// ------------------------------------------------------------------ 0.18: 体の記録 — その身に刻まれしもの
-	namespace Spank { enum : int { kButt, kGrope, kSuck, kWet, kMilk, kKinds }; extern std::atomic_bool g_active; void Hit(float a_amount); void Tick(); void Load(); void Reset(); float Level(int a_k); void SetActive(int a_k, bool a_on); }
+	namespace Spank { enum : int { kButt, kGrope, kSuck, kWet, kMilk, kBite, kKinds }; extern std::atomic_bool g_active; void Hit(float a_amount); void Tick(); void Load(); void Reset(); float Level(int a_k); void SetActive(int a_k, bool a_on); }
 	namespace Body
 	{
 		struct Rec
@@ -6876,6 +6881,9 @@ namespace
 			float        sensBreast = 0.0f, sensHip = 0.0f;
 			double       sensDay = -1.0;
 			std::int32_t milked = 0;  // 0.18.24
+			std::int32_t bitten = 0;  // 0.18.25
+			std::uint32_t buffId[8]{};  // 0.18.26: men who drank her milk (乳の滋養) and until when
+			double        buffUntil[8]{};
 		};
 		Rec g_rec;
 		std::atomic<RE::FormID> g_rawWho{ 0 };  // 0.18.18: the man she let in bare (asked for it in the talk)
@@ -7498,6 +7506,7 @@ namespace
 								Lact::On() ? (Lact::Pregnant() ? std::string("母乳 出ている（身ごもり）") : std::format("促進剤 残り{:.0f}時間", Lact::HoursLeft())) : std::string(milk ? "母乳 あり" : "母乳 なし"),
 								Lact::On() ? std::clamp(Lact::Full(), 0.0f, 1.0f) : -1.0f },
 							{ "飲まれた", Times(g_rec.milked), std::format("{}回", g_rec.milked) },
+							{ "噛まれた", Times(g_rec.bitten), std::format("{}回", g_rec.bitten) },
 							{ "揉まれた", Times(g_rec.groped), std::format("{}回", g_rec.groped) },
 							{ "吸われた", Times(g_rec.sucked), std::format("{}回", g_rec.sucked) },
 							{ "感度", SensWord(g_rec.sensBreast), std::format("{:.0f}", g_rec.sensBreast), std::clamp(g_rec.sensBreast / 100.0f, 0.0f, 1.0f) },
@@ -8302,6 +8311,7 @@ namespace
 			Hair::Tick();
 			Spank::Tick();
 			Lact::Tick();
+			Bite::Tick();
 			Guard::Tick();
 			Body::Tick();
 			Unstick::Tick();
@@ -10769,8 +10779,9 @@ namespace
 			{ "Suck", "hickey", 6, 60.0f, 0.02f },
 			{ "Wet", "saliva", 1, 0.75f, 0.08f },  // 0.18.23: the wet sheen he leaves on her (glossy overlay), gone within the hour
 			{ "Milk", "milkleak", 2, 1.5f, 0.01f },  // 0.18.24: milk beading and running from her nipples
+			{ "Bite", "bite", 3, 36.0f, 0.0f },      // 0.18.25: tooth marks from a gentle bite, a day and a half
 		};
-		std::atomic_bool g_act[kKinds]{ false, false, false, false, false };
+		std::atomic_bool g_act[kKinds]{ false, false, false, false, false, false };
 		float            g_shape = 0.0f, g_shapeShown = 0.0f;  // 0.18.23: the nipples drawn out a little after being sucked (body morphs)
 		std::atomic_bool g_active{ false };  // kept for the old callers: spanking
 		bool             g_loaded = false;
@@ -11064,6 +11075,60 @@ namespace
 			Save();
 		}
 		bool Sucked() { return Spank::Level(Spank::kSuck) >= 0.0f && Spank::g_act[Spank::kSuck].load(); }
+		// 0.18.26: 乳の滋養 - a man who drinks her milk is strengthened for a day: health and stamina up, and his seed is richer
+		constexpr float kBuffAmt = 60.0f;
+		bool Buffed(RE::FormID a_him)
+		{
+			const double now = GameDays();
+			for (int i = 0; i < 8; ++i) {
+				if (Body::g_rec.buffId[i] == a_him && Body::g_rec.buffUntil[i] > now) return true;
+			}
+			return false;
+		}
+		void Unbuff(int i)
+		{
+			if (auto a = RE::TESForm::LookupByID<RE::Actor>(Body::g_rec.buffId[i])) {
+				auto av = a->AsActorValueOwner();
+				av->ModActorValue(RE::ActorValue::kHealth, -kBuffAmt);
+				av->ModActorValue(RE::ActorValue::kStamina, -kBuffAmt);
+			}
+			Log("milk: nourishment wore off {:08X}", Body::g_rec.buffId[i]);
+			Body::g_rec.buffId[i] = 0;
+			Body::g_rec.buffUntil[i] = 0.0;
+		}
+		void Buff(RE::FormID a_him)
+		{
+			auto a = RE::TESForm::LookupByID<RE::Actor>(a_him);
+			if (!a) return;
+			const double now = GameDays();
+			for (int i = 0; i < 8; ++i) {
+				if (Body::g_rec.buffId[i] == a_him) {  // already fed: it lasts longer
+					Body::g_rec.buffUntil[i] = now + 1.0;
+					return;
+				}
+			}
+			int slot = -1;
+			for (int i = 0; i < 8 && slot < 0; ++i) {
+				if (Body::g_rec.buffId[i] == 0) slot = i;
+			}
+			if (slot < 0) {  // full: the one closest to wearing off makes room
+				slot = 0;
+				for (int i = 1; i < 8; ++i) {
+					if (Body::g_rec.buffUntil[i] < Body::g_rec.buffUntil[slot]) slot = i;
+				}
+				Unbuff(slot);
+			}
+			auto av = a->AsActorValueOwner();
+			av->ModActorValue(RE::ActorValue::kHealth, kBuffAmt);
+			av->ModActorValue(RE::ActorValue::kStamina, kBuffAmt);
+			Body::g_rec.buffId[slot] = a_him;
+			Body::g_rec.buffUntil[slot] = now + 1.0;
+			std::string name = a->GetDisplayFullName() ? a->GetDisplayFullName() : "彼";
+			Later(3.0f, [name] {
+				Notify(name + "の頬に赤みがさし、目に力が戻っていく（乳の滋養：体力・スタミナ＋60、種が濃くなる／1日）");
+			});
+			Log("milk: nourished {:08X} until {:.2f}", a_him, now + 1.0);
+		}
 		// 0.18.24: milk left around his mouth (a face overlay on him; OCum's mouth texture tinted milk-white), wiped off after a while
 		std::map<RE::FormID, double> g_mouths;  // him -> game days it dries
 		void MouthOn(RE::FormID a_him, float a_amount)
@@ -11083,6 +11148,7 @@ namespace
 			CallStatic("NiOverride", "ApplyNodeOverrides", nullptr, ref);
 			g_mouths[a_him] = GameDays() + 2.0 / 24.0;  // two game hours
 			Log("milk: on the mouth of {:08X}", a_him);
+			Buff(a_him);
 		}
 		void MouthOff(RE::FormID a_him)
 		{
@@ -11165,6 +11231,9 @@ namespace
 			} else if (!Sucked()) {
 				g_drankThisScene = false;
 			}
+			for (int i = 0; i < 8; ++i) {
+				if (Body::g_rec.buffId[i] != 0 && Body::g_rec.buffUntil[i] <= now) Unbuff(i);
+			}
 			for (auto it = g_mouths.begin(); it != g_mouths.end();) {
 				if (now >= it->second) {
 					MouthOff(it->first);
@@ -11227,6 +11296,97 @@ namespace
 						pc, std::string("BFH.LactFull"), 0.0f);
 				},
 				pc, std::string("BFH.LactUntil"), 0.0f);
+		}
+	}
+
+	// 0.18.25: some men nip while they suck. A bite leaves an oval of tooth marks; she flinches, gasps, flushes.
+	namespace Bite
+	{
+		std::atomic<RE::FormID> g_him{ 0 };
+		bool                    g_biter = false;
+		bool                    g_wasSucking = false;
+		int                     g_tick = 0;
+		bool Biter(RE::FormID a_base)
+		{
+			std::uint32_t h = (a_base ^ 0x2c1b3c6du) * 0x9E3779B1u;
+			h ^= h >> 15;
+			return h % 3 == 0;  // about one man in three
+		}
+		void FindHim()
+		{
+			auto ask = [](int i, auto&& self) -> void {
+				CallStatic("OThread", "GetActor", [i, self](const RE::BSScript::Variable& v) {
+					auto a = AsForm(v) ? AsForm(v)->As<RE::Actor>() : nullptr;
+					if (a && !a->IsPlayerRef()) {
+						const RE::FormID id = a->GetFormID();
+						const RE::FormID base = a->GetActorBase() ? a->GetActorBase()->GetFormID() : id;
+						SKSE::GetTaskInterface()->AddTask([id, base] {
+							g_him = id;
+							g_biter = Biter(base);
+							Log("bite: partner {:08X} biter={}", id, g_biter);
+						});
+						return;
+					}
+					if (i < 2) self(i + 1, self);
+				}, static_cast<std::int32_t>(0), static_cast<std::int32_t>(i));
+			};
+			ask(0, ask);
+		}
+		void Do()
+		{
+			static std::mt19937 s_rng{ std::random_device{}() };
+			auto r = [](int n) { return std::uniform_int_distribution<int>(0, n - 1)(s_rng); };
+			++Body::g_rec.bitten;
+			Spank::Hit(Spank::kBite, 0.55f);
+			Womb::Pop("噛", "！", Womb::Col(255, 110, 140, 1.0f));
+			Blush(25.0f);
+			const float sens = Body::g_rec.sensBreast;
+			// her reaction: a flinch of pain at first; the more her breasts have learned, the more it turns sweet
+			if (sens < 30.0f) {
+				Face(11, 75, 55);  // pain
+				static const char* kOw[] = { "……っ、痛……！　歯が……", "ひっ……！　か、噛んだ……？", "……っ、だめ、噛まないで……" };
+				Notify(kOw[r(3)]);
+			} else {
+				Face(10, 70, 20);  // pleasure, eyes nearly shut
+				static const char* kAh[] = { "……あっ……！　噛まれて、しびれる……", "……ん、んっ……歯が、先を……っ", "……痛いのに……っ、いい……" };
+				Notify(kAh[r(3)]);
+				if (RE::TESDataHandler::GetSingleton()->LookupModByName("OSLAroused.esp")) {
+					CallStatic("OSLAroused_ModInterface", "ModifyArousal", nullptr, static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()), 6.0f + sens / 10.0f,
+						std::string("BF Heredity: bitten"));
+				}
+			}
+			Later(2.2f, [] { Face(10, 45, 25); });
+			// sometimes he says something
+			if (r(3) == 0) {
+				if (auto him = RE::TESForm::LookupByID<RE::Actor>(g_him.load())) {
+					static const char* kHe[] = { "「……いい声だ」", "「……痛かったか？　……もう一度だ」", "「……跡、つけといてやる」" };
+					std::string name = him->GetDisplayFullName() ? him->GetDisplayFullName() : "";
+					Later(1.5f, [name, i = r(3)] { Notify(name + kHe[i]); });
+				}
+			}
+			// a bite makes milk spurt, if she has any
+			if (Lact::On() && Lact::Full() > 0.2f) {
+				Lact::Squirt(1.5f, 1);
+			}
+		}
+		void Tick()
+		{
+			const bool sucking = Spank::g_act[Spank::kSuck].load();
+			if (sucking && !g_wasSucking) {
+				g_biter = false;
+				g_him = 0;
+				g_tick = 0;
+				FindHim();
+			}
+			g_wasSucking = sucking;
+			if (!sucking || !g_biter) {
+				return;
+			}
+			static std::mt19937 s_rng{ std::random_device{}() };
+			if (++g_tick >= 6 && std::uniform_real_distribution<float>(0, 1)(s_rng) < 0.12f) {  // about once every ~10 s, never right at the start
+				g_tick = 0;
+				Do();
+			}
 		}
 	}
 
