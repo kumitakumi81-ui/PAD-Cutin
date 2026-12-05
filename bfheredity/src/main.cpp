@@ -2884,8 +2884,13 @@ namespace
 	bool       IsCondom(RE::TESForm* a_form);
 	void       GiveUsedCondom(RE::FormID a_him, bool a_found);
 	bool       HasUsedCondom(RE::FormID a_him);
+	std::atomic_bool g_spankAfter{ false };  // 0.18.18: the scene was a spanking: afterwards it stings, and sometimes she is wet
+	void SpankAfter();
 	void AssistDone(RE::FormID a_npc)
 	{
+		if (g_spankAfter.exchange(false)) {
+			Later(4.0f, [] { SpankAfter(); });
+		}
 		Log("assist: scene over, collecting from {:08X}", a_npc);
 		const float mul = std::exchange(g_amountMul, 1.0f);
 		const RE::FormID condom = std::exchange(g_assistCondom, 0);
@@ -4029,6 +4034,7 @@ namespace
 					if (auto a = RE::TESForm::LookupByID<RE::Actor>(who)) {
 						Blush(25.0f);
 						g_sceneAction = act;
+						g_spankAfter = std::string_view(act) == "spanking";
 						g_amountMul = 1.2f;
 						DonorCount(a);
 						SceneCollect(a, false);
@@ -10641,6 +10647,58 @@ namespace
 		Sink g_sink;
 	}
 
+	void SpankAfter()
+	{
+		static std::mt19937 s_rng{ std::random_device{}() };
+		Blush(35.0f);
+		Face(13, 65, 25);
+		Womb::Pop("尻", "＋＋", Womb::Col(255, 120, 130, 1.0f));
+		Notify("……叩かれたお尻が、じんじんと熱い。座るたびに思い出しそう");
+		if (RE::TESDataHandler::GetSingleton()->LookupModByName("OSLAroused.esp")) {
+			CallStatic("OSLAroused_ModInterface", "ModifyArousal", nullptr, static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()), 30.0f, std::string("BF Heredity: spanked"));
+		}
+		Womb::Data d;
+		{
+			std::scoped_lock l(Womb::g_lock);
+			d = Womb::g_data;
+		}
+		const float chance = std::clamp(0.35f + d.arousal / 150.0f, 0.35f, 0.9f);
+		if (std::uniform_real_distribution<float>(0, 1)(s_rng) > chance || g_leak.on) {
+			return;
+		}
+		Later(3.0f, [] {
+			Notify("……え。脚のあいだが、いつの間にか……濡れている");
+			Womb::Pop("蜜", "＋", Womb::Col(255, 215, 120, 1.0f));
+			if (g_settings.leakTrail) {
+				g_trailVar = 3;
+				TrailWear(1, 2);
+				Later(10.0f, [] { if (!g_leak.on && g_trailVar == 3) TrailWear(1, 3); });
+				Later(45.0f, [] { if (!g_leak.on && g_trailVar == 3) { TrailOff(); g_trailVar = 0; } });
+			}
+			if (!FindEmptyVial()) {
+				return;
+			}
+			if (auto msg = RE::TESForm::LookupByID(Own(PoolData::kCatchMsg))) {
+				CallMethod(msg, "Message", "Show",
+					[](const RE::BSScript::Variable& v) {
+						if ((v.IsInt() ? v.GetSInt() : 1) != 0) {
+							return;
+						}
+						SKSE::GetTaskInterface()->AddTask([] {
+							auto pc = RE::PlayerCharacter::GetSingleton();
+							if (auto vial = FindEmptyVial()) {
+								CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(vial), static_cast<std::int32_t>(1), true,
+									static_cast<RE::TESObjectREFR*>(nullptr));
+								GiveItem(PoolData::kHoneyThick, 1);
+								Blush(20.0f);
+								Notify("小瓶の口を当てて受ける。……叩かれて溢れた蜜が、とろりと溜まっていく");
+							}
+						});
+					},
+					0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+			}
+		});
+	}
 	// 0.18.18: what a man with an odd wish gets in return for his seed
 	void CollectAfterGift(RE::FormID a_who, float a_mul)
 	{
