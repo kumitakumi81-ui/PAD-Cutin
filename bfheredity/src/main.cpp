@@ -77,6 +77,9 @@ namespace
 		float         condomFreshDays = 0.5f;   // a used condom kept without a vial dries out after this many days
 		float         potionVial = 0.5f;        // chance a drunk potion leaves its empty vial behind
 		bool          shimeGame = true;         // 締めるミニゲーム in OStim scenes with penetration
+		std::uint32_t shimeKey = 0x2A;          // 0.18.6: the squeeze key (SkyUI key code: keyboard scan code, mouse 256+, pad 266+). Left Shift
+		bool          shimeFx = true;           // 0.18.6: heartbeat, flashes, rumble, voice, slow motion at his climax
+		float         shimeFxStrength = 1.0f;   // 0 .. 2
 		bool          hairGrowth = true;        // her hair down there grows back slowly (Cubic Hairs Renewal)
 		float         hairSpeed = 1.0f;         // 1.0 = about two weeks to grow back, a month to get thick
 		std::uint32_t bodyKey = 0x25;          // 体の記録 (K)
@@ -259,6 +262,12 @@ namespace
 				g_settings.leakSlowmo = static_cast<float>(std::atof(val.c_str()));
 			} else if (key == "bshimegame") {
 				g_settings.shimeGame = b();
+			} else if (key == "ishimekey") {
+				g_settings.shimeKey = static_cast<std::uint32_t>(std::strtoul(val.c_str(), nullptr, 0));
+			} else if (key == "bshimefx") {
+				g_settings.shimeFx = b();
+			} else if (key == "fshimefx") {
+				g_settings.shimeFxStrength = std::clamp(static_cast<float>(std::atof(val.c_str())), 0.0f, 2.0f);
 			} else if (key == "bhairgrowth") {
 				g_settings.hairGrowth = b();
 			} else if (key == "fhairspeed") {
@@ -7006,6 +7015,170 @@ namespace
 		}
 	}
 
+	// ------------------------------------------------------------------ 0.18.6: quest markers
+	// Every BFH quest carries fixed "role" aliases (BFHeredity.esp, ALST 0..3); objectives point at them (QSTA).
+	// Here the roles are filled with ForceRefIntoAlias: vanilla NPCs found by their base, our own NPCs wherever they were placed.
+	namespace Markers
+	{
+		enum Kind : std::uint8_t { kNone, kBase, kOwn, kRef, kChief, kBorak };
+		struct Role
+		{
+			Kind       kind = kNone;
+			RE::FormID id = 0;
+			RE::FormID alt = 0;  // vanilla base used while the first is nowhere (e.g. the innkeeper she waits by)
+		};
+		struct QM
+		{
+			std::uint32_t quest;
+			Role          roles[4];
+		};
+		constexpr Role Cel{ kOwn, PoolData::kCelestine };
+		constexpr Role Lys{ kOwn, PoolData::kLysia };
+		constexpr Role Hamal{ kBase, 0x0001E765 };
+		constexpr Role Faralda{ kBase, 0x0001C197 };
+		constexpr Role Urag{ kBase, 0x0001C193 };
+		const QM kQuests[] = {
+			{ PoolData::kBalQuest, { Hamal, { kBase, 0x000A733B }, { kBase, 0x0001335B } } },
+			{ PoolData::kPactQuest, { { kChief }, { kBorak }, Hamal, { kOwn, PoolData::kPactEira } } },
+			{ PoolData::kNightQuest, { { kBorak } } },
+			{ PoolData::kCelQuest, { Cel } },
+			{ PoolData::kCel2Quest, { Cel, Urag } },
+			{ PoolData::kCel3Quest, { Cel, { kBase, 0x0001E7D5 }, Faralda } },
+			{ PoolData::kCel4Quest, { Cel, { kBase, 0x0001C186 } } },
+			{ PoolData::kCel5Quest, { Cel } },
+			{ PoolData::kCel6Quest, { Cel } },
+			{ PoolData::kCel7Quest, { Cel } },
+			{ PoolData::kDib1Quest, { { kRef, 0x00107D8F }, Lys } },
+			{ PoolData::kShelfQuest, { Cel } },
+			{ PoolData::kCel8Quest, { Cel, { kBase, 0x00013BBD }, { kBase, 0x00013BBC }, Faralda } },
+			{ PoolData::kCel9Quest, { Cel, { kBase, 0x00021601 } } },
+			{ PoolData::kCel10Quest, { Cel, { kBase, 0x000133BB } } },
+			{ PoolData::kCel11Quest, { Cel, { kBase, 0x0001327E } } },
+			{ PoolData::kCel12Quest, { Cel, Urag } },
+			{ PoolData::kDib2Quest, { Lys } },
+			{ PoolData::kDib3Quest, { Lys, { kOwn, PoolData::kBard, 0x00013266 }, { kOwn, PoolData::kSmith, 0x00013365 }, { kOwn, PoolData::kMerc, 0x00013655 } } },
+			{ PoolData::kThicketQuest, { { kOwn, PoolData::kBard }, Lys, Cel } },
+		};
+
+		std::unordered_map<RE::FormID, RE::ObjectRefHandle> g_byBase;  // base -> best reference seen
+		float                                                g_lastScan = -1000.0f;
+
+		bool Good(RE::Actor* a) { return a && !a->IsDeleted() && !a->IsDead() && !a->IsDisabled(); }
+		RE::Actor* Cached(RE::FormID a_base)
+		{
+			if (auto it = g_byBase.find(a_base); it != g_byBase.end()) {
+				auto r = it->second.get();
+				auto a = r ? r->As<RE::Actor>() : nullptr;
+				if (Good(a) && a->GetActorBase() && a->GetActorBase()->GetFormID() == a_base) {
+					return a;
+				}
+			}
+			return nullptr;
+		}
+		// one walk over every form: persistent NPCs and everything PlaceAtMe made are all there
+		void Scan(const std::vector<RE::FormID>& a_want)
+		{
+			if (a_want.empty()) {
+				return;
+			}
+			auto [map, lock] = RE::TESForm::GetAllForms();
+			if (!map) {
+				return;
+			}
+			RE::BSReadLockGuard guard{ lock.get() };
+			for (auto& [id, form] : *map) {
+				if (!form || form->GetFormType() != RE::FormType::ActorCharacter) {
+					continue;
+				}
+				auto a = static_cast<RE::Actor*>(form);
+				auto base = a->GetActorBase();
+				if (!base || !Good(a)) {
+					continue;
+				}
+				const auto b = base->GetFormID();
+				if (std::find(a_want.begin(), a_want.end(), b) == a_want.end()) {
+					continue;
+				}
+				auto& slot = g_byBase[b];
+				auto  cur = slot.get();
+				if (!cur || !Good(cur->As<RE::Actor>()) || (a->Is3DLoaded() && !cur->Is3DLoaded())) {
+					slot = a->GetHandle();
+				}
+			}
+		}
+		RE::TESObjectREFR* Resolve(const Role& r, std::vector<RE::FormID>& a_missing)
+		{
+			auto byBase = [&](RE::FormID b) -> RE::TESObjectREFR* {
+				if (!b) {
+					return nullptr;
+				}
+				if (auto a = FindLoaded(b); Good(a)) {
+					g_byBase[b] = a->GetHandle();
+					return a;
+				}
+				if (auto a = Cached(b)) {
+					return a;
+				}
+				a_missing.push_back(b);
+				return nullptr;
+			};
+			switch (r.kind) {
+			case kBase:
+				return byBase(r.id);
+			case kOwn:
+				if (auto x = byBase(Own(r.id))) {
+					return x;
+				}
+				return byBase(r.alt);
+			case kRef:
+				return RE::TESForm::LookupByID<RE::TESObjectREFR>(r.id);
+			case kChief:
+				return GorekOrKeep();
+			case kBorak:
+				if (auto b = g_pact.borak ? RE::TESForm::LookupByID<RE::Actor>(g_pact.borak) : nullptr; Good(b)) {
+					return b;
+				}
+				return byBase(Own(PoolData::kPactBorak));
+			default:
+				return nullptr;
+			}
+		}
+		void Tick()
+		{
+			static float s_next = 0.0f;
+			const float  real = static_cast<float>(RE::GetDurationOfApplicationRunTime()) / 1000.0f;
+			if (real < s_next) {
+				return;
+			}
+			s_next = real + 3.0f;
+			std::vector<RE::FormID> missing;
+			for (auto& qm : kQuests) {
+				auto q = QuestOf(qm.quest);
+				if (!q || !q->IsRunning() || q->IsCompleted()) {
+					continue;
+				}
+				for (std::uint32_t i = 0; i < 4; ++i) {
+					const auto& role = qm.roles[i];
+					if (role.kind == kNone) {
+						continue;
+					}
+					auto want = Resolve(role, missing);
+					if (!want) {
+						continue;
+					}
+					auto have = q->GetAliasedRef(i).get();
+					if (have.get() != want) {
+						q->ForceRefIntoAlias(i, want);
+					}
+				}
+			}
+			if (!missing.empty() && real - g_lastScan > 30.0f) {
+				g_lastScan = real;
+				Scan(missing);
+			}
+		}
+	}
+
 	void Poll()
 	{
 		if (g_ready) {
@@ -7027,6 +7200,7 @@ namespace
 			Guard::Tick();
 			Body::Tick();
 			Unstick::Tick();
+			Markers::Tick();
 			if (auto f = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kNoPantiesFaction))) {
 				auto pc = RE::PlayerCharacter::GetSingleton();
 				const bool bare = !WearsPanties();
@@ -7393,12 +7567,65 @@ namespace
 			float climaxT = -100.0f;
 			int   ok = 0, kara = 0, miss = 0;
 			std::string partner;
+			float flashT = -100.0f;      // 0.18.6: a soft flash over the whole screen
+			std::uint32_t flashCol = 0;  // its colour (alpha = strength)
+			float herT = -100.0f;        // she came
+			float squeezeT = -100.0f;    // the key went down at the right moment
 		};
 		inline std::mutex       g_vlock;
 		inline View             g_view;
 		inline std::deque<Pop>  g_pops;
 		inline std::atomic<float> g_clock{ 0.0f };
 		inline std::atomic<bool>  g_shift{ false };
+		inline std::atomic<bool>  g_pressed{ false };  // 0.18.6: went down since the last tick
+
+		// 0.18.6: SkyUI / MCM key codes - keyboard scan code, mouse 256 + button, gamepad 266 + button
+		inline std::uint32_t KeyCode(RE::ButtonEvent* b)
+		{
+			const auto id = b->GetIDCode();
+			switch (b->GetDevice()) {
+			case RE::INPUT_DEVICE::kKeyboard:
+				return id;
+			case RE::INPUT_DEVICE::kMouse:
+				return 256 + id;
+			case RE::INPUT_DEVICE::kGamepad:
+				{
+					static const std::pair<std::uint32_t, std::uint32_t> kPad[] = { { 0x0001, 266 }, { 0x0002, 267 }, { 0x0004, 268 }, { 0x0008, 269 }, { 0x0010, 270 },
+						{ 0x0020, 271 }, { 0x0040, 272 }, { 0x0080, 273 }, { 0x0100, 274 }, { 0x0200, 275 }, { 0x1000, 276 }, { 0x2000, 277 }, { 0x4000, 278 },
+						{ 0x8000, 279 }, { 0x0009, 280 }, { 0x000A, 281 } };
+					for (auto& [mask, code] : kPad) {
+						if (id == mask) {
+							return code;
+						}
+					}
+					return 0;
+				}
+			default:
+				return 0;
+			}
+		}
+		inline std::string KeyName(std::uint32_t c)
+		{
+			static const std::pair<std::uint32_t, const char*> kNames[] = { { 0x2A, "Shift" }, { 0x36, "右Shift" }, { 0x1D, "Ctrl" }, { 0x9D, "右Ctrl" },
+				{ 0x38, "Alt" }, { 0xB8, "右Alt" }, { 0x39, "Space" }, { 0x0F, "Tab" }, { 0x3A, "CapsLock" }, { 0x1C, "Enter" }, { 0x0E, "BackSpace" },
+				{ 0x10, "Q" }, { 0x11, "W" }, { 0x12, "E" }, { 0x13, "R" }, { 0x14, "T" }, { 0x15, "Y" }, { 0x16, "U" }, { 0x17, "I" }, { 0x18, "O" }, { 0x19, "P" },
+				{ 0x1E, "A" }, { 0x1F, "S" }, { 0x20, "D" }, { 0x21, "F" }, { 0x22, "G" }, { 0x23, "H" }, { 0x24, "J" }, { 0x25, "K" }, { 0x26, "L" },
+				{ 0x2C, "Z" }, { 0x2D, "X" }, { 0x2E, "C" }, { 0x2F, "V" }, { 0x30, "B" }, { 0x31, "N" }, { 0x32, "M" },
+				{ 256, "左クリック" }, { 257, "右クリック" }, { 258, "ホイール押し" }, { 259, "マウス4" }, { 260, "マウス5" },
+				{ 274, "LB" }, { 275, "RB" }, { 276, "A" }, { 277, "B" }, { 278, "X" }, { 279, "Y" }, { 280, "LT" }, { 281, "RT" }, { 272, "L3" }, { 273, "R3" } };
+			for (auto& [k, n] : kNames) {
+				if (k == c) {
+					return n;
+				}
+			}
+			if (c >= 0x02 && c <= 0x0B) {
+				return std::to_string(c == 0x0B ? 0 : c - 1);
+			}
+			if (c >= 0x3B && c <= 0x44) {
+				return "F" + std::to_string(c - 0x3A);
+			}
+			return std::format("キー{}", c);
+		}
 
 		// game-thread state
 		inline bool       s_active = false;
@@ -7422,7 +7649,16 @@ namespace
 			RE::BSEventNotifyControl ProcessEvent(RE::InputEvent* const* a_ev, RE::BSTEventSource<RE::InputEvent*>*) override
 			{
 				for (auto e = a_ev ? *a_ev : nullptr; e; e = e->next) {
-					if (auto b = e->AsButtonEvent(); b && b->GetDevice() == RE::INPUT_DEVICE::kKeyboard && (b->GetIDCode() == 0x2A || b->GetIDCode() == 0x36)) {
+					auto b = e->AsButtonEvent();
+					if (!b) {
+						continue;
+					}
+					const auto code = KeyCode(b);
+					const auto want = g_settings.shimeKey ? g_settings.shimeKey : 0x2Au;
+					if (code == want || (want == 0x2A && code == 0x36)) {  // the default Left Shift also takes Right Shift
+						if (b->IsDown()) {
+							g_pressed = true;
+						}
 						g_shift = b->IsPressed();
 					}
 				}
@@ -7475,6 +7711,7 @@ namespace
 
 		inline void Start(int a_tid, RE::Actor* a_him)
 		{
+			LoadSettings(false);  // 0.18.6: MCM key / effect changes take effect at the next scene
 			s_active = true;
 			s_paused = false;
 			s_tid = a_tid;
@@ -7488,6 +7725,7 @@ namespace
 			s_ok = s_kara = s_miss = s_streak = 0;
 			s_sync = 0.2f;
 			s_heat = s_uzu = s_heatPrev = 0;
+			g_pressed = false;
 			{
 				std::scoped_lock l(g_vlock);
 				g_view = View{};
@@ -7503,6 +7741,50 @@ namespace
 		{
 			if (a) {
 				CallStatic("OActor", "ModifyExcitement", nullptr, a, a_v, false);
+			}
+		}
+
+		// 0.18.6: sensual effects (MCM: 締めの演出 / 強さ)
+		inline float Fx() { return g_settings.shimeFx ? std::clamp(g_settings.shimeFxStrength, 0.0f, 2.0f) : 0.0f; }
+		inline void  Flash(std::uint32_t a_rgb, float a_alpha)
+		{
+			std::scoped_lock l(g_vlock);
+			g_view.flashT = g_clock.load();
+			g_view.flashCol = (a_rgb & 0x00FFFFFFu) | (static_cast<std::uint32_t>(std::clamp(a_alpha, 0.0f, 1.0f) * 255.0f) << 24);
+		}
+		inline void Rumble(float a_l, float a_r, float a_t)
+		{
+			if (const float k = Fx(); k > 0.0f) {
+				CallStatic("Game", "ShakeController", nullptr, std::min(1.0f, a_l * k), std::min(1.0f, a_r * k), a_t);
+			}
+		}
+		inline void Shake(float a_amount, float a_t)
+		{
+			if (const float k = Fx(); k > 0.0f) {
+				CallStatic("Game", "ShakeCamera", nullptr, static_cast<RE::TESObjectREFR*>(nullptr), std::min(1.0f, a_amount * k), a_t);
+			}
+		}
+		inline float s_voiceAt = -100.0f;
+		inline void  Sigh(Heat a_heat)
+		{
+			if (Fx() <= 0.0f || g_clock.load() - s_voiceAt < 3.0f) {
+				return;
+			}
+			s_voiceAt = g_clock.load();
+			Voice(RE::PlayerCharacter::GetSingleton(), a_heat);
+		}
+		inline void SlowMo(float a_speed, float a_real)
+		{
+			if (Fx() <= 0.0f) {
+				return;
+			}
+			if (auto t = RE::BSTimer::GetSingleton()) {
+				t->SetGlobalTimeMultiplier(a_speed, true);
+				Later(a_real * a_speed, [] {
+					if (auto t2 = RE::BSTimer::GetSingleton()) {
+						t2->SetGlobalTimeMultiplier(1.0f, true);
+					}
+				});
 			}
 		}
 
@@ -7526,6 +7808,10 @@ namespace
 				Pop1("絡みつく", 0xFFEBD7FF, 46.0f, 0.0f, 0.30f);
 				Pop1("熱 ＋＋", 0xFFB996FF, 40.0f, -0.18f, 0.18f);
 				Blush(6.0f);
+				Shake(0.10f, 0.25f);
+				Rumble(0.35f, 0.5f, 0.25f);
+				Flash(0xA06EFF, 0.16f * Fx());
+				Sigh(s_sync > 0.6f ? Heat::kHot : Heat::kMedium);
 				std::scoped_lock l(g_vlock);
 				g_view.closeT = 1.0f;
 			} else if (pf >= 0.45f && nf < 0.35f) {
@@ -7535,6 +7821,10 @@ namespace
 				Excite(pc, 3.0f);
 				s_sync = std::min(1.0f, s_sync + 0.07f);
 				Pop1(s_streak >= 3 ? "熱 ＋（連続）" : "熱 ＋", 0xFFC3A5FF, 38.0f, -0.18f, 0.18f);
+				Rumble(0.15f, 0.22f, 0.15f);
+				if (s_streak >= 3) {
+					Sigh(Heat::kMild);
+				}
 				std::scoped_lock l(g_vlock);
 				g_view.closeT = 0.7f;
 			} else {
@@ -7629,14 +7919,58 @@ namespace
 				if (s_heatPrev > 0.85f && x < 0.3f) {  // he climaxed
 					Pop1("果て", 0xFFAA78FF, 84.0f, 0.0f, 0.34f);
 					Pop1(s_kara >= 2 || s_ok >= 6 ? "精 ＋＋＋" : s_ok >= 3 ? "精 ＋＋" : "精 ＋", 0xFFF0E8FF, 60.0f, 0.0f, 0.48f);
-					std::scoped_lock l(g_vlock);
-					g_view.climaxT = g_clock.load();
+					{
+						std::scoped_lock l(g_vlock);
+						g_view.climaxT = g_clock.load();
+					}
+					// 0.18.6: the moment - time slows, a warm white flash, the pad throbs, she gasps
+					Flash(0xE6F0FF, 0.42f * Fx());
+					SlowMo(0.45f, 0.8f);
+					Shake(0.25f, 0.6f);
+					Rumble(0.6f, 0.8f, 0.7f);
+					Blush(20.0f * std::max(0.5f, Fx()));
+					s_voiceAt = -100.0f;
+					Sigh(Heat::kHot);
+					Later(0.5f, [] { Pop1("ドクン", 0xFFC8B4FF, 52.0f, 0.16f, 0.60f); Rumble(0.4f, 0.5f, 0.2f); });
+					Later(1.0f, [] { Pop1("ドクン", 0xFFC8B4FF, 44.0f, -0.16f, 0.64f); Rumble(0.3f, 0.4f, 0.2f); });
 				}
 				s_heatPrev = x;
 				s_heat = std::clamp(x, 0.0f, 1.0f);
 			}, him);
-			CallStatic("OActor", "GetExcitement", [](const RE::BSScript::Variable& v) { s_uzu = std::clamp((v.IsFloat() ? v.GetFloat() : 0.0f) / 100.0f, 0.0f, 1.0f); },
+			CallStatic("OActor", "GetExcitement", [](const RE::BSScript::Variable& v) {
+				const float u = std::clamp((v.IsFloat() ? v.GetFloat() : 0.0f) / 100.0f, 0.0f, 1.0f);
+				if (s_uzu > 0.85f && u < 0.3f) {  // 0.18.6: she came
+					Pop1("震え", 0xFFDCAAFF, 64.0f, 0.0f, 0.40f);
+					Flash(0xC896FF, 0.32f * Fx());
+					Shake(0.18f, 0.5f);
+					Rumble(0.5f, 0.6f, 0.6f);
+					Blush(25.0f * std::max(0.5f, Fx()));
+					s_voiceAt = -100.0f;
+					Sigh(Heat::kHot);
+					std::scoped_lock l(g_vlock);
+					g_view.herT = g_clock.load();
+				}
+				s_uzu = u;
+			},
 				static_cast<RE::Actor*>(pc));
+			// 0.18.6: the key went down while he drew back - a small answer in the pad
+			if (g_pressed.exchange(false) && s_dir > 0) {
+				Rumble(0.12f, 0.18f, 0.1f);
+				std::scoped_lock l(g_vlock);
+				g_view.squeezeT = g_clock.load();
+			}
+			// 0.18.6: when they are in step, the pad beats with her heart
+			{
+				static float s_beat = 0.0f;
+				const float  bpm = 60.0f + 90.0f * std::max(s_heat, s_uzu);
+				s_beat += a_dt * bpm / 60.0f;
+				if (s_beat >= 1.0f) {
+					s_beat -= std::floor(s_beat);
+					if (s_sync > 0.7f && std::max(s_heat, s_uzu) > 0.5f) {
+						Rumble(0.10f, 0.0f, 0.08f);
+					}
+				}
+			}
 
 			// the beat: distance of the two pelvises
 			const float d = Pelvis(pc).GetDistance(Pelvis(him));
@@ -7705,11 +8039,27 @@ namespace
 			}
 			const float s = vp.y / 1080.0f * std::clamp(g_settings.hudScale, 0.5f, 2.0f);
 			auto        V = [](float x, float y) { return KKMenu::ImVec2{ x, y }; };
-			// rose pulse on the screen edges
-			const float pulse = 0.5f + 0.5f * std::sin(t * 6.0f);
-			const float ea = 0.10f + 0.22f * v.heat * pulse;
-			KKMenu::AddRectGradient(dl, V(0, 0), V(vp.x, 70 * s), C(255, 110, 160, ea), C(255, 110, 160, ea), C(255, 110, 160, 0), C(255, 110, 160, 0));
-			KKMenu::AddRectGradient(dl, V(0, vp.y - 70 * s), V(vp.x, vp.y), C(255, 110, 160, 0), C(255, 110, 160, 0), C(255, 110, 160, ea), C(255, 110, 160, ea));
+			// 0.18.6: the heartbeat - "lub-dub", faster as they heat up; the screen edges glow with it
+			const float fx = g_settings.shimeFx ? std::clamp(g_settings.shimeFxStrength, 0.0f, 2.0f) : 0.0f;
+			const float hot = std::max(v.heat, v.uzu);
+			const float bpm = 60.0f + 90.0f * hot;
+			const float ph = std::fmod(t * bpm / 60.0f, 1.0f);
+			const float beat = std::exp(-(ph * ph) / 0.003f) + 0.6f * std::exp(-((ph - 0.2f) * (ph - 0.2f)) / 0.003f);
+			const float pulse = fx > 0.0f ? beat : 0.5f + 0.5f * std::sin(t * 6.0f);
+			const float ea = (0.10f + 0.22f * v.heat * pulse) * (fx > 0.0f ? 0.6f + 0.4f * fx : 1.0f);
+			const float eh = 70 * s * (1.0f + 0.6f * hot * (fx > 0.0f ? 1.0f : 0.0f));
+			KKMenu::AddRectGradient(dl, V(0, 0), V(vp.x, eh), C(255, 110, 160, ea), C(255, 110, 160, ea), C(255, 110, 160, 0), C(255, 110, 160, 0));
+			KKMenu::AddRectGradient(dl, V(0, vp.y - eh), V(vp.x, vp.y), C(255, 110, 160, 0), C(255, 110, 160, 0), C(255, 110, 160, ea), C(255, 110, 160, ea));
+			if (fx > 0.0f) {
+				const float sa = ea * 0.8f, sw = eh * 1.4f;
+				KKMenu::AddRectGradient(dl, V(0, 0), V(sw, vp.y), C(230, 90, 150, sa), C(230, 90, 150, 0), C(230, 90, 150, 0), C(230, 90, 150, sa));
+				KKMenu::AddRectGradient(dl, V(vp.x - sw, 0), V(vp.x, vp.y), C(230, 90, 150, 0), C(230, 90, 150, sa), C(230, 90, 150, sa), C(230, 90, 150, 0));
+			}
+			// 0.18.6: a soft flash over everything (his climax, hers, a perfect squeeze)
+			if (const float fa = t - v.flashT; fa >= 0.0f && fa < 1.4f && (v.flashCol >> 24)) {
+				const float a0 = static_cast<float>(v.flashCol >> 24) / 255.0f * (1.0f - fa / 1.4f) * (1.0f - fa / 1.4f);
+				KKMenu::AddRectFilled(dl, V(0, 0), vp, (v.flashCol & 0x00FFFFFFu) | (static_cast<std::uint32_t>(a0 * 255.0f) << 24));
+			}
 			// panel bottom-left
 			const float x0 = 28 * s, y0 = vp.y - 190 * s;
 			KKMenu::AddRectFilled(dl, V(x0, y0), V(x0 + 380 * s, y0 + 150 * s), C(10, 0, 8, 0.6f));
@@ -7739,15 +8089,23 @@ namespace
 				}
 			}
 			KKMenu::AddCircleFilled(dl, V(cx, cy), 10 * s, C(255, 210, 150, 0.6f + 0.4f * v.heat), 20);
+			if (const float sq = t - v.squeezeT; sq >= 0.0f && sq < 0.6f) {  // 0.18.6: a ripple where she tightened
+				KKMenu::AddCircle(dl, V(cx, cy), R * (0.7f + 0.6f * sq / 0.6f), C(255, 190, 215, 0.8f * (1.0f - sq / 0.6f)), 3.0f * s, 48);
+			}
 			// the key: lights while he draws back
 			const float kx = cx - 55 * s, ky = cy + R + 14 * s;
 			KKMenu::AddRectFilled(dl, V(kx, ky), V(kx + 110 * s, ky + 30 * s), v.pull ? C(255, 120, 165, 0.92f) : C(20, 0, 12, 0.8f));
 			KKMenu::AddRect(dl, V(kx, ky), V(kx + 110 * s, ky + 30 * s), C(255, 220, 230, 0.9f), 1.5f * s);
-			KKMenu::AddText(dl, 18 * s, V(kx + 12 * s, ky + 5 * s), C(255, 255, 255, 1), "Shift 締める");
+			const std::string keyLabel = KeyName(g_settings.shimeKey ? g_settings.shimeKey : 0x2Au) + " 締める";
+			KKMenu::AddText(dl, 18 * s, V(kx + 12 * s, ky + 5 * s), C(255, 255, 255, 1), keyLabel.c_str());
 			// two hearts at the top, closing in as they fall in step
 			const float hx = 34 * s * (1.0f - v.sync), hy = 42 * s;
-			KKMenu::AddCircleFilled(dl, V(vp.x * 0.5f - hx - 10 * s, hy), 9 * s, C(255, 120, 160, 0.9f), 16);
-			KKMenu::AddCircleFilled(dl, V(vp.x * 0.5f + hx + 10 * s, hy), 9 * s, C(200, 150, 255, 0.9f), 16);
+			const float hr = 9 * s * (1.0f + (fx > 0.0f ? 0.35f * beat : 0.0f));  // 0.18.6: they beat
+			KKMenu::AddCircleFilled(dl, V(vp.x * 0.5f - hx - 10 * s, hy), hr, C(255, 120, 160, 0.9f), 16);
+			KKMenu::AddCircleFilled(dl, V(vp.x * 0.5f + hx + 10 * s, hy), hr, C(200, 150, 255, 0.9f), 16);
+			if (v.sync > 0.95f && fx > 0.0f) {  // in perfect step: one glow round both
+				KKMenu::AddCircle(dl, V(vp.x * 0.5f, hy), (30 + 8 * beat) * s, C(255, 200, 220, 0.5f * beat), 2.0f * s, 32);
+			}
 			// floating words
 			for (auto& p : pops) {
 				const float age = t - p.born;
