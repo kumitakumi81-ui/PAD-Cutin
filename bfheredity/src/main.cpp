@@ -9718,7 +9718,85 @@ namespace
 		*a_name = kHoney[i].name;
 		return true;
 	}
+	// 0.18.16: the honey is taken in an existing solo animation (OStim / SexLab), like the other collections; the vial fills when it ends
+	void TakeHoneyResult(float a_bonus);
+	std::atomic_bool g_honeyBusy{ false };
+	// the installed mods draw it: OSL Aroused's arousal makes Dripping When Aroused drip, Blush When Aroused blush and Wet Function glisten;
+	// Squirt FX and OCum follow the scene's climax on their own
+	void HoneyHeat()
+	{
+		Blush(25.0f);
+		if (RE::TESDataHandler::GetSingleton()->LookupModByName("OSLAroused.esp")) {
+			CallStatic("OSLAroused_ModInterface", "ModifyArousal", nullptr, static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()), 40.0f, std::string("BF Heredity: honey"));
+		}
+	}
 	void TakeHoney()
+	{
+		if (g_honeyBusy.exchange(true)) {
+			GiveItem(PoolData::kHoneyTool, 1);
+			return;
+		}
+		auto       pc = RE::PlayerCharacter::GetSingleton();
+		auto       done = [](float a_bonus) { g_honeyBusy = false; TakeHoneyResult(a_bonus); };
+		const bool ostim = RE::TESDataHandler::GetSingleton()->LookupModByName("OStim.esp") != nullptr;
+		LoadSettings(false);
+		const bool useOStim = ostim && g_settings.assistFramework != 1;
+		if (useOStim) {
+			std::vector<RE::Actor*> actors{ pc };
+			CallStatic(
+				"OLibrary", "GetRandomSceneWithAction",
+				[done](const RE::BSScript::Variable& v) {
+					const std::string scene = v.IsString() ? std::string(v.GetString()) : std::string();
+					Log("honey: OStim solo scene '{}'", scene);
+					if (scene.empty()) {
+						done(0.0f);
+						return;
+					}
+					std::vector<RE::Actor*> act{ RE::PlayerCharacter::GetSingleton() };
+					CallStatic(
+						"OThread", "QuickStart",
+						[done](const RE::BSScript::Variable& t) {
+							const int tid = t.IsInt() ? t.GetSInt() : -1;
+							if (tid < 0) {
+								done(0.0f);
+								return;
+							}
+							Notify("……小瓶を傍らに置いて、そっと指を這わせる");
+							HoneyHeat();
+							WaitWhile([tid](std::function<void(bool)> a_answer) {
+								CallStatic("OThread", "IsRunning", [a_answer](const RE::BSScript::Variable& r) { a_answer(r.IsBool() && r.GetBool()); }, static_cast<std::int32_t>(tid));
+							},
+								[done] { Later(1.5f, [done] { done(30.0f); }); });
+						},
+						act, scene, static_cast<RE::TESObjectREFR*>(nullptr));
+				},
+				actors, std::string("femalemasturbation"));
+			return;
+		}
+		auto sl = RE::TESDataHandler::GetSingleton()->LookupForm<RE::TESQuest>(0xD62, "SexLab.esm");
+		if (sl) {
+			RE::Actor* none = nullptr;
+			const bool ok = CallMethod(sl, "SexLabFramework", "QuickStart",
+				[done](const RE::BSScript::Variable&) {
+					Notify("……小瓶を傍らに置いて、そっと指を這わせる");
+					HoneyHeat();
+					Later(4.0f, [done] {
+						WaitWhile([](std::function<void(bool)> a_answer) {
+							auto sl2 = RE::TESDataHandler::GetSingleton()->LookupForm<RE::TESQuest>(0xD62, "SexLab.esm");
+							CallMethod(sl2, "SexLabFramework", "IsActorActive", [a_answer](const RE::BSScript::Variable& r) { a_answer(r.IsBool() && r.GetBool()); },
+								static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()));
+						},
+							[done] { Later(1.5f, [done] { done(30.0f); }); });
+					});
+				},
+				static_cast<RE::Actor*>(pc), none, none, none, none, none, std::string("BFHHoney"), std::string("Masturbation"));
+			if (ok) {
+				return;
+			}
+		}
+		done(0.0f);
+	}
+	void TakeHoneyResult(float a_bonus)
 	{
 		Womb::Data d;
 		{
@@ -9726,7 +9804,7 @@ namespace
 			d = Womb::g_data;
 		}
 		const bool aph = RE::Calendar::GetSingleton()->GetDaysPassed() < g_aphUntil;
-		float score = d.arousal + (aph ? 25.0f : 0.0f) + Shime::s_uzu * 20.0f;
+		float score = d.arousal + (aph ? 25.0f : 0.0f) + Shime::s_uzu * 20.0f + a_bonus;
 		if (score < 10.0f) {
 			Notify("……まだ、ほとんど濡れていない。もう少し昂ってから");
 			GiveItem(PoolData::kHoneyTool, 1);
@@ -9754,13 +9832,16 @@ namespace
 				line = "……灯りに透かすと、淡い金色を帯びている。下腹部の花の紋が、ふっと温かくなった";
 			}
 		}
-		Fade(2.0f);
-		Later(1.5f, [item, line, score, aph] {
+		const bool scene = a_bonus > 0.0f;
+		if (!scene) {
+			Fade(2.0f);
+		}
+		Later(scene ? 0.1f : 1.5f, [item, line, score, aph, scene] {
 			auto pc = RE::PlayerCharacter::GetSingleton();
 			Blush(20.0f);
 			Notify(line + (aph ? "（香油の甘い香りがする）" : ""));
 			GiveItem(item, 1);
-			if (score >= 80.0f) {
+			if (score >= 80.0f && !scene) {  // in a scene Squirt FX already follows her climax
 				CallMethod(static_cast<RE::TESForm*>(pc), "Form", "SendModEvent", nullptr, std::string("SquirtFX_Squirt"), std::string(""), 1.0f);
 			}
 		});
