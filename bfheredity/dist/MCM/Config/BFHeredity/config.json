@@ -245,10 +245,31 @@
           "id": "bShimeGame:Scene",
           "text": "締めるミニゲーム",
           "type": "toggle",
-          "help": "OStim の本番の場面で「受け入れて、締める」を遊ぶ。相手が引く時に Shift を押して締め、奥に来たら離す。上手いほど相手が早く果て、量が増える",
+          "help": "OStim の本番の場面で「受け入れて、締める」を遊ぶ。相手が引く時に締めるキー（初期は Shift）を押して締め、奥に来たら離す。上手いほど相手が早く果て、量が増える",
           "valueOptions": {
             "sourceType": "ModSettingBool"
           }
+        },
+        {
+          "id": "iShimeKey:Scene",
+          "text": "締めるキー",
+          "type": "keymap",
+          "help": "締めるミニゲームで押すキー。キーボード・マウスのボタン・ゲームパッドのボタンを割り当てられる。初期は左 Shift（その時は右 Shift でも締められる）",
+          "valueOptions": { "sourceType": "ModSettingInt" }
+        },
+        {
+          "id": "bShimeFx:Scene",
+          "text": "締めの演出",
+          "type": "toggle",
+          "help": "鼓動に合わせて画面の縁が脈打ち、上手く締めると淡い光と小さな揺れ・吐息。相手が果てる瞬間は時間がゆっくりになり、白い光とコントローラーの鼓動。自分が達した時は淡い紫の光",
+          "valueOptions": { "sourceType": "ModSettingBool" }
+        },
+        {
+          "id": "fShimeFx:Scene",
+          "text": "　演出の強さ",
+          "type": "slider",
+          "help": "光・揺れ・振動・スローモーションの強さ。0 で何もしない、1 が標準、2 が最大",
+          "valueOptions": { "min": 0.0, "max": 2.0, "step": 0.1, "formatString": "{1}", "sourceType": "ModSettingFloat" }
         }
       ]
     },
