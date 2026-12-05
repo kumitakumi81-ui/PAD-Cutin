@@ -10672,7 +10672,8 @@ namespace
 		int              g_slot = -1;        // Body [Ovl#] we own
 		bool             g_finding = false;
 		bool             g_loaded = false;
-		constexpr const char* kTex = "textures\\actors\\character\\BFHeredity\\spank.dds";
+		int              g_var = 1;          // 0.18.20: which of the five mark patterns this round uses
+		std::string Tex() { return "textures\\actors\\character\\BFHeredity\\spank" + std::to_string(std::clamp(g_var, 1, 5)) + ".dds"; }
 		constexpr const char* kDefTex = "textures\\actors\\character\\overlays\\default.dds";
 		constexpr float kFadeHours = 8.0f;  // full red -> gone
 
@@ -10688,6 +10689,7 @@ namespace
 			auto pc = static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton());
 			CallStatic("StorageUtil", "SetFloatValue", nullptr, pc, std::string("BFH.SpankLevel"), g_level);
 			CallStatic("StorageUtil", "SetIntValue", nullptr, pc, std::string("BFH.SpankSlot"), static_cast<std::int32_t>(g_slot));
+			CallStatic("StorageUtil", "SetIntValue", nullptr, pc, std::string("BFH.SpankVar"), static_cast<std::int32_t>(g_var));
 		}
 		void Push(float a_alpha, bool a_clear = false)
 		{
@@ -10698,7 +10700,7 @@ namespace
 			const std::string node = Node(g_slot);
 			CallStatic("NiOverride", "AddOverlays", nullptr, ref);
 			CallStatic("NiOverride", "AddNodeOverrideString", nullptr, ref, true, node, static_cast<std::int32_t>(9), static_cast<std::int32_t>(0),
-				std::string(a_clear ? kDefTex : kTex), true);
+				a_clear ? std::string(kDefTex) : Tex(), true);
 			CallStatic("NiOverride", "AddNodeOverrideInt", nullptr, ref, true, node, static_cast<std::int32_t>(7), static_cast<std::int32_t>(-1),
 				static_cast<std::int32_t>(0xFFFFFF), true);
 			CallStatic("NiOverride", "AddNodeOverrideFloat", nullptr, ref, true, node, static_cast<std::int32_t>(8), static_cast<std::int32_t>(-1),
@@ -10738,6 +10740,11 @@ namespace
 		{
 			if (!Female()) {
 				return;
+			}
+			if (g_level < 0.05f) {  // a fresh round: a new pattern
+				static std::mt19937 s_rng{ std::random_device{}() };
+				g_var = std::uniform_int_distribution<int>(1, 5)(s_rng);
+				g_shown = -1.0f;
 			}
 			g_level = std::clamp(g_level + a_amount, 0.0f, 1.0f);
 			g_last = GameDays();
@@ -10814,6 +10821,13 @@ namespace
 							});
 						},
 						pc, std::string("BFH.SpankLevel"), 0.0f);
+					CallStatic(
+						"StorageUtil", "GetIntValue",
+						[](const RE::BSScript::Variable& w) {
+							const int var = w.IsInt() ? w.GetSInt() : 1;
+							SKSE::GetTaskInterface()->AddTask([var] { g_var = std::clamp(var, 1, 5); });
+						},
+						pc, std::string("BFH.SpankVar"), static_cast<std::int32_t>(1));
 				},
 				pc, std::string("BFH.SpankSlot"), static_cast<std::int32_t>(-1));
 		}
