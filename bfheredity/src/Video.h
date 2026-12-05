@@ -13,6 +13,7 @@ namespace Video
 		float fade = 0.4f;  // seconds
 	};
 	inline Settings g_cfg;
+	inline void (*g_log)(const char*) = nullptr;  // 0.18.17: the plugin's log, set at start
 
 	bool Play(const std::wstring& a_name, bool a_full = false);  // any thread; false when one is playing or the file is missing
 	bool Playing();

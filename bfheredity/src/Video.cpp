@@ -6,10 +6,14 @@
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <mmsystem.h>
+#include <shlwapi.h>
+#include <fstream>
+#include <format>
 #pragma comment(lib, "mfplat.lib")
 #pragma comment(lib, "mfreadwrite.lib")
 #pragma comment(lib, "mfuuid.lib")
 #pragma comment(lib, "winmm.lib")
+#pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "d3d11.lib")
 
 #include "MenuApi.h"
@@ -36,6 +40,19 @@ namespace Video
 	inline std::uint32_t             g_texW = 0, g_texH = 0;
 
 	inline long long NowNs() { return std::chrono::steady_clock::now().time_since_epoch().count(); }
+	inline void      VLog(const std::string& a_s)
+	{
+		if (g_log) {
+			g_log(a_s.c_str());
+		}
+	}
+	// 0.18.17: the file is read by us (MO2's virtual Data folder answers our reads) and handed to Media Foundation from memory
+	inline std::vector<char> ReadAll(const std::wstring& a_path)
+	{
+		std::ifstream f(std::filesystem::path(a_path), std::ios::binary);
+		return f ? std::vector<char>(std::istreambuf_iterator<char>(f), {}) : std::vector<char>{};
+	}
+	inline std::vector<char> g_wav;  // the sound being played (SND_MEMORY needs it alive)
 
 	inline void Decode(std::wstring a_path)
 	{
@@ -50,8 +67,27 @@ namespace Video
 		MFCreateAttributes(&attr, 2);
 		attr->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
 		IMFSourceReader* reader = nullptr;
-		hr = MFCreateSourceReaderFromURL(a_path.c_str(), attr, &reader);
+		const auto bytes = ReadAll(a_path);
+		IStream*       mem = bytes.empty() ? nullptr : SHCreateMemStream(reinterpret_cast<const BYTE*>(bytes.data()), static_cast<UINT>(bytes.size()));
+		IMFByteStream* bs = nullptr;
+		hr = mem ? MFCreateMFByteStreamOnStream(mem, &bs) : E_FAIL;
+		if (SUCCEEDED(hr)) {
+			IMFAttributes* bsa = nullptr;
+			if (SUCCEEDED(bs->QueryInterface(IID_PPV_ARGS(&bsa)))) {
+				bsa->SetString(MF_BYTESTREAM_CONTENT_TYPE, L"video/mp4");
+				bsa->Release();
+			}
+			hr = MFCreateSourceReaderFromByteStream(bs, attr, &reader);
+		}
+		if (FAILED(hr)) {  // the old way, from the path
+			VLog(std::format("video: from memory failed ({} bytes, hr {:08X}); trying the path", bytes.size(), static_cast<std::uint32_t>(hr)));
+			hr = MFCreateSourceReaderFromURL(a_path.c_str(), attr, &reader);
+		}
+		if (bs) bs->Release();
+		if (mem) mem->Release();
 		attr->Release();
+		VLog(std::format("video: reader {} (hr {:08X}, {} bytes)", SUCCEEDED(hr) ? "open" : "FAILED", static_cast<std::uint32_t>(hr), bytes.size()));
+		int frames = 0;
 		if (SUCCEEDED(hr)) {
 			reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE);
 			reader->SetStreamSelection(MF_SOURCE_READER_FIRST_VIDEO_STREAM, TRUE);
@@ -80,6 +116,7 @@ namespace Video
 					break;
 				}
 				if (!sample) continue;
+				++frames;
 				// wait for the frame's time (100 ns units)
 				const long long due = t0 + ts * 100;
 				while (!g_stop && NowNs() < due) {
@@ -125,6 +162,7 @@ namespace Video
 				}
 				sample->Release();
 			}
+			VLog(std::format("video: {} frames, size {}x{}, ended (hr {:08X})", frames, w, h, static_cast<std::uint32_t>(hr)));
 			reader->Release();
 		}
 		MFShutdown();
@@ -145,6 +183,7 @@ namespace Video
 		const auto sound = Dir() / (a_name + L".wav");
 		std::error_code ec;
 		if (!std::filesystem::exists(video, ec)) {
+			VLog(std::format("video: no file {}", video.string()));
 			g_playing = false;
 			return false;
 		}
@@ -156,8 +195,13 @@ namespace Video
 			g_fresh = false;
 			g_w = g_h = 0;
 		}
+		VLog(std::format("video: play {} (full {})", video.string(), a_full));
 		if (g_cfg.sound && std::filesystem::exists(sound, ec)) {
-			PlaySoundW(sound.c_str(), nullptr, SND_FILENAME | SND_ASYNC | SND_NODEFAULT);
+			PlaySoundW(nullptr, nullptr, 0);
+			g_wav = ReadAll(sound.wstring());
+			if (!g_wav.empty()) {
+				PlaySoundW(reinterpret_cast<LPCWSTR>(g_wav.data()), nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+			}
 		}
 		std::thread(Decode, video.wstring()).detach();
 		return true;
@@ -262,6 +306,11 @@ namespace Video
 		}
 		if (!g_srv || !g_texW) {
 			return;
+		}
+		static long long s_logged = 0;
+		if (s_logged != g_startNs.load()) {
+			s_logged = g_startNs.load();
+			VLog(std::format("video: drawing on the screen ({}x{})", g_texW, g_texH));
 		}
 		auto        list = KKMenu::ForegroundDrawList();
 		const auto  vp = KKMenu::MainViewportSize();

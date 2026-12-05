@@ -4827,6 +4827,8 @@ namespace
 
 	// wet trails down the inner thighs: our own skinned meshes whose texture keeps flowing down; a longer one swapped in as it goes on
 	RE::FormID g_trail = 0;
+	int        g_trailVar = 0;  // 0.18.17: 0 the usual two streams, 1 several thin ones, 2 one leg only, 3 clear honey
+	std::int32_t CountOf(RE::TESObjectREFR* a_ref, RE::TESBoundObject* a_obj);
 	void TrailOff()
 	{
 		auto pc = RE::PlayerCharacter::GetSingleton();
@@ -4835,6 +4837,13 @@ namespace
 		}
 		for (auto id : PoolData::kLeakTrail4) {
 			if (auto arm = RE::TESForm::LookupByID<RE::TESObjectARMO>(Own(id))) {
+				CallMethod(static_cast<RE::Actor*>(pc), "Actor", "UnequipItem", nullptr, static_cast<RE::TESForm*>(arm), false, true);
+				CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(arm), static_cast<std::int32_t>(99), true,
+					static_cast<RE::TESObjectREFR*>(nullptr));
+			}
+		}
+		for (auto id : PoolData::kLeakTrail5) {
+			if (auto arm = RE::TESForm::LookupByID<RE::TESObjectARMO>(Own(id)); arm && CountOf(pc, arm) > 0) {
 				CallMethod(static_cast<RE::Actor*>(pc), "Actor", "UnequipItem", nullptr, static_cast<RE::TESForm*>(arm), false, true);
 				CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(arm), static_cast<std::int32_t>(99), true,
 					static_cast<RE::TESObjectREFR*>(nullptr));
@@ -4861,8 +4870,9 @@ namespace
 				orc = true;
 			}
 		}
-		const auto idx = (orc ? 8 : 0) + (a_kind == 2 ? 4 : 0) + std::clamp(a_stage, 1, 4) - 1;
-		auto       arm = RE::TESForm::LookupByID<RE::TESObjectARMO>(Own(PoolData::kLeakTrail4[idx]));
+		const int  st = (a_kind == 2 ? 4 : 0) + std::clamp(a_stage, 1, 4) - 1;
+		const bool alt = g_trailVar == 3 || (!orc && g_trailVar >= 1 && g_trailVar <= 2);
+		auto       arm = RE::TESForm::LookupByID<RE::TESObjectARMO>(Own(alt ? PoolData::kLeakTrail5[(g_trailVar - 1) * 8 + st] : PoolData::kLeakTrail4[(orc ? 8 : 0) + st]));
 		if (!arm) {
 			return;
 		}
@@ -5041,7 +5051,11 @@ namespace
 		Blush(20.0f);
 		LeakMoment();
 		Later(3.0f, [] { CatchDrip(); });
-		// the trail starts short and creeps down toward the knees
+		// the trail starts short and creeps down toward the knees; 0.18.17: each time it runs a little differently
+		{
+			static std::mt19937 s_rng{ std::random_device{}() };
+			g_trailVar = static_cast<int>(s_rng() % 3);  // the usual / several thin streams / one leg only
+		}
 		TrailWear(a_kind, 1);
 		Later(std::max(4.0f, a_seconds * 0.25f), [ser, a_kind] {
 			if (g_leak.on && g_leak.serial == ser) {
@@ -6132,6 +6146,7 @@ namespace
 	{
 		auto pc = RE::PlayerCharacter::GetSingleton();
 		const std::wstring inside = a_name.starts_with(L"conception") ? L"inside_conception" : (L"inside_" + a_fallback);
+		Log("womb film: {} (inside film {}, camera {}, combat {})", std::filesystem::path(a_name).string(), Video::Exists(inside) ? "found" : "missing", g_settings.camera, pc && pc->IsInCombat());
 		auto play = [a_name, a_fallback] {
 			if (!Video::Play(a_name) && a_name != a_fallback) {
 				Video::Play(a_fallback);
@@ -7862,6 +7877,7 @@ namespace
 		}
 	}
 
+	namespace Stash { void Tick(); void Reset(); void Load(); }
 	void Poll()
 	{
 		if (g_ready) {
@@ -7886,6 +7902,7 @@ namespace
 			Markers::Tick();
 			FhuCondom::Tick();
 			CelLook::Tick();
+			Stash::Tick();
 			if (auto f = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kNoPantiesFaction))) {
 				auto pc = RE::PlayerCharacter::GetSingleton();
 				const bool bare = !WearsPanties();
@@ -8048,6 +8065,7 @@ namespace
 
 	void ResetAll()
 	{
+		Stash::Reset();
 		for (auto& s : g_slots) {
 			if (s.state == State::kApplied) {
 				if (auto npc = RE::TESForm::LookupByID<RE::TESNPC>(s.base)) {
@@ -9833,6 +9851,13 @@ namespace
 			}
 		}
 		const bool scene = a_bonus > 0.0f;
+		if (scene && !g_leak.on && g_settings.leakTrail) {  // 0.18.17: clear honey runs down her thighs for a while
+			g_trailVar = 3;
+			TrailWear(1, 2);
+			Later(6.0f, [] { if (!g_leak.on && g_trailVar == 3) TrailWear(1, 3); });
+			Later(15.0f, [] { if (!g_leak.on && g_trailVar == 3) TrailWear(1, 4); });
+			Later(45.0f, [] { if (!g_leak.on && g_trailVar == 3) { TrailOff(); g_trailVar = 0; } });
+		}
 		if (!scene) {
 			Fade(2.0f);
 		}
@@ -9872,11 +9897,176 @@ namespace
 		Notify(std::format("セレスティーヌ「{}本……いちばんいいのは{}ね。（指先に取って、香りを確かめる）……ふふ、正直な体」　{}G", n, best, total));
 	}
 
+	// ------------------------------------------------------------------ 0.18.17: hide a vial inside, any time (F1 > BF Heredity > 小瓶を隠す)
+	// the vial stays hers (so the quests and the seed's record still find it); while it is in, she walks with her legs closed and feels it
+	namespace Stash
+	{
+		std::atomic<RE::FormID> g_slot[2]{ 0, 0 };  // 0 front, 1 back
+		std::atomic_bool        g_busy{ false };
+		const char*             kKey[2] = { "BFH.StashFront", "BFH.StashBack" };
+		float                   g_since[2] = { 0, 0 };
+		float                   Now() { return static_cast<float>(RE::GetDurationOfApplicationRunTime()) / 1000.0f; }
+
+		void Store(int a_i)
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			CallStatic("StorageUtil", "SetFormValue", nullptr, static_cast<RE::TESForm*>(pc), std::string(kKey[a_i]),
+				RE::TESForm::LookupByID(g_slot[a_i].load()));
+		}
+		void Reset()
+		{
+			g_slot[0] = g_slot[1] = 0;
+			g_busy = false;
+		}
+		void Load()
+		{
+			for (int i = 0; i < 2; ++i) {
+				CallStatic(
+					"StorageUtil", "GetFormValue",
+					[i](const RE::BSScript::Variable& v) {
+						auto f = AsForm(v);
+						g_slot[i] = f ? f->GetFormID() : 0;
+						if (f) {
+							SKSE::GetTaskInterface()->AddTask([] { CarryInside(true); });
+						}
+					},
+					static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton()), std::string(kKey[i]), static_cast<RE::TESForm*>(nullptr));
+			}
+		}
+		bool Any() { return g_slot[0] || g_slot[1]; }
+		std::string NameOf(RE::FormID a_id)
+		{
+			auto f = RE::TESForm::LookupByID(a_id);
+			const char* n = f ? f->GetName() : nullptr;
+			return n && *n ? n : "小瓶";
+		}
+		void Hide(RE::FormID a_item, int a_i)
+		{
+			if (g_slot[a_i] || g_busy.exchange(true)) {
+				return;
+			}
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (pc->IsInCombat() || g_dnaBusy) {
+				g_busy = false;
+				Notify("……今は、それどころではない");
+				return;
+			}
+			g_slot[a_i] = a_item;
+			g_since[a_i] = static_cast<float>(GameDays());
+			Store(a_i);
+			Blush(20.0f);
+			CarryInside(true);
+			g_hideKeep = true;
+			HideInsideAnim(a_item);
+			Notify(a_i == 0 ? "……物陰で、そっと前に収める。小瓶の冷たさが、奥で体温に馴染んでいく" : "……後ろに、ゆっくり押し込む。歩くたびに、そこにあると思い知らされる");
+			Later(4.0f, [] { g_busy = false; });
+		}
+		void TakeOut(int a_i, bool a_quiet = false)
+		{
+			const RE::FormID id = g_slot[a_i].exchange(0);
+			if (!id) {
+				return;
+			}
+			Store(a_i);
+			if (!Any()) {
+				CarryInside(false);
+			}
+			if (!a_quiet) {
+				Blush(15.0f);
+				Notify(a_i == 0 ? "……物陰で、そっと引き抜く。小瓶は、すっかり体温と同じ温かさになっていた" : "……ゆっくりと、後ろから取り出す。抜ける瞬間、思わず息が漏れた");
+			}
+		}
+		void Tick()
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			for (int i = 0; i < 2; ++i) {
+				const RE::FormID id = g_slot[i].load();
+				if (!id) {
+					continue;
+				}
+				auto it = RE::TESForm::LookupByID<RE::TESBoundObject>(id);
+				if (!it || CountOf(pc, it) <= 0) {  // used, given, sold: it is not in her any more
+					TakeOut(i, true);
+					continue;
+				}
+				SprintFlavor(i + 2);
+			}
+			static float s_next = 0.0f;
+			if (Any() && Now() > s_next) {  // now and then she feels it
+				s_next = Now() + 240.0f + static_cast<float>(std::rand() % 240);
+				static const char* kLines[] = { "……座ろうとして、動きが止まる。中のものが、角度を変えた", "……階段を上るたび、奥で小さく擦れる", "……誰にも気づかれていない。そう思うほど、意識してしまう" };
+				Blush(8.0f);
+				Notify(kLines[std::rand() % 3]);
+			}
+		}
+		bool IsVial(RE::FormID a_id)
+		{
+			for (auto& d : g_dna) {
+				if (d.item == a_id && d.tier > 0) {
+					return true;
+				}
+			}
+			for (auto& h : kHoney) {
+				if (Own(h.item) == a_id) {
+					return true;
+				}
+			}
+			return false;
+		}
+		void __stdcall Menu()
+		{
+			KKMenu::SeparatorText("いま中にあるもの");
+			for (int i = 0; i < 2; ++i) {
+				const RE::FormID id = g_slot[i].load();
+				std::string line = std::string(i == 0 ? "前：" : "後ろ：") + (id ? NameOf(id) : "（なし）");
+				KKMenu::Text(line.c_str());
+				if (id) {
+					KKMenu::SameLine();
+					if (KKMenu::Button(i == 0 ? "前から取り出す" : "後ろから取り出す")) {
+						SKSE::GetTaskInterface()->AddTask([i] { TakeOut(i); });
+					}
+				}
+			}
+			KKMenu::SeparatorText("持っている小瓶");
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			int  shown = 0;
+			auto inv = pc->GetInventory([](RE::TESBoundObject& o) { return IsVial(o.GetFormID()); });
+			for (auto& [obj, entry] : inv) {
+				if (entry.first <= 0) {
+					continue;
+				}
+				const RE::FormID id = obj->GetFormID();
+				if (id == g_slot[0].load() || id == g_slot[1].load()) {
+					continue;
+				}
+				++shown;
+				KKMenu::Text(NameOf(id).c_str());
+				if (!g_slot[0].load()) {
+					KKMenu::SameLine();
+					if (KKMenu::Button(("前に隠す##" + std::to_string(id)).c_str())) {
+						SKSE::GetTaskInterface()->AddTask([id] { Hide(id, 0); });
+					}
+				}
+				if (!g_slot[1].load()) {
+					KKMenu::SameLine();
+					if (KKMenu::Button(("後ろに隠す##" + std::to_string(id)).c_str())) {
+						SKSE::GetTaskInterface()->AddTask([id] { Hide(id, 1); });
+					}
+				}
+			}
+			if (!shown) {
+				KKMenu::Text("（隠せる小瓶を持っていない）");
+			}
+			KKMenu::TextWrapped("前と後ろに一本ずつ。中にある間は脚を閉じた歩き方になり、走ると反応が出ます。使ったり渡したりすると、自然に外れます。");
+		}
+	}
+
 	// ------------------------------------------------------------------ startup
 	void OnMessage(SKSE::MessagingInterface::Message* a_msg)
 	{
 		switch (a_msg->type) {
 		case SKSE::MessagingInterface::kDataLoaded:
+			Video::g_log = [](const char* a_s) { Log("{}", a_s); };
 			LoadSettings();
 			Cutin::InstallHooks();
 			if (KKMenu::Installed()) {
@@ -9886,6 +10076,7 @@ namespace
 				KKMenu::RegisterHudElement(Shime::Hud);
 				KKMenu::AddSectionItem("BF Heredity/体の記録", Shime::Record);
 				KKMenu::AddSectionItem("BF Heredity/セレスティーヌの装い", CelLook::Menu);
+				KKMenu::AddSectionItem("BF Heredity/小瓶を隠す", Stash::Menu);
 				Body::Init();
 			}
 			std::thread([] {
@@ -9937,6 +10128,7 @@ namespace
 			SKSE::GetTaskInterface()->AddTask([] {
 				if (auto t = RE::BSTimer::GetSingleton()) { t->SetGlobalTimeMultiplier(1.0f, true); }
 				LeakStop();  // the faction lives in the save; never come back stuck in the leaking walk
+				Stash::Load();
 				g_ready = true;
 				for (auto& s : g_slots) {
 					if (s.state == State::kApplied) {
