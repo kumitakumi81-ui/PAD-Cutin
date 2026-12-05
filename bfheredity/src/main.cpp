@@ -3543,6 +3543,7 @@ namespace
 	void Dib3Stage(std::int32_t a_stage);
 	void CarrierTick();
 	void CheckDibella3();
+	void Cel13Start(); void Cel13Give(); void Dib4Stage(std::int32_t a_stage); void Dib4Advise(); void Dib4Ritual(); void Dib4Check(); void CheckDibella4();
 	void TakeHoney();
 	void CelBuyHoney();
 	int  BestHoney();
@@ -3615,6 +3616,24 @@ namespace
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kLys3Report)) {
 				Dib3Stage(30);
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel13Next)) {  // 0.18.18
+				LaterSave(0.5f, [] { Cel13Start(); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kCel13Give)) {
+				LaterSave(0.5f, [] { Cel13Give(); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kLys4Start)) {
+				LaterSave(0.3f, [] { Dib4Stage(10); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kLys4Advise)) {
+				LaterSave(0.6f, [] { Dib4Advise(); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci == Own(PoolData::kLys4Ritual)) {
+				LaterSave(0.8f, [] { Dib4Ritual(); });
+				return RE::BSEventNotifyControl::kContinue;
+			} else if (ci >= Own(PoolData::kLys4Check) && ci <= Own(PoolData::kLys4CheckLast)) {
+				LaterSave(0.8f, [] { Dib4Check(); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCelianTalk)) {
 				LaterSave(1.0f, [who] { Dib3(0, who); });
@@ -7777,6 +7796,8 @@ namespace
 			{ PoolData::kDib2Quest, { Lys } },
 			{ PoolData::kDib3Quest, { Lys, { kOwn, PoolData::kBard, 0x00013266 }, { kOwn, PoolData::kSmith, 0x00013365 }, { kOwn, PoolData::kMerc, 0x00013655 } } },
 			{ PoolData::kThicketQuest, { { kOwn, PoolData::kBard }, Lys, Cel } },
+			{ PoolData::kCel13Quest, { Cel } },
+			{ PoolData::kDib4Quest, { Lys } },
 			{ PoolData::kHideoutQuest, { { kRef, 0x000CE735 }, { kHatch }, { kNote } } },  // 0.18.14: the forge, the hatch, the note
 		};
 
@@ -7948,6 +7969,7 @@ namespace
 			CheckCelestine810();
 			CarrierTick();
 			CheckDibella3();
+			CheckDibella4();
 			Hair::Tick();
 			Guard::Tick();
 			Body::Tick();
@@ -10112,6 +10134,191 @@ namespace
 				KKMenu::Text("（隠せる小瓶を持っていない）");
 			}
 			KKMenu::TextWrapped("前と後ろに一本ずつ。中にある間は脚を閉じた歩き方になり、走ると反応が出ます。使ったり渡したりすると、自然に外れます。");
+		}
+	}
+
+	// ------------------------------------------------------------------ 0.18.18: Celestine 13 "砂と鉄の札" - 3 Redguard and 3 Orc samples
+	const ShelfRace kShelf13[2] = {
+		{ 0x00013748, PoolData::kC13Redguard, "レッドガード", "……砂の札。瓶越しでも、熱いわ" },
+		{ 0x00013747, PoolData::kC13Orc, "オーク", "……鉄の札。重い。手のひらに沈んでくるみたい" },
+	};
+	void Cel13Start()
+	{
+		auto q = QuestOf(PoolData::kCel13Quest);
+		if (!q) {
+			return;
+		}
+		QuestStage(q, 10, {}, 100);
+		for (int i = 0; i < 2; ++i) {
+			if (auto g = RE::TESForm::LookupByID<RE::TESGlobal>(Own(kShelf13[i].glob))) {
+				CallMethod(q, "Quest", "UpdateCurrentInstanceGlobal", nullptr, g);
+			}
+			QuestObjectiveNative(q, 10 + i, false);
+		}
+	}
+	void Cel13Give()
+	{
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		auto q = QuestOf(PoolData::kCel13Quest);
+		if (!q) {
+			return;
+		}
+		int given = 0, done = 0;
+		std::string said;
+		for (int i = 0; i < 2; ++i) {
+			auto g = RE::TESForm::LookupByID<RE::TESGlobal>(Own(kShelf13[i].glob));
+			if (!g) {
+				continue;
+			}
+			int have = static_cast<int>(g->value);
+			for (auto& d : g_dna) {
+				if (have >= 3) {
+					break;
+				}
+				auto it = RE::TESForm::LookupByID<RE::TESBoundObject>(d.item);
+				if (d.race != kShelf13[i].race || d.tier <= 0 || !it) {
+					continue;
+				}
+				while (have < 3 && CountOf(pc, it) > 0) {
+					TakeForm(d.item, 1);
+					++have;
+					++given;
+					if (said.empty()) {
+						said = kShelf13[i].line;
+					}
+				}
+			}
+			g->value = static_cast<float>(have);
+			CallMethod(q, "Quest", "UpdateCurrentInstanceGlobal", nullptr, g);
+			if (have >= 3) {
+				++done;
+				QuestObjectiveNative(q, 10 + i, true);
+			}
+		}
+		if (given == 0) {
+			Notify("セレスティーヌ「……砂と鉄の札の瓶は、まだ持っていないみたいね。レッドガードと、オークの男の種よ」");
+			return;
+		}
+		Gold(200 * given);
+		Notify("セレスティーヌ「（小瓶を札の前に並べながら）" + said + "」");
+		if (done == 2) {
+			LaterSave(2.0f, [] {
+				Gold(1500);
+				GiveItem(PoolData::kCelReward, 3);
+				QuestStage(QuestOf(PoolData::kCel13Quest), 100, {}, 100);
+				Notify("セレスティーヌ「……熱い血と、重い血。この二つを混ぜたら、どんな子が生まれるのかしら」");
+			});
+		}
+	}
+
+	// ------------------------------------------------------------------ 0.18.18: Dibella chapter 4 "奉納の夜"
+	void Dib4Stage(std::int32_t a_stage) { QuestStage(QuestOf(PoolData::kDib4Quest), a_stage, { 10, 20, 25, 30, 40 }, 50); }
+	RE::TESGlobal* Dib4G(std::uint32_t a_id) { return RE::TESForm::LookupByID<RE::TESGlobal>(Own(a_id)); }
+	bool Dib4Night()
+	{
+		auto cal = RE::Calendar::GetSingleton();
+		const float h = cal ? cal->GetHour() : 12.0f;
+		return h >= 20.0f || h < 4.0f;
+	}
+	// stage 10: at night by Lysia, the three are there
+	void CheckDibella4()
+	{
+		if (StageOf(PoolData::kDib4Quest) != 10 || !Dib4Night()) {
+			return;
+		}
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		auto lys = FindLoaded(Own(PoolData::kLysia));
+		if (!lys || pc->GetPosition().GetDistance(lys->GetPosition()) > 1200.0f) {
+			return;
+		}
+		const std::uint32_t who[3] = { PoolData::kBard, PoolData::kSmith, PoolData::kMerc };
+		for (int i = 0; i < 3; ++i) {
+			if (!FindLoaded(Own(who[i]))) {
+				PlaceOwn(who[i], lys, -140.0f + 140.0f * i, 220.0f);
+			}
+		}
+		Notify("香の煙の向こうで、三人の男が静かに待っていた");
+		Dib4Stage(20);
+	}
+	void Dib4Advise()
+	{
+		auto msg = RE::TESForm::LookupByID(Own(PoolData::kDib4Msg));
+		if (!msg) {
+			return;
+		}
+		CallMethod(msg, "Message", "Show",
+			[](const RE::BSScript::Variable& v) {
+				int pick = v.IsInt() ? v.GetSInt() : 3;
+				SKSE::GetTaskInterface()->AddTask([pick]() mutable {
+					static const char* kWhy[] = { "「……美の徳。あの人の歌なら、子も歌うように笑うわね」", "「……情の徳。火を失った人に、もう一度火を。……女神もきっと喜ぶ」", "「……強の徳。この子が、何にも負けないように」" };
+					if (pick < 0 || pick > 2) {
+						pick = static_cast<int>(std::rand() % 3);
+						Notify("リュシア「……わたしが選ぶのね。目を閉じて、鈴の音に聞くわ」");
+					} else {
+						Notify("リュシアはしばらく黙って、それから頷いた");
+					}
+					if (auto g = Dib4G(PoolData::kDib4Pick)) {
+						g->value = static_cast<float>(pick);
+					}
+					static const char* kName[] = { "セリアン", "ハルヴァル", "ザイード" };
+					Notify(std::string("リュシアは") + kName[pick] + "の手を取った。" + kWhy[pick]);
+					Dib4Stage(25);
+				});
+			},
+			0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+	}
+	void Dib4Ritual()
+	{
+		Fade(4.0f);
+		Blush(20.0f);
+		Notify("鈴を鳴らし、温めた香油を二人の肩に垂らす。……聖堂の灯りが、ひとつずつ落とされていく");
+		Later(3.0f, [] {
+			Notify("鈴の音と、押し殺した吐息と、女神への祈り。……夜明け前、儀式は終わった");
+			if (auto g = Dib4G(PoolData::kDib4Day)) {
+				g->value = static_cast<float>(GameDays());
+			}
+			auto pick = Dib4G(PoolData::kDib4Pick);
+			const std::uint32_t who[3] = { PoolData::kBard, PoolData::kSmith, PoolData::kMerc };
+			const int           p = pick ? std::clamp(static_cast<int>(pick->value), 0, 2) : 0;
+			for (int i = 0; i < 3; ++i) {  // the two who were not chosen go back to their inns
+				if (i == p) {
+					continue;
+				}
+				if (auto a = FindLoaded(Own(who[i]))) {
+					CallMethod(static_cast<RE::TESObjectREFR*>(a), "ObjectReference", "Disable", nullptr, true);
+				}
+			}
+			Dib4Stage(30);
+		});
+	}
+	void Dib4Check()
+	{
+		const auto st = StageOf(PoolData::kDib4Quest);
+		auto       day = Dib4G(PoolData::kDib4Day);
+		const float since = day ? static_cast<float>(GameDays()) - day->value : 0.0f;
+		if (st == 30) {
+			if (since < 3.0f) {
+				Notify("リュシア「……まだ分からないわ。女神は、急かされるのがお嫌いなの。三日は待って」");
+				return;
+			}
+			Notify("リュシアはそっと下腹部に手を当てた。「……宿ったわ。女神の子よ」");
+			if (day) {
+				day->value = static_cast<float>(GameDays());
+			}
+			Dib4Stage(40);
+		} else if (st == 40) {
+			if (since < 7.0f) {
+				Notify(std::format("リュシア「女神の子は、人よりずっと早く育つの。……あと{}日くらいかしら」", std::max(1, static_cast<int>(7.0f - since + 0.99f))));
+				return;
+			}
+			Fade(3.0f);
+			Later(2.0f, [] {
+				Notify("リュシアの腕の中で、小さな命が泣いている。……女神の子が、生まれた");
+				Notify("リュシア「この子の最初の祝福は、あなたに」――産毛を一房、お守りに編んでくれた");
+				GiveItem(PoolData::kGoddessCharm, 1);
+				Gold(2000);
+				Dib4Stage(50);
+			});
 		}
 	}
 
