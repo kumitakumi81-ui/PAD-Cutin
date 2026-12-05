@@ -3550,6 +3550,8 @@ namespace
 	void CarrierTick();
 	void CheckDibella3();
 	void RawScene(RE::FormID a_who);
+	void GiftTuft(RE::FormID a_who);
+	void GiftHoney(RE::FormID a_who);
 	void Cel13Start(); void Cel13Give(); void Dib4Stage(std::int32_t a_stage); void Dib4Advise(); void Dib4Ritual(); void Dib4Check(); void CheckDibella4();
 	void TakeHoney();
 	void CelBuyHoney();
@@ -3987,6 +3989,14 @@ namespace
 					g_sceneOral = true;
 					SceneCollect(a, false);
 				});
+				return RE::BSEventNotifyControl::kContinue;
+			}
+			if (a_event->topicInfoFormID == Own(PoolData::kAskTuft)) {  // 0.18.18: a tuft of her hair, for his seed
+				LaterSave(1.0f, [who] { GiftTuft(who); });
+				return RE::BSEventNotifyControl::kContinue;
+			}
+			if (a_event->topicInfoFormID == Own(PoolData::kAskHoneyGive)) {  // her honey, for his seed
+				LaterSave(1.0f, [who] { GiftHoney(who); });
 				return RE::BSEventNotifyControl::kContinue;
 			}
 			if (a_event->topicInfoFormID == Own(PoolData::kAskRaw)) {  // 0.18.18: bare, as he asked
@@ -5229,6 +5239,22 @@ namespace
 	}
 	// she hands him one of her condoms: he wears it, they do it, and afterwards he gives her what is in it
 	void BodyCountCondom();
+	// 0.18.18: the scene's undressing must not take it off: while he holds it, it stays on (checked every 2 s for a while)
+	void KeepCondomOn(RE::FormID a_who, RE::FormID a_cid, int a_left)
+	{
+		Later(2.0f, [a_who, a_cid, a_left] {
+			auto a = RE::TESForm::LookupByID<RE::Actor>(a_who);
+			auto c = RE::TESForm::LookupByID<RE::TESObjectARMO>(a_cid);
+			if (!a || !c || a_left <= 0 || g_assistCondom != a_cid) {
+				return;
+			}
+			if (CountOf(a, c) > 0 && a->GetWornArmor(c->GetSlotMask()) != c) {
+				CallMethod(a, "Actor", "EquipItem", nullptr, static_cast<RE::TESForm*>(c), true, true);
+				Log("condom: put back on {:08X} (the scene had taken it off)", a_who);
+			}
+			KeepCondomOn(a_who, a_cid, a_left - 1);
+		});
+	}
 	void AskWithCondom(RE::FormID a_who)
 	{
 		auto a = RE::TESForm::LookupByID<RE::Actor>(a_who);
@@ -5269,6 +5295,7 @@ namespace
 			g_assistCondom = cid;
 			g_sceneVaginal = true;
 			SceneCollect(a, false);
+			KeepCondomOn(a_who, cid, 90);
 		});
 	}
 
@@ -10513,7 +10540,8 @@ namespace
 	}
 
 	// ------------------------------------------------------------------ 0.18.18: every man has his own wish (what he asks in return for his seed)
-	// 0 money, 1 curious, 2 wants to watch, 3 her underwear, 4 her mouth, 5 a condom and the real thing, 6 shy, 7 a favour in return
+	// 0 money, 1 curious, 2 wants to watch, 3 her underwear, 4 her mouth, 5 bare (she may offer a condom), 6 shy, 7 a favour in return,
+	// 8 a tuft of her hair, 9 her honey
 	namespace Desire
 	{
 		int Pick(RE::Actor* a)
@@ -10523,14 +10551,15 @@ namespace
 			h ^= h >> 15;
 			const auto race = a->GetRace() ? a->GetRace()->GetFormID() : 0;
 			if (race == 0x00013747) {  // Orcs: bold
-				static const int kOrc[] = { 5, 2, 4, 0, 5, 7 };
-				return kOrc[h % 6];
+				static const int kOrc[] = { 5, 2, 4, 0, 5, 7, 8 };
+				return kOrc[h % 7];
 			}
 			if (race == 0x00013748) {  // Redguards
-				static const int kRg[] = { 0, 5, 2, 7, 4, 1 };
-				return kRg[h % 6];
+				static const int kRg[] = { 0, 5, 2, 7, 4, 1, 9 };
+				return kRg[h % 7];
 			}
-			return static_cast<int>(h % 8);
+			static const int kAny[] = { 0, 1, 2, 3, 4, 5, 5, 6, 7, 8, 9 };  // bare is asked most often
+			return kAny[h % 11];
 		}
 		void Assign(RE::Actor* a)
 		{
@@ -10564,6 +10593,61 @@ namespace
 			}
 		};
 		Sink g_sink;
+	}
+
+	// 0.18.18: what a man with an odd wish gets in return for his seed
+	void CollectAfterGift(RE::FormID a_who, float a_mul)
+	{
+		Later(1.5f, [a_who, a_mul] {
+			if (auto a = RE::TESForm::LookupByID<RE::Actor>(a_who)) {
+				g_amountMul = a_mul;
+				if (g_settings.soloScene && !a->IsChild()) {
+					SceneCollect(a, true);
+				} else {
+					CollectFrom(a);
+				}
+			}
+		});
+	}
+	void GiftTuft(RE::FormID a_who)
+	{
+		auto a = RE::TESForm::LookupByID<RE::Actor>(a_who);
+		if (!a) {
+			return;
+		}
+		const int st = Hair::Styled() ? 2 : Hair::Stage();
+		if (g_settings.hairGrowth && st < 2) {
+			Notify(std::string(a->GetDisplayFullName() ? a->GetDisplayFullName() : "彼") + "「……まだ、切れるほど生えてないじゃないか。……伸びたら、また来てくれ」");
+			return;
+		}
+		Blush(40.0f);
+		Notify("物陰で裾をたくし上げ、刃をそっと当てる。……切り取った一房を、彼の掌にのせた");
+		Notify("彼は一房を鼻先に寄せて、目を閉じた。「……あんたの匂いだ」");
+		if (g_settings.hairGrowth) {  // a tuft, not all of it: one step shorter
+			Hair::g.cutDay = std::max(Hair::g.cutDay, GameDays() - 12.0 / Hair::Speed());
+			Hair::g.style = -1;
+			Hair::g.lastStage = 0;
+			Hair::Apply();
+		}
+		Womb::Pop("毛", "＋", Womb::Col(255, 200, 220, 1.0f));
+		CollectAfterGift(a_who, st >= 4 ? 1.4f : st >= 3 ? 1.3f : 1.2f);
+	}
+	void GiftHoney(RE::FormID a_who)
+	{
+		auto a = RE::TESForm::LookupByID<RE::Actor>(a_who);
+		if (!a) {
+			return;
+		}
+		float       mul = 1.0f;
+		std::string name;
+		if (!GiveBestHoney(a, &mul, &name)) {
+			Notify(std::string(a->GetDisplayFullName() ? a->GetDisplayFullName() : "彼") + "「……なんだ、持ってないのか。……採れたら、持ってきてくれ」（『蜜取りの小瓶』で採れる）");
+			return;
+		}
+		Blush(25.0f);
+		Notify("「" + name + "」の小瓶を渡すと、彼は栓を抜いて、指先にとってそっと舐めた。「……甘い」");
+		Womb::Pop("蜜", "↓", Womb::Col(255, 215, 120, 1.0f));
+		CollectAfterGift(a_who, mul + 0.1f);
 	}
 
 	// 0.18.18: she lets him in bare (OStim, else SexLab); what he leaves goes to Beeing Female as his
