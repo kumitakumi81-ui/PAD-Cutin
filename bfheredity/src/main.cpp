@@ -11089,8 +11089,8 @@ namespace
 		{
 			if (auto a = RE::TESForm::LookupByID<RE::Actor>(Body::g_rec.buffId[i])) {
 				auto av = a->AsActorValueOwner();
-				av->ModActorValue(RE::ActorValue::kHealth, -kBuffAmt);
-				av->ModActorValue(RE::ActorValue::kStamina, -kBuffAmt);
+				av->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kPermanent, RE::ActorValue::kHealth, -kBuffAmt);
+				av->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kPermanent, RE::ActorValue::kStamina, -kBuffAmt);
 			}
 			Log("milk: nourishment wore off {:08X}", Body::g_rec.buffId[i]);
 			Body::g_rec.buffId[i] = 0;
@@ -11119,8 +11119,8 @@ namespace
 				Unbuff(slot);
 			}
 			auto av = a->AsActorValueOwner();
-			av->ModActorValue(RE::ActorValue::kHealth, kBuffAmt);
-			av->ModActorValue(RE::ActorValue::kStamina, kBuffAmt);
+			av->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kPermanent, RE::ActorValue::kHealth, kBuffAmt);
+			av->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kPermanent, RE::ActorValue::kStamina, kBuffAmt);
 			Body::g_rec.buffId[slot] = a_him;
 			Body::g_rec.buffUntil[slot] = now + 1.0;
 			std::string name = a->GetDisplayFullName() ? a->GetDisplayFullName() : "彼";
