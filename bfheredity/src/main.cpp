@@ -3014,6 +3014,37 @@ namespace
 		auto pc = RE::PlayerCharacter::GetSingleton();
 		return pc && pc->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kModPelvisSecondary) != nullptr;
 	}
+	// 0.18.18: OStim leaves slot 52 on (it is SOS's slot), so her panties stayed on in the scene: off at the start, back on at the end
+	RE::FormID g_sceneUndies = 0;
+	std::int32_t CountOf(RE::TESObjectREFR* a_ref, RE::TESBoundObject* a_obj);
+	void UndiesOff()
+	{
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		auto base = pc ? pc->GetActorBase() : nullptr;
+		if (!base || base->GetSex() != RE::SEX::kFemale || g_sceneUndies) {
+			return;
+		}
+		if (auto u = pc->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kModPelvisSecondary)) {
+			g_sceneUndies = u->GetFormID();
+			CallMethod(static_cast<RE::Actor*>(pc), "Actor", "UnequipItem", nullptr, static_cast<RE::TESForm*>(u), false, true);
+			Log("scene: her panties off ({:08X})", g_sceneUndies);
+		}
+	}
+	void UndiesOn()
+	{
+		const RE::FormID id = std::exchange(g_sceneUndies, 0);
+		auto u = id ? RE::TESForm::LookupByID(id) : nullptr;
+		if (!u) {
+			return;
+		}
+		Later(1.5f, [id] {
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			auto u2 = RE::TESForm::LookupByID<RE::TESObjectARMO>(id);
+			if (pc && u2 && CountOf(pc, u2) > 0 && !pc->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kModPelvisSecondary)) {
+				CallMethod(static_cast<RE::Actor*>(pc), "Actor", "EquipItem", nullptr, static_cast<RE::TESForm*>(u2), false, true);
+			}
+		});
+	}
 	// a_mode: 0 panties handed over, 1 strip dance, 2 lifting the hem with nothing underneath
 	void AskWithShow(RE::FormID a_who, int a_mode)
 	{
@@ -9737,6 +9768,7 @@ namespace
 				}
 				if (a_ev->eventName == "ostim_thread_start") {
 					Body::g_threadFlags = 0;
+					SKSE::GetTaskInterface()->AddTask([] { UndiesOff(); });
 					SKSE::GetTaskInterface()->AddTask([] {
 						CallStatic("OThread", "GetScene", [](const RE::BSScript::Variable& v) {
 							if (v.IsString()) {
@@ -9748,7 +9780,7 @@ namespace
 					return RE::BSEventNotifyControl::kContinue;
 				}
 				if (a_ev->eventName == "ostim_thread_end") {
-					SKSE::GetTaskInterface()->AddTask([] { Body::ThreadEnd(); Unstick::Ended(); });
+					SKSE::GetTaskInterface()->AddTask([] { Body::ThreadEnd(); Unstick::Ended(); UndiesOn(); });
 					return RE::BSEventNotifyControl::kContinue;
 				}
 			}
