@@ -77,6 +77,7 @@ namespace
 		float         condomFreshDays = 0.5f;   // a used condom kept without a vial dries out after this many days
 		float         potionVial = 0.5f;        // chance a drunk potion leaves its empty vial behind
 		float         lactHours = 24.0f;        // 0.18.24: how long one injection keeps her milk flowing (not with child)
+		int           testFilm = 0;             // 0.18.30: MCM テスト page - which scene to play once the menu closes
 		bool          shimeGame = true;         // 締めるミニゲーム in OStim scenes with penetration
 		std::uint32_t shimeKey = 0x2A;          // 0.18.6: the squeeze key (SkyUI key code: keyboard scan code, mouse 256+, pad 266+). Left Shift
 		bool          shimeFx = true;           // 0.18.6: heartbeat, flashes, rumble, voice, slow motion at his climax
@@ -255,6 +256,8 @@ namespace
 				g_settings.needVial = b();
 			} else if (key == "fcondomfreshdays") {
 				g_settings.condomFreshDays = static_cast<float>(std::atof(val.c_str()));
+			} else if (key == "itestfilm") {
+				g_settings.testFilm = std::atoi(val.c_str());
 			} else if (key == "flacthours") {
 				g_settings.lactHours = static_cast<float>(std::atof(val.c_str()));
 			} else if (key == "fpotionvial") {
@@ -11470,6 +11473,75 @@ namespace
 		}
 	}
 
+	// 0.18.30: MCM テスト page. The choice is read when the Journal (MCM) closes; a change from what we last saw plays it once.
+	namespace Test
+	{
+		int g_seen = -1;
+		void Run(int a_which)
+		{
+			Log("test: scene {}", a_which);
+			const auto pink = Womb::Col(255, 120, 190, 1.0f);
+			const auto gold = Womb::Col(255, 215, 120, 1.0f);
+			switch (a_which) {
+			case 1:
+				Womb::Push("排卵しました", "卵が、ゆっくりと降りてくる……（テスト）", gold);
+				Womb::Pop("卵", "＋", gold);
+				WombCinematic(L"ovulation", L"ovulation");
+				break;
+			case 2:
+			case 3:
+			case 4:
+				Womb::Pop("孕", "！！", pink);
+				Womb::Push("受精しました", "胎の奥で、ふたつがひとつになった（テスト）", pink);
+				WombCinematic(a_which == 3 ? L"conception_orc" : a_which == 4 ? L"conception_redguard" : L"conception", L"conception");
+				break;
+			case 5:
+				Lact::Film();
+				break;
+			case 6: {
+				SKSE::ModCallbackEvent ev{ "MilkFX_Lactate", "", 1.6f, RE::PlayerCharacter::GetSingleton() };
+				SKSE::GetModCallbackEventSource()->SendEvent(&ev);
+				if (!Lact::MilkFX()) Notify("MilkFX が入っていないため、液体は出ない");
+				break;
+			}
+			case 7:
+				if (auto q = Lact::Lactis()) {
+					CallMethod(q, "OninusLactis", "PlayNippleSquirt", nullptr, static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()), 4.0f, static_cast<std::int32_t>(2));
+				} else {
+					Notify("Lactis が見つからない");
+				}
+				break;
+			case 8:
+				Lact::Inject();
+				break;
+			default:
+				break;
+			}
+		}
+		struct Sink : RE::BSTEventSink<RE::MenuOpenCloseEvent>
+		{
+			RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent* a_event, RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
+			{
+				if (!a_event || a_event->opening || a_event->menuName != RE::JournalMenu::MENU_NAME) {
+					return RE::BSEventNotifyControl::kContinue;
+				}
+				SKSE::GetTaskInterface()->AddTask([] {
+					LoadSettings(false);
+					const int v = g_settings.testFilm;
+					if (g_seen < 0) {
+						g_seen = v;
+					}
+					if (v != g_seen) {
+						g_seen = v;
+						if (v > 0) Later(1.0f, [v] { Run(v); });
+					}
+				});
+				return RE::BSEventNotifyControl::kContinue;
+			}
+		};
+		Sink g_sink;
+	}
+
 	void SpankAfter()
 	{
 		static std::mt19937 s_rng{ std::random_device{}() };
@@ -11697,6 +11769,7 @@ namespace
 				if (auto ui = RE::UI::GetSingleton()) {
 					ui->AddEventSink<RE::MenuOpenCloseEvent>(&Hideout::g_book);
 					ui->AddEventSink<RE::MenuOpenCloseEvent>(&Desire::g_sink);
+					ui->AddEventSink<RE::MenuOpenCloseEvent>(&Test::g_sink);
 				}
 			}
 			if (auto idm = RE::BSInputDeviceManager::GetSingleton()) {
@@ -11726,6 +11799,8 @@ namespace
 				Stash::Load();
 				Spank::Load();
 				Lact::Load();
+				LoadSettings(false);
+				Test::g_seen = g_settings.testFilm;  // a choice already sitting in the MCM does not play on load
 				g_ready = true;
 				for (auto& s : g_slots) {
 					if (s.state == State::kApplied) {
