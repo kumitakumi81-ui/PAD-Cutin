@@ -6853,7 +6853,7 @@ namespace
 	}
 
 	// ------------------------------------------------------------------ 0.18: 体の記録 — その身に刻まれしもの
-	namespace Spank { enum : int { kButt, kGrope, kSuck, kKinds }; extern std::atomic_bool g_active; void Hit(float a_amount); void Tick(); void Load(); void Reset(); float Level(int a_k); void SetActive(int a_k, bool a_on); }
+	namespace Spank { enum : int { kButt, kGrope, kSuck, kWet, kKinds }; extern std::atomic_bool g_active; void Hit(float a_amount); void Tick(); void Load(); void Reset(); float Level(int a_k); void SetActive(int a_k, bool a_on); }
 	namespace Body
 	{
 		struct Rec
@@ -7002,6 +7002,7 @@ namespace
 					Spank::SetActive(Spank::kButt, spank);
 					Spank::SetActive(Spank::kGrope, grope);
 					Spank::SetActive(Spank::kSuck, suck);
+					Spank::SetActive(Spank::kWet, suck);
 					g_threadFlags |= (spank ? kSpankF : 0u) | (grope ? kGropeF : 0u) | (suck ? kSuckF : 0u);
 					if ((fl & kVag) && Virgin()) {  // 0.18.18
 						SKSE::GetTaskInterface()->AddTask([] { FirstTime(); });
@@ -10737,8 +10738,10 @@ namespace
 			{ "Spank", "spank", 5, 8.0f, 0.035f },
 			{ "Grope", "grope", 3, 5.0f, 0.025f },
 			{ "Suck", "hickey", 6, 60.0f, 0.02f },
+			{ "Wet", "saliva", 1, 0.75f, 0.08f },  // 0.18.23: the wet sheen he leaves on her (glossy overlay), gone within the hour
 		};
-		std::atomic_bool g_act[kKinds]{ false, false, false };
+		std::atomic_bool g_act[kKinds]{ false, false, false, false };
+		float            g_shape = 0.0f, g_shapeShown = 0.0f;  // 0.18.23: the nipples drawn out a little after being sucked (body morphs)
 		std::atomic_bool g_active{ false };  // kept for the old callers: spanking
 		bool             g_loaded = false;
 		float            g_level = 0.0f;     // mirror of the bottom's level (SpankAfter reads it)
@@ -10782,6 +10785,12 @@ namespace
 				static_cast<std::int32_t>(0xFFFFFF), true);
 			CallStatic("NiOverride", "AddNodeOverrideFloat", nullptr, ref, true, node, static_cast<std::int32_t>(8), static_cast<std::int32_t>(-1),
 				a_clear ? 0.0f : a_alpha, true);
+			if (a_k == kWet) {  // shine: glossiness (2) and specular strength (3) on this overlay only
+				CallStatic("NiOverride", "AddNodeOverrideFloat", nullptr, ref, true, node, static_cast<std::int32_t>(2), static_cast<std::int32_t>(-1),
+					a_clear ? 0.0f : 90.0f, true);
+				CallStatic("NiOverride", "AddNodeOverrideFloat", nullptr, ref, true, node, static_cast<std::int32_t>(3), static_cast<std::int32_t>(-1),
+					a_clear ? 0.0f : 2.5f, true);
+			}
 			CallStatic("NiOverride", "ApplyNodeOverrides", nullptr, ref);
 			k.shown = a_clear ? 0.0f : a_alpha;
 		}
@@ -10846,6 +10855,21 @@ namespace
 			Push(a_k, k.level);
 		}
 		void Hit(float a_amount) { Hit(kButt, a_amount); }
+		// 3BA sliders (the body must be built with morphs); names that don't exist are simply ignored
+		void Shape(float a_v)
+		{
+			static const std::pair<const char*, float> kMorph[] = { { "NippleLength", 0.40f }, { "NipplePuffy_v2", 0.45f }, { "AreolaPull_v2", 0.30f }, { "NippleTip", 0.20f } };
+			auto ref = static_cast<RE::TESObjectREFR*>(Pc());
+			for (auto& [name, w] : kMorph) {
+				if (a_v <= 0.0f) {
+					CallStatic("NiOverride", "ClearBodyMorph", nullptr, ref, std::string(name), std::string("BFHeredity.Suck"));
+				} else {
+					CallStatic("NiOverride", "SetBodyMorph", nullptr, ref, std::string(name), std::string("BFHeredity.Suck"), w * a_v);
+				}
+			}
+			CallStatic("NiOverride", "UpdateModelWeight", nullptr, ref);
+			g_shapeShown = a_v;
+		}
 		void Tick()
 		{
 			if (!g_loaded || !Female()) {
@@ -10859,7 +10883,7 @@ namespace
 				if (g_act[i].load()) {
 					Hit(i, k.rate);
 					k.last = now;
-					if (s_n % 5 == 0) Body::Sensed(i);  // her body learns it: more arousal the more sensitive she has become
+					if (s_n % 5 == 0 && i != kWet) Body::Sensed(i);  // her body learns it: more arousal the more sensitive she has become
 				} else if (k.level > 0.0f) {
 					const double dt = now - k.last;
 					if (dt > 0.0) {
@@ -10886,6 +10910,20 @@ namespace
 				}
 			}
 			g_level = g_k[kButt].level;
+			// the shape: drawn out while she is being sucked, settling back over about three game hours
+			{
+				static double s_last = now;
+				const float   dt = static_cast<float>(std::max(0.0, now - s_last) * 24.0);
+				s_last = now;
+				if (g_act[kSuck].load()) {
+					g_shape = std::min(1.0f, g_shape + 0.05f);
+				} else if (g_shape > 0.0f) {
+					g_shape = std::max(0.0f, g_shape - dt / 3.0f);
+				}
+				if (std::abs(g_shape - g_shapeShown) >= 0.03f || (g_shape == 0.0f && g_shapeShown > 0.0f)) {
+					Shape(g_shape);
+				}
+			}
 		}
 		void Reset()
 		{
@@ -10897,6 +10935,8 @@ namespace
 			}
 			for (auto& a : g_act) a = false;
 			g_active = false;
+			g_shape = 0.0f;
+			g_shapeShown = 1.0f;  // clears any morph left from before the load on the first tick
 			g_loaded = false;
 			g_level = 0.0f;
 		}
