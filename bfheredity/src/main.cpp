@@ -1452,6 +1452,9 @@ namespace
 			const float amount = d.tier >= 100 ? 1.0f : (d.tier >= 50 ? 0.6f : 0.35f);
 			const bool  ok = CallMethod(ctrl0, "FWController", "AddSperm", nullptr, static_cast<RE::Actor*>(pc), owner, amount);
 			Log("DNA: sperm of {:08X} x{:.2f} -> {}", d.owner, amount, ok ? "Beeing Female" : "Beeing Female controller not found");
+			if (ok) {
+				Womb::Pop("精", Womb::Pluses(amount >= 0.7f ? 3 : amount >= 0.35f ? 2 : 1), Womb::Col(255, 245, 250, 1.0f));
+			}
 			return;
 		}
 		// Beeing Female: pregnant by the owner with the DNA's chance
@@ -4852,7 +4855,7 @@ namespace
 
 	// wet trails down the inner thighs: our own skinned meshes whose texture keeps flowing down; a longer one swapped in as it goes on
 	RE::FormID g_trail = 0;
-	int        g_trailVar = 0;  // 0.18.17: 0 the usual two streams, 1 several thin ones, 2 one leg only, 3 clear honey
+	int        g_trailVar = 0;  // 0.18.17: 0 the usual two streams, 1 several thin ones, 2 one leg only, 3 clear honey, 4 the first time
 	std::int32_t CountOf(RE::TESObjectREFR* a_ref, RE::TESBoundObject* a_obj);
 	void TrailOff()
 	{
@@ -4862,6 +4865,13 @@ namespace
 		}
 		for (auto id : PoolData::kLeakTrail4) {
 			if (auto arm = RE::TESForm::LookupByID<RE::TESObjectARMO>(Own(id))) {
+				CallMethod(static_cast<RE::Actor*>(pc), "Actor", "UnequipItem", nullptr, static_cast<RE::TESForm*>(arm), false, true);
+				CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(arm), static_cast<std::int32_t>(99), true,
+					static_cast<RE::TESObjectREFR*>(nullptr));
+			}
+		}
+		for (auto id : PoolData::kLeakTrail6) {
+			if (auto arm = RE::TESForm::LookupByID<RE::TESObjectARMO>(Own(id)); arm && CountOf(pc, arm) > 0) {
 				CallMethod(static_cast<RE::Actor*>(pc), "Actor", "UnequipItem", nullptr, static_cast<RE::TESForm*>(arm), false, true);
 				CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(arm), static_cast<std::int32_t>(99), true,
 					static_cast<RE::TESObjectREFR*>(nullptr));
@@ -4897,7 +4907,9 @@ namespace
 		}
 		const int  st = (a_kind == 2 ? 4 : 0) + std::clamp(a_stage, 1, 4) - 1;
 		const bool alt = g_trailVar == 3 || (!orc && g_trailVar >= 1 && g_trailVar <= 2);
-		auto       arm = RE::TESForm::LookupByID<RE::TESObjectARMO>(Own(alt ? PoolData::kLeakTrail5[(g_trailVar - 1) * 8 + st] : PoolData::kLeakTrail4[(orc ? 8 : 0) + st]));
+		auto       arm = RE::TESForm::LookupByID<RE::TESObjectARMO>(Own(g_trailVar == 4 ? PoolData::kLeakTrail6[std::clamp(a_stage, 1, 4) - 1] :
+		                                                               alt               ? PoolData::kLeakTrail5[(g_trailVar - 1) * 8 + st] :
+		                                                                                   PoolData::kLeakTrail4[(orc ? 8 : 0) + st]));
 		if (!arm) {
 			return;
 		}
@@ -5646,14 +5658,17 @@ namespace
 		const auto pink = Womb::Col(255, 170, 210, 1.0f), gold = Womb::Col(255, 220, 140, 1.0f), red = Womb::Col(230, 90, 110, 1.0f);
 		if (a_st == 1) {
 			Womb::Push("排卵しました", "卵が、ゆっくりと降りてくる……", gold);
+			Womb::Pop("卵", "＋", gold);
 			Blush(8.0f);
 		} else if (a_st == 4 && a_last <= 3) {
 			Womb::g_flashReq = true;
+			Womb::Pop("孕", "！！", pink);
 			FatherName([pink](std::string n) { Womb::Push("受精しました", n.empty() ? "胎の奥で、ふたつがひとつになった" : n + "の子を、宿した", pink); });
 		} else if (a_st == 3) {
 			Womb::Push("月のものが来た", "今回は、授からなかった", red);
 		} else if (a_st == 5) {
 			Womb::Push("お腹が膨らみ始めた", "小さな命が、確かにここにいる", pink);
+			Womb::Pop("胎", "＋＋", pink);
 		} else if (a_st == 6) {
 			Womb::Push("妊娠後期", "もうすぐ会える", pink);
 		} else if (a_st == 8 && a_last == 7) {
@@ -6750,8 +6765,23 @@ namespace
 			std::int32_t lipsGave = 0, lipsRecv = 0, front = 0, rear = 0, condom = 0, climax = 0, conceive = 0, sumata = 0, rearRecv = 0, frontRecv = 0;
 			double       lastRear = -100.0;
 			std::int32_t lastState = -1;
+			RE::FormID   firstWho = 0;     // 0.18.18: the first time (kept in the co-save; older saves read it as 0)
+			double       firstDay = -1.0;
+			std::int32_t pastDone = 0;     // she had lovers before this mod knew her (F1)
 		};
 		Rec g_rec;
+		bool Virgin() { return g_rec.front == 0 && g_rec.firstWho == 0 && !g_rec.pastDone; }
+		std::string FirstLine()
+		{
+			if (g_rec.firstWho && g_rec.firstWho != 0x14) {
+				if (auto a = RE::TESForm::LookupByID<RE::Actor>(g_rec.firstWho); a && a->GetDisplayFullName()) {
+					return std::string("初めて：") + a->GetDisplayFullName();
+				}
+			}
+			return "純潔 なし";
+		}
+		std::atomic_bool g_firstTrail{ false };
+		void FirstTime();
 		std::atomic<std::uint32_t> g_sceneFlags{ 0 };   // current scene of the player's thread
 		std::atomic_int g_insideKind{ 0 };  // 0.18.4: 1 front / 2 back, finished inside this scene
 		std::atomic<std::uint32_t> g_threadFlags{ 0 };  // everything seen in this thread
@@ -6860,11 +6890,58 @@ namespace
 					}
 					g_sceneFlags = fl;
 					g_threadFlags |= fl;
+					if ((fl & kVag) && Virgin()) {  // 0.18.18
+						SKSE::GetTaskInterface()->AddTask([] { FirstTime(); });
+					}
 				},
 				a_scene);
 		}
+		// 0.18.18: the first time - who, when, her face, his words; a thin trail after the scene
+		void FirstTime()
+		{
+			if (!Virgin()) {
+				return;
+			}
+			g_rec.firstWho = 0x14;  // set at once (no second call); the partner is filled in below
+			g_rec.firstDay = GameDays();
+			g_firstTrail = true;
+			Blush(45.0f);
+			Face(11, 80, 60);  // pain, eyes half shut
+			Later(2.5f, [] { Face(10, 45, 25); });
+			Notify("……っ、い……た……");
+			Womb::Pop("初", "！", Womb::Col(255, 110, 130, 1.0f));
+			auto ask = [](int i, auto&& self) -> void {
+				CallStatic("OThread", "GetActor", [i, self](const RE::BSScript::Variable& v) {
+					auto a = AsForm(v) ? AsForm(v)->As<RE::Actor>() : nullptr;
+					if (a && !a->IsPlayerRef()) {
+						const RE::FormID id = a->GetFormID();
+						std::string name = a->GetDisplayFullName() ? a->GetDisplayFullName() : "";
+						SKSE::GetTaskInterface()->AddTask([id, name] {
+							g_rec.firstWho = id;
+							static const char* kHim[] = { "「……初めて、だったのか。……ゆっくりする」", "「……痛いか？　……止まってる。息をしろ」", "「……っ、きつ……。大丈夫か、本当に」" };
+							Later(2.0f, [name] { Notify(name + kHim[std::rand() % 3]); });
+							Log("first time: with {:08X} {}", id, name);
+						});
+						return;
+					}
+					if (i < 2) {
+						self(i + 1, self);
+					}
+				}, static_cast<std::int32_t>(0), static_cast<std::int32_t>(i));
+			};
+			ask(0, ask);
+		}
 		void ThreadEnd()
 		{
+			if (g_firstTrail.exchange(false) && g_settings.leakTrail) {  // 0.18.18: the first time leaves a thin trail
+				Later(3.0f, [] {
+					g_trailVar = 4;
+					TrailWear(1, 1);
+					Notify("……脚のあいだに、かすかな痛みと、温かいものが残っている");
+				});
+				Later(15.0f, [] { if (g_trailVar == 4 && !g_leak.on) TrailWear(1, 2); });
+				Later(70.0f, [] { if (g_trailVar == 4 && !g_leak.on) { TrailOff(); g_trailVar = 0; } });
+			}
 			const auto f = g_threadFlags.exchange(0);
 			g_sceneFlags = 0;
 			if (f & kOral) ++g_rec.lipsGave;
@@ -6910,6 +6987,7 @@ namespace
 			}
 			const bool anal = (f & kAnal) && !(f & kVag);
 			g_insideKind = anal ? 2 : 1;
+			Womb::Pop("精", Womb::Pluses(1 + static_cast<int>(std::rand() % 3)), Womb::Col(255, 245, 250, 1.0f));  // 0.18.18
 			g_leakOwner = a_who;
 			// the look of it on her right away (OCum's overlay, if installed)
 			if (auto om = g_settings.useOCum ? RE::TESDataHandler::GetSingleton()->LookupForm<RE::TESQuest>(0xF38, "OCum.esp") : nullptr) {
@@ -6917,7 +6995,11 @@ namespace
 					static_cast<std::int32_t>(2), static_cast<std::int32_t>(0));
 			}
 		}
-		void CountCondom() { ++g_rec.condom; }
+		void CountCondom()
+		{
+			++g_rec.condom;
+			Womb::Pop("膜", "＋", Womb::Col(200, 220, 255, 1.0f));
+		}
 		void Tick()
 		{
 			Womb::Data d;
@@ -7180,7 +7262,7 @@ namespace
 				Stats(dl, s, 820 * s, 326 * s, 240, "双丘", "胸", { { "張り", d.arousal > 70 || d.state >= 6 ? "張りつめて" : (d.arousal > 35 ? "ほのかに" : "穏やか"), "", std::clamp(std::max(d.arousal / 100.0f, d.state >= 4 && d.state <= 7 ? 0.5f + 0.15f * (d.state - 4) : 0.0f), 0.0f, 1.0f) }, { "乳", milk ? "満ちて" : "まだ", milk ? "母乳 あり" : "母乳 なし" } });
 				Circle(dl, s, kFlower, 440, 610, 78, mouse, click);
 				Stats(dl, s, 30 * s, 340 * s, 285, "秘め花", "前",
-					{ { "白百合", g_rec.front > 0 ? "手折られて" : "手折られず", g_rec.front > 0 ? "純潔 なし" : "純潔 あり" },
+					{ { "白百合", Virgin() ? "手折られず" : "手折られて", Virgin() ? "純潔 あり" : FirstLine() },
 						{ "契り", Times(g_rec.front), std::format("交わり {}回", g_rec.front) },
 						{ "胎の種", d.sperm > 0 ? std::format("{}人分", d.sperm) : "なし", "体内の種" },
 						{ "薄衣ごし", Times(g_rec.condom), std::format("避妊具 {}回", g_rec.condom) },
@@ -7978,7 +8060,13 @@ namespace
 			FhuCondom::Tick();
 			CelLook::Tick();
 			Stash::Tick();
-			AskTierTick();
+			if (auto vf = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kVirginFaction))) {  // 0.18.18: men's lines know it
+				auto pc2 = RE::PlayerCharacter::GetSingleton();
+				const bool v = Body::Virgin();
+				if (v != pc2->IsInFaction(vf)) {
+					CallMethod(pc2, "Actor", v ? "AddToFaction" : "RemoveFromFaction", nullptr, vf);
+				}
+			}
 			if (auto f = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kNoPantiesFaction))) {
 				auto pc = RE::PlayerCharacter::GetSingleton();
 				const bool bare = !WearsPanties();
@@ -9022,6 +9110,16 @@ namespace
 			KKMenu::Text(std::format("使用済みの避妊具（瓶に移す前）：{}個", g_heldCondoms.size()).c_str());
 			KKMenu::Text(RE::Calendar::GetSingleton()->GetDaysPassed() < g_aphUntil ? "媚薬：効いている" : "媚薬：なし");
 			KKMenu::Text(Hair::Line().c_str());
+			KKMenu::Text((std::string("純潔：") + (Virgin() ? "あり" : FirstLine())).c_str());
+			if (Virgin()) {
+				if (KKMenu::Button("このキャラクターは、以前に経験がある（純潔なしにする）")) {
+					g_rec.pastDone = 1;
+				}
+			} else if (g_rec.pastDone && !g_rec.firstWho && g_rec.front == 0) {
+				if (KKMenu::Button("やっぱり純潔に戻す")) {
+					g_rec.pastDone = 0;
+				}
+			}
 			KKMenu::SeparatorText("締め（最後の場面）");
 			View v;
 			{
@@ -9546,7 +9644,10 @@ namespace
 			const int tid = static_cast<int>(a_ev->numArg);
 			if (a && tid == 0) {  // thread 0 is always the player's
 				if (a->IsPlayerRef()) {
-					SKSE::GetTaskInterface()->AddTask([] { ++Body::g_rec.climax; });
+					SKSE::GetTaskInterface()->AddTask([] {
+						++Body::g_rec.climax;
+						Womb::Pop("快", "＋＋＋", Womb::Col(255, 120, 190, 1.0f));
+					});
 				} else {
 					SKSE::GetTaskInterface()->AddTask([id = a->GetFormID()] { Body::PartnerClimax(id); });
 				}
@@ -9942,6 +10043,7 @@ namespace
 			Blush(20.0f);
 			Notify(line + (aph ? "（香油の甘い香りがする）" : ""));
 			GiveItem(item, 1);
+			Womb::Pop("蜜", Womb::Pluses(score >= 80.0f ? 3 : score >= 55.0f ? 2 : 1), Womb::Col(255, 215, 120, 1.0f));
 			if (score >= 80.0f && !scene) {  // in a scene Squirt FX already follows her climax
 				CallMethod(static_cast<RE::TESForm*>(pc), "Form", "SendModEvent", nullptr, std::string("SquirtFX_Squirt"), std::string(""), 1.0f);
 			}
@@ -10322,6 +10424,60 @@ namespace
 		}
 	}
 
+	// ------------------------------------------------------------------ 0.18.18: every man has his own wish (what he asks in return for his seed)
+	// 0 money, 1 curious, 2 wants to watch, 3 her underwear, 4 her mouth, 5 a condom and the real thing, 6 shy, 7 a favour in return
+	namespace Desire
+	{
+		int Pick(RE::Actor* a)
+		{
+			const RE::FormID base = a->GetActorBase() ? a->GetActorBase()->GetFormID() : a->GetFormID();
+			std::uint32_t    h = base * 2654435761u;
+			h ^= h >> 15;
+			const auto race = a->GetRace() ? a->GetRace()->GetFormID() : 0;
+			if (race == 0x00013747) {  // Orcs: bold
+				static const int kOrc[] = { 5, 2, 4, 0, 5, 7 };
+				return kOrc[h % 6];
+			}
+			if (race == 0x00013748) {  // Redguards
+				static const int kRg[] = { 0, 5, 2, 7, 4, 1 };
+				return kRg[h % 6];
+			}
+			return static_cast<int>(h % 8);
+		}
+		void Assign(RE::Actor* a)
+		{
+			auto fac = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kDesireFaction));
+			if (!fac || !a || a->IsPlayerRef() || a->IsChild()) {
+				return;
+			}
+			auto base = a->GetActorBase();
+			if (!base || base->IsFemale() || a->IsInFaction(fac)) {
+				return;
+			}
+			const int r = Pick(a);
+			a->AddToFaction(fac, static_cast<std::int8_t>(r));
+			Log("desire: {:08X} wishes {}", a->GetFormID(), r);
+		}
+		struct Sink : RE::BSTEventSink<RE::MenuOpenCloseEvent>
+		{
+			RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent* a_event, RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
+			{
+				if (!a_event || !a_event->opening || a_event->menuName != RE::DialogueMenu::MENU_NAME) {
+					return RE::BSEventNotifyControl::kContinue;
+				}
+				SKSE::GetTaskInterface()->AddTask([] {
+					auto mtm = RE::MenuTopicManager::GetSingleton();
+					auto ref = mtm ? mtm->speaker.get() : RE::NiPointer<RE::TESObjectREFR>{};
+					if (auto a = ref ? ref->As<RE::Actor>() : nullptr) {
+						Assign(a);
+					}
+				});
+				return RE::BSEventNotifyControl::kContinue;
+			}
+		};
+		Sink g_sink;
+	}
+
 	// ------------------------------------------------------------------ startup
 	void OnMessage(SKSE::MessagingInterface::Message* a_msg)
 	{
@@ -10363,6 +10519,7 @@ namespace
 				holder->AddEventSink<RE::TESActivateEvent>(&Hideout::g_activate);
 				if (auto ui = RE::UI::GetSingleton()) {
 					ui->AddEventSink<RE::MenuOpenCloseEvent>(&Hideout::g_book);
+					ui->AddEventSink<RE::MenuOpenCloseEvent>(&Desire::g_sink);
 				}
 			}
 			if (auto idm = RE::BSInputDeviceManager::GetSingleton()) {

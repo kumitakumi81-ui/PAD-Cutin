@@ -103,6 +103,26 @@ namespace Womb
 		}
 	}
 
+	// 0.18.18: game-style pop-ups beside her: a big character and its pluses ("精＋＋", "快＋＋＋", "孕！")
+	struct PopUp
+	{
+		std::string   glyph;
+		std::string   plus;
+		std::uint32_t col;
+		float         age = 0.0f;
+		float         dx = 0.0f;
+	};
+	inline std::deque<PopUp> g_pops;
+	inline void Pop(std::string a_glyph, std::string a_plus, std::uint32_t a_col)
+	{
+		std::scoped_lock l(g_lock);
+		const float dx = static_cast<float>(static_cast<int>(g_pops.size() % 3) - 1) * 70.0f;
+		g_pops.push_back({ std::move(a_glyph), std::move(a_plus), a_col, 0.0f, dx });
+		while (g_pops.size() > 5) {
+			g_pops.pop_front();
+		}
+	}
+	inline std::string Pluses(int a_n) { return a_n >= 3 ? "＋＋＋" : a_n == 2 ? "＋＋" : "＋"; }
 	inline std::uint32_t Col(int r, int g, int b, float a)
 	{
 		return (static_cast<std::uint32_t>(std::clamp(a, 0.0f, 1.0f) * 255.0f) << 24) | (static_cast<std::uint32_t>(b) << 16) |
@@ -494,6 +514,55 @@ namespace Womb
 		}
 	}
 
+	inline void DrawPops(void* dl, KKMenu::ImVec2 vp, float dt)
+	{
+		std::scoped_lock l(g_lock);
+		const float s = std::clamp(vp.y / 1080.0f, 0.6f, 2.0f) * std::clamp(g_scale, 0.6f, 1.6f);
+		int         i = 0;
+		for (auto it = g_pops.begin(); it != g_pops.end(); ++i) {
+			it->age += dt;
+			const float life = 2.2f;
+			if (it->age > life) {
+				it = g_pops.erase(it);
+				continue;
+			}
+			const float k = it->age;
+			// pop: overshoot then settle; rise slowly; fade at the end
+			const float in = std::clamp(k / 0.18f, 0.0f, 1.0f);
+			const float scale = in < 1.0f ? 0.4f + 0.9f * in : 1.0f + 0.25f * std::exp(-9.0f * (k - 0.18f)) * std::cos(18.0f * (k - 0.18f));
+			const float a = std::clamp((life - k) / 0.5f, 0.0f, 1.0f) * std::clamp(k / 0.08f, 0.0f, 1.0f);
+			const float big = 78.0f * s * scale, small = 40.0f * s * scale;
+			const float cx = vp.x * 0.64f + it->dx * s, cy = vp.y * 0.40f - k * 38.0f * s - static_cast<float>(i % 2) * 24.0f * s;
+			const auto  A = [a](float m) { return static_cast<std::uint32_t>(std::clamp(a * m, 0.0f, 1.0f) * 255.0f) << 24; };
+			const std::uint32_t rgb = it->col & 0x00FFFFFFu;
+			// a soft burst behind
+			KKMenu::AddCircleFilled(dl, V(cx + big * 0.45f, cy + big * 0.5f), big * (0.75f + 0.35f * in), rgb | A(0.18f * (1.0f - std::clamp(k / 0.9f, 0.0f, 1.0f)) + 0.06f), 40);
+			KKMenu::AddCircle(dl, V(cx + big * 0.45f, cy + big * 0.5f), big * (0.6f + 1.1f * std::clamp(k / 0.5f, 0.0f, 1.0f)), rgb | A(0.55f * (1.0f - std::clamp(k / 0.5f, 0.0f, 1.0f))), 3.0f * s, 40);
+			// the character: a dark outline, a glow, then the colour
+			const KKMenu::ImVec2 p = V(cx, cy);
+			for (int ox = -1; ox <= 1; ++ox) {
+				for (int oy = -1; oy <= 1; ++oy) {
+					if (ox || oy) {
+						KKMenu::AddText(dl, big, V(p.x + ox * 3.5f * s, p.y + oy * 3.5f * s), Col(40, 0, 25, 0.85f * a), it->glyph.c_str());
+					}
+				}
+			}
+			KKMenu::AddText(dl, big * 1.04f, V(p.x - big * 0.02f, p.y - big * 0.02f), rgb | A(0.35f), it->glyph.c_str());
+			KKMenu::AddText(dl, big, p, 0x00FFFFFFu | A(1.0f), it->glyph.c_str());
+			KKMenu::AddText(dl, big, V(p.x, p.y + big * 0.08f), rgb | A(0.55f), it->glyph.c_str());
+			// the pluses, a little later and to the right
+			if (!it->plus.empty() && k > 0.12f) {
+				const float pk = std::clamp((k - 0.12f) / 0.15f, 0.0f, 1.0f);
+				const KKMenu::ImVec2 q = V(cx + big * 0.95f, cy + big * 0.32f - (1.0f - pk) * 14.0f * s);
+				for (int ox = -1; ox <= 1; ox += 2) {
+					KKMenu::AddText(dl, small, V(q.x + ox * 2.5f * s, q.y + 2.5f * s), Col(40, 0, 25, 0.8f * a * pk), it->plus.c_str());
+				}
+				KKMenu::AddText(dl, small, q, rgb | A(pk), it->plus.c_str());
+			}
+			++it;
+		}
+	}
+
 	inline void __stdcall Hud()
 	{
 		static auto s_last = std::chrono::steady_clock::now();
@@ -515,5 +584,6 @@ namespace Womb
 		if (g_show && st >= 0 && !g_hideForGame.load()) {
 			Draw(dl, vp, dt, t);
 		}
+		DrawPops(dl, vp, dt);
 	}
 }
