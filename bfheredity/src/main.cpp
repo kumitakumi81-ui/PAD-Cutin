@@ -6852,7 +6852,9 @@ namespace
 						{ "胎の種", d.sperm > 0 ? std::format("{}人分", d.sperm) : "なし", "体内の種" },
 						{ "薄衣ごし", Times(g_rec.condom), std::format("避妊具 {}回", g_rec.condom) },
 						{ "果て", Times(g_rec.climax), std::format("絶頂 {}回", g_rec.climax) },
-						{ "茂み", Hair::g.cutDay < 0 ? "―" : Hair::kStage[Hair::Stage()], "下の毛" } });
+						{ "茂み", Hair::g.cutDay < 0 ? "―" : Hair::kStage[Hair::Stage()], "下の毛" },
+						{ "満ちたもの", d.fhuVag < 0.0f ? "―" : Womb::FhuWord(d.fhuVag, d.fhuMax), d.fhuVag < 0.0f ? "Fill Her Up なし" : std::format("{:.1f} / {:.0f}", d.fhuVag, d.fhuMax),
+							d.fhuVag < 0.0f ? -1.0f : std::clamp(d.fhuVag / std::max(d.fhuMax, 0.1f), 0.0f, 1.0f) } });
 				// 胎の熱: aphrodisiac, the ache, how ripe, the brand, and how many of the times were behind
 				{
 					const double left = (g_aphUntil - GameDays()) * 24.0 * 60.0;  // game minutes
@@ -6872,7 +6874,9 @@ namespace
 				Stats(dl, s, 1022 * s, 506 * s, 240, "秘め蕾", "後ろ",
 					{ { "蕾での契り", Times(g_rec.rear), std::format("{}回", g_rec.rear) },
 						{ "蕾", GameDays() - g_rec.lastRear < 1.0 ? "ほころんで" : "慎ましく", "状態" },
-						{ "秘めた小瓶", g_carry.where == 3 ? "一本" : "なし", "隠した物" } });
+						{ "秘めた小瓶", g_carry.where == 3 ? "一本" : "なし", "隠した物" },
+						{ "満ちたもの", d.fhuAn < 0.0f ? "―" : Womb::FhuWord(d.fhuAn, d.fhuMax), d.fhuAn < 0.0f ? "Fill Her Up なし" : std::format("{:.1f} / {:.0f}", d.fhuAn, d.fhuMax),
+							d.fhuAn < 0.0f ? -1.0f : std::clamp(d.fhuAn / std::max(d.fhuMax, 0.1f), 0.0f, 1.0f) } });
 				Circle(dl, s, kThicket, 600, 645, 50, mouse, click);
 			}
 			// footer and the picture editor of the chosen circle
@@ -7120,7 +7124,7 @@ namespace
 		}
 		void Tick()
 		{
-			if (!g_settings.fhuCondom || g_asking || !RE::TESDataHandler::GetSingleton()->LookupModByName("sr_FillHerUp.esp")) {
+			if (g_asking || !RE::TESDataHandler::GetSingleton()->LookupModByName("sr_FillHerUp.esp")) {
 				return;
 			}
 			auto pc = RE::PlayerCharacter::GetSingleton();
@@ -7128,7 +7132,11 @@ namespace
 			if (InScene(pc)) {
 				g_sceneUntil = now + 15.0f;
 			}
-			const bool watch = now < g_sceneUntil && now - g_fhuOwnAt > 12.0f && AllSheathed(pc);
+			static int s_n = 0;
+			if (now >= g_sceneUntil && (++s_n % 2) != 0) {
+				return;  // 0.18.10: outside scenes, every 2 s is enough for the HUD
+			}
+			const bool watch = g_settings.fhuCondom && now < g_sceneUntil && now - g_fhuOwnAt > 12.0f && AllSheathed(pc);
 			g_asking = true;
 			CallStatic("StorageUtil", "GetFloatValue", [watch](const RE::BSScript::Variable& v0) {
 				const float vag = v0.IsFloat() ? v0.GetFloat() : 0.0f;
@@ -7136,6 +7144,11 @@ namespace
 					g_asking = false;
 					const float an = v1.IsFloat() ? v1.GetFloat() : 0.0f;
 					const float now2[2] = { vag, an };
+					{  // 0.18.10: the HUD and 体の記録 show how full she is
+						std::scoped_lock l(Womb::g_lock);
+						Womb::g_data.fhuVag = vag;
+						Womb::g_data.fhuAn = an;
+					}
 					for (int i = 0; i < 2; ++i) {
 						const float before = g_base[i];
 						g_base[i] = now2[i];

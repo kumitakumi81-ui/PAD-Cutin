@@ -18,7 +18,16 @@ namespace Womb
 		int         fatherLook = -1;  // race look of the child's father (Womb::Race), -1 unknown
 		std::uint32_t fatherId = 0;     // father's form id (picks a stable model variant)
 		std::uint32_t fatherRace = 0;   // father's race form id
+		float       fhuVag = -1.0f;   // 0.18.10: Fill Her Up - how much is in her (front / back), -1 = no Fill Her Up
+		float       fhuAn = -1.0f;
+		float       fhuMax = 6.0f;
 	};
+	// 0.18.10: Fill Her Up amount in words
+	inline const char* FhuWord(float a_amount, float a_max)
+	{
+		const float f = a_max > 0.0f ? a_amount / a_max : 0.0f;
+		return a_amount < 0.05f ? "空っぽ" : f < 0.2f ? "少し" : f < 0.45f ? "たっぷり" : f < 0.75f ? "溢れそう" : "はち切れそう";
+	}
 	// how their seed looks in the HUD
 	enum Race
 	{
@@ -440,6 +449,18 @@ namespace Womb
 		KKMenu::AddRectFilled(dl, V(tx, y0 + 150.0f * s), V(tx + 80.0f * s, y0 + 156.0f * s), Col(80, 30, 60, 0.6f));
 		KKMenu::AddRectFilled(dl, V(tx, y0 + 150.0f * s), V(tx + 80.0f * s * heat, y0 + 156.0f * s), Col(255, 90 + static_cast<int>(60 * pulse), 150, 0.9f));
 		KKMenu::AddText(dl, 13.0f * s, V(tx, y0 + 160.0f * s), Col(255, 220, 235, 0.7f), buf);
+		// 0.18.10: Fill Her Up - how full she is, front and back
+		if (d.fhuVag >= 0.0f) {
+			const float fx = tx + 92.0f * s, fw = 70.0f * s;
+			const float fv = std::clamp(d.fhuVag / std::max(d.fhuMax, 0.1f), 0.0f, 1.0f);
+			const float fa = std::clamp(d.fhuAn / std::max(d.fhuMax, 0.1f), 0.0f, 1.0f);
+			KKMenu::AddRectFilled(dl, V(fx, y0 + 146.0f * s), V(fx + fw, y0 + 150.0f * s), Col(80, 60, 70, 0.6f));
+			KKMenu::AddRectFilled(dl, V(fx, y0 + 146.0f * s), V(fx + fw * fv, y0 + 150.0f * s), Col(255, 245, 235, 0.95f));
+			KKMenu::AddRectFilled(dl, V(fx, y0 + 153.0f * s), V(fx + fw, y0 + 157.0f * s), Col(80, 60, 70, 0.6f));
+			KKMenu::AddRectFilled(dl, V(fx, y0 + 153.0f * s), V(fx + fw * fa, y0 + 157.0f * s), Col(235, 225, 255, 0.95f));
+			std::snprintf(buf, sizeof(buf), "満ち 前%.1f・後%.1f", d.fhuVag, std::max(0.0f, d.fhuAn));
+			KKMenu::AddText(dl, 13.0f * s, V(fx, y0 + 160.0f * s), Col(255, 235, 240, 0.75f), buf);
+		}
 		// a whispered line under the picture
 		KKMenu::AddText(dl, 14.0f * s, V(x0 + 14.0f * s, y0 + h - 26.0f * s), Col(255, 225, 238, 0.65f + 0.25f * pulse * heat), Mood(d.state, d.arousal, d.sperm));
 
