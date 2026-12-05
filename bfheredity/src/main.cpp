@@ -7123,17 +7123,22 @@ namespace
 					{ { "[COCO] Witchiness.esp", 0x8F3 }, { "[COCO] Witchiness.esp", 0x8CB }, { "[COCO] Witchiness.esp", 0x8D7 }, { "[COCO] Witchiness.esp", 0x8CD },
 						{ "[COCO] Witchiness.esp", 0x8D5 }, { "[COCO] Witchiness.esp", 0x8E6 }, { "[COCO] Witchiness.esp", 0x8ED }, { "[COCO] Witchiness.esp", 0x8CF },
 						{ "[COCO] Witchiness.esp", 0x8E9 }, { "[COCO] Witchiness.esp", 0x8EB }, { "[COCO] Witchiness.esp", 0x942 } } },
+				// 0.18.12: the user's pick - Plegian Dark Mage (bodystocking, undergarment, loincloth, greatcloak, heels, jewellery, crown)
+				{ "闇の魔道士", "[Caenarvon] Plegian Dark Mage.esp",
+					{ { "[Caenarvon] Plegian Dark Mage.esp", 0x80B }, { "[Caenarvon] Plegian Dark Mage.esp", 0x823 }, { "[Caenarvon] Plegian Dark Mage.esp", 0x828 },
+						{ "[Caenarvon] Plegian Dark Mage.esp", 0x826 }, { "[Caenarvon] Plegian Dark Mage.esp", 0x827 }, { "[Caenarvon] Plegian Dark Mage.esp", 0x825 },
+						{ "[Caenarvon] Plegian Dark Mage.esp", 0x824 }, { "[Caenarvon] Plegian Dark Mage.esp", 0x829 }, { "[Caenarvon] Plegian Dark Mage.esp", 0x82A } } },
 			};
 			return k;
 		}
-		inline const char* kWigPlugins[] = { "lilyrim takuya hair.esp", "Tullius WigPack.esp", "[COCO] Mysterious Mage.esp" };
+		inline const char* kWigPlugins[] = { "[Caenarvon] Plegian Dark Mage.esp", "lilyrim takuya hair.esp", "Tullius WigPack.esp", "[COCO] Mysterious Mage.esp" };
 
-		std::atomic_int g_preset{ 0 };
+		std::atomic_int g_preset{ 4 };  // 0.18.12: default = 闇の魔道士 (until the menu saves another choice)
 		std::atomic_int g_wig{ -1 };   // index into Wigs(), -1 = her own hair
 		std::atomic_int g_rev{ 1 };    // bumped on every change from the menu
 		int             g_applied = 0; // the revision on her now
 		RE::FormID      g_appliedRef = 0;
-		std::string     g_wigKey;      // "plugin|hex" as saved
+		std::string     g_wigKey = "[Caenarvon] Plegian Dark Mage.esp|82E";  // "plugin|hex" as saved (default: its own hair)
 
 		struct Wig
 		{
