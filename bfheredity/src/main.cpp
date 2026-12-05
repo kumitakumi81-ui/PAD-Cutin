@@ -10736,7 +10736,7 @@ namespace
 		Kind g_k[kKinds] = {
 			{ "Spank", "spank", 5, 8.0f, 0.035f },
 			{ "Grope", "grope", 3, 5.0f, 0.025f },
-			{ "Suck", "hickey", 3, 60.0f, 0.02f },
+			{ "Suck", "hickey", 6, 60.0f, 0.02f },
 		};
 		std::atomic_bool g_act[kKinds]{ false, false, false };
 		std::atomic_bool g_active{ false };  // kept for the old callers: spanking
