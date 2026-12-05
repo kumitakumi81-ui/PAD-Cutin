@@ -6968,6 +6968,16 @@ namespace
 		std::wstring PathOf(int a_part)
 		{
 			const auto dir = std::filesystem::path(BodyTex::UserDir());
+			if (a_part == kBreasts && Lact::On()) {  // 0.18.28: while her milk flows, the milk picture (breasts_milk.png in BFH_体の画像, else the bundled one)
+				const auto mine = (dir / L"breasts_milk.png").wstring();
+				if (BodyTex::Exists(mine)) {
+					return mine;
+				}
+				const auto bundled = (std::filesystem::current_path() / L"Data" / L"SKSE" / L"Plugins" / L"BFHeredity" / L"body" / L"default_breasts_milk.png").wstring();
+				if (BodyTex::Exists(bundled)) {
+					return bundled;
+				}
+			}
 			if (!g_pic[a_part].file.empty() && BodyTex::Exists((dir / g_pic[a_part].file).wstring())) {
 				return (dir / g_pic[a_part].file).wstring();
 			}
