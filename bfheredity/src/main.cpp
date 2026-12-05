@@ -6528,6 +6528,12 @@ namespace
 			if (!a) {
 				return;
 			}
+			// 0.18.7: only a man finishing in a woman leaves something inside (not a woman partner, not a male player)
+			auto pcBase = RE::PlayerCharacter::GetSingleton()->GetActorBase();
+			auto hisBase = a->GetActorBase();
+			if (!pcBase || !hisBase || pcBase->GetSex() != RE::SEX::kFemale || hisBase->GetSex() != RE::SEX::kMale) {
+				return;
+			}
 			bool sheathed = false;  // he wore a condom: nothing stays inside
 			auto inv = a->GetInventory([](RE::TESBoundObject& o) { return o.IsArmor(); });
 			for (auto& [obj, data] : inv) {
@@ -6915,21 +6921,32 @@ namespace
 			auto ui = RE::UI::GetSingleton();
 			if (!cm || (ui && ui->GameIsPaused()) || g_inserting || Cutin::g.active || Cutin::g_pending || g_holding) {
 				g_stuck = 0;
+				g_endedAt += 1.0f;  // 0.18.7: our own after-scene camera / insertion does not use up the watch window
 				return;
 			}
-			// 0.18.4: attack / draw stuck too (fighting controls off, or the graph still thinks we're synced) — not just walking
-			if (g_clock - g_endedAt == 3.0f) {
+			// 0.18.7: from 3 s on, every 2 s until it is clean: the graph still synced / animation-driven, or the player left
+			// restrained by the scene -> back to the default state (this is what blocks attacking and drawing a weapon)
+			const float since = g_clock - g_endedAt;
+			if (since >= 3.0f && static_cast<int>(since) % 2 == 1) {
 				CallStatic("OActor", "IsInOStim", [](const RE::BSScript::Variable& v) {
-					if (v.IsBool() && !v.GetBool()) {
-						if (auto pc = RE::PlayerCharacter::GetSingleton(); pc && !pc->IsInCombat() && !pc->IsOnMount()) {
-							bool synced = false;
-							pc->GetGraphVariableBool("bIsSynced", synced);
-							if (synced) {
-								pc->NotifyAnimationGraph("IdleForceDefaultState");
-								Log("unstick: graph still synced after the scene; reset to default state");
-							}
-						}
+					if (!v.IsBool() || v.GetBool()) {
+						return;
 					}
+					SKSE::GetTaskInterface()->AddTask([] {
+						auto pc = RE::PlayerCharacter::GetSingleton();
+						if (!pc || pc->IsInCombat() || pc->IsOnMount() || pc->AsActorState()->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) {
+							return;  // sitting, lying, using furniture: animation-driven on purpose
+						}
+						bool synced = false, driven = false;
+						pc->GetGraphVariableBool("bIsSynced", synced);
+						pc->GetGraphVariableBool("bAnimationDriven", driven);
+						if (synced || driven) {
+							pc->NotifyAnimationGraph("IdleForceDefaultState");
+							Log("unstick: graph still {} after the scene; reset to default state", synced ? "synced" : "animation-driven");
+						}
+						CallMethod(static_cast<RE::Actor*>(pc), "Actor", "SetRestrained", nullptr, false);
+						CallMethod(static_cast<RE::Actor*>(pc), "Actor", "SetDontMove", nullptr, false);
+					});
 				}, static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()));
 			}
 			if (cm->IsMovementControlsEnabled() && cm->IsFightingControlsEnabled() && cm->IsActivateControlsEnabled()) {
@@ -6943,7 +6960,7 @@ namespace
 						Log("unstick: controls were still off after the scene; turned them back on");
 					}
 				}, static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()));
-				g_endedAt = -1.0f;
+				g_stuck = 0;
 			}
 		}
 	}
