@@ -77,6 +77,7 @@ namespace
 		float         condomFreshDays = 0.5f;   // a used condom kept without a vial dries out after this many days
 		float         potionVial = 0.5f;        // chance a drunk potion leaves its empty vial behind
 		float         lactHours = 24.0f;        // 0.18.24: how long one injection keeps her milk flowing (not with child)
+		std::uint32_t previewKey = 0x1B;        // 0.18.32: aim at an NPC and press: a try-on child with him appears (] by default)
 		int           testFilm = 0;             // 0.18.30: MCM テスト page - which scene to play once the menu closes
 		bool          shimeGame = true;         // 締めるミニゲーム in OStim scenes with penetration
 		std::uint32_t shimeKey = 0x2A;          // 0.18.6: the squeeze key (SkyUI key code: keyboard scan code, mouse 256+, pad 266+). Left Shift
@@ -187,6 +188,8 @@ namespace
 				g_settings.inherit = b();
 			} else if (key == "bnameonbirth") {
 				g_settings.nameOnBirth = b();
+			} else if (key == "ichildpreviewkey") {
+				g_settings.previewKey = static_cast<std::uint32_t>(std::strtoul(val.c_str(), nullptr, 0));
 			} else if (key == "irenamekey") {
 				g_settings.renameKey = static_cast<std::uint32_t>(std::strtoul(val.c_str(), nullptr, 0));
 			} else if (key == "bhairstyle") {
@@ -581,6 +584,8 @@ namespace
 	};
 
 	std::vector<Slot>                     g_slots;
+	RE::FormID                            g_previewRef = 0;  // 0.18.32: the try-on child (never a real birth)
+	constexpr const char*                 kPreviewName = "（お試し）子供";
 	std::unordered_map<RE::FormID, int>   g_slotByBase;
 	std::atomic_bool                      g_ready = false;
 	std::atomic_bool                      g_prompting = false;
@@ -986,6 +991,8 @@ namespace
 	void CollectDna();
 
 	void BodyToggle();
+	void PreviewKey();
+	void PreviewTest(int a_sex);
 	class InputSink : public RE::BSTEventSink<RE::InputEvent*>
 	{
 	public:
@@ -1000,6 +1007,13 @@ namespace
 				if (g_settings.videoTestKey != 0 && code == g_settings.videoTestKey) {
 					static bool odd = false;  // each press: ovulation, conception, ovulation, ...
 					Video::Play((odd = !odd) ? L"ovulation" : L"conception");
+					continue;
+				}
+				if (g_settings.previewKey != 0 && code == g_settings.previewKey) {
+					auto ui = RE::UI::GetSingleton();
+					if (!(ui && (ui->GameIsPaused() || ui->IsMenuOpen(RE::Console::MENU_NAME) || ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME)))) {
+						SKSE::GetTaskInterface()->AddTask([] { PreviewKey(); });
+					}
 					continue;
 				}
 				if (g_settings.bodyKey != 0 && code == g_settings.bodyKey) {
@@ -8370,6 +8384,14 @@ namespace
 				if (it == g_slotByBase.end()) {
 					continue;
 				}
+				if (a->GetFormID() == g_previewRef) {
+					continue;
+				}
+				if (auto nm = a->GetDisplayFullName(); nm && std::string_view(nm) == kPreviewName) {
+					CallMethod(static_cast<RE::TESObjectREFR*>(a), "ObjectReference", "Disable", nullptr, false);
+					CallMethod(static_cast<RE::TESObjectREFR*>(a), "ObjectReference", "Delete", nullptr);
+					continue;  // a try-on child left in a save: remove it, never take it for a birth
+				}
 				auto& s = g_slots[it->second];
 				if (s.state == State::kFree) {
 					s.state = State::kBorn;
@@ -11474,6 +11496,154 @@ namespace
 	}
 
 	// 0.18.30: MCM テスト page. The choice is read when the Journal (MCM) closes; a change from what we last saw plays it once.
+	// 0.18.32: try-on child. Aim at an NPC and press the key (or use the MCM テスト page): a temporary child of the
+	// player and him appears in front of her, made with the same mixing as a real birth. Each press = a new roll
+	// (girl / boy alternate; for mixed parents the child's race alternates between his and hers). Gone after 3 minutes.
+	namespace Preview
+	{
+		RE::FormID g_base = 0;
+		RE::FormID g_him = 0;
+		int        g_n = 0;
+
+		void Clear()
+		{
+			if (auto r = g_previewRef ? RE::TESForm::LookupByID<RE::TESObjectREFR>(g_previewRef) : nullptr) {
+				CallMethod(r, "ObjectReference", "Disable", nullptr, false);
+				CallMethod(r, "ObjectReference", "Delete", nullptr);
+			}
+			g_previewRef = 0;
+			if (auto n = g_base ? RE::TESForm::LookupByID<RE::TESNPC>(g_base) : nullptr) {
+				RestoreSnapshot(n);
+			}
+			g_base = 0;
+		}
+
+		int OrigFor(RE::TESRace* a_race, bool a_girl)
+		{
+			auto dh = RE::TESDataHandler::GetSingleton();
+			for (auto& r : PoolData::kRaces) {
+				if (a_race && dh->LookupForm<RE::TESRace>(r.id, r.plugin) == a_race) {
+					return a_girl ? r.female : r.male;
+				}
+			}
+			return -1;
+		}
+
+		void Show(RE::Actor* a_him, int a_sex)  // a_sex: -1 alternate, 0 girl, 1 boy
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc || !a_him || a_him == pc) {
+				return;
+			}
+			if (!g_ready || g_slots.empty()) {
+				Notify("子供の見た目の準備がまだ（BFHeredity.esp を確認）");
+				return;
+			}
+			if (g_him != a_him->GetFormID()) {
+				g_him = a_him->GetFormID();
+				g_n = 0;
+			}
+			const int  n = g_n++;
+			const bool girl = a_sex < 0 ? (n % 2 == 0) : a_sex == 0;
+			auto       dad = a_him->GetActorBase();
+			auto       mom = pc->GetActorBase();
+			int        oDad = OrigFor(dad ? dad->race : nullptr, girl);
+			int        oMom = OrigFor(mom ? mom->race : nullptr, girl);
+			int        orig = oDad >= 0 && oMom >= 0 ? (((n / 2) % 2 == 0) ? oDad : oMom) : (oDad >= 0 ? oDad : oMom);
+			if (orig < 0) {
+				Notify("この組み合わせの種族には、子供の見た目が用意されていない");
+				return;
+			}
+			Clear();
+			int idx = -1;
+			for (int i = static_cast<int>(g_slots.size()) - 1; i >= 0; --i) {
+				if (g_slots[i].orig == orig && g_slots[i].state == State::kFree) {
+					idx = i;
+					break;
+				}
+			}
+			if (idx < 0) {
+				Notify("この種族の子供の枠が使い切られていて、お試しできない");
+				return;
+			}
+			auto npc = RE::TESForm::LookupByID<RE::TESNPC>(g_slots[idx].base);
+			if (!npc) {
+				return;
+			}
+			Slot tmp = g_slots[idx];
+			tmp.mother = pc->GetFormID();
+			tmp.father = a_him->GetFormID();
+			tmp.seed = std::random_device{}() ^ (static_cast<std::uint32_t>(n) * 2654435761u);
+			const auto L = ComputeLooks(tmp, npc->race);
+			WriteLooks(npc, L);
+			g_base = npc->GetFormID();
+			auto ref = pc->PlaceObjectAtMe(npc, false);
+			if (!ref) {
+				RestoreSnapshot(npc);
+				g_base = 0;
+				return;
+			}
+			auto a = ref->As<RE::Actor>();
+			g_previewRef = ref->GetFormID();
+			if (a) {
+				a->SetDisplayName(kPreviewName, true);
+			}
+			const float z = pc->GetAngleZ();
+			CallMethod(ref.get(), "ObjectReference", "MoveTo", nullptr, static_cast<RE::TESObjectREFR*>(pc), std::sin(z) * 110.0f, std::cos(z) * 110.0f, 0.0f, true);
+			const RE::FormID id = g_previewRef;
+			// turn to face her once it is in place
+			Later(0.6f, [id] {
+				auto r = RE::TESForm::LookupByID<RE::Actor>(id);
+				if (r) {
+					CallMethod(static_cast<RE::TESObjectREFR*>(r), "ObjectReference", "SetAngle", nullptr, 0.0f, 0.0f, RE::PlayerCharacter::GetSingleton()->GetAngleZ() + 3.14159265f);
+				}
+			});
+			Later(180.0f, [id] {
+				if (g_previewRef == id) Clear();
+			});
+			std::string him = a_him->GetDisplayFullName() ? a_him->GetDisplayFullName() : "相手";
+			std::string race = npc->race && npc->race->GetFullName() ? npc->race->GetFullName() : "";
+			Notify(std::format("{}との子（お試し・{}{}）{}回目。もう一度押すと別の子", him, girl ? "女の子" : "男の子", race.empty() ? std::string() : "・" + race, n + 1));
+			Log("preview: father {:08X} orig {} base {:08X} ref {:08X} seed {:08X}", a_him->GetFormID(), orig, g_base, id, tmp.seed);
+		}
+	}
+
+	RE::Actor* AimedActor()
+	{
+		auto pick = RE::CrosshairPickData::GetSingleton();
+		auto ref = pick ? pick->GetActiveTarget().get() : nullptr;
+		auto a = ref ? ref->As<RE::Actor>() : nullptr;
+		if (a && a->GetFormID() == g_previewRef) {
+			return nullptr;
+		}
+		return a;
+	}
+
+	void PreviewKey()
+	{
+		if (auto a = AimedActor()) {
+			Preview::Show(a, -1);
+		} else if (g_previewRef) {
+			Preview::Clear();
+			Notify("お試しの子を消しました");
+		} else {
+			Notify("子供を見たい相手に照準を合わせてから押す");
+		}
+	}
+
+	void PreviewTest(int a_sex)
+	{
+		RE::Actor* a = AimedActor();
+		if (!a && Preview::g_him) {
+			a = RE::TESForm::LookupByID<RE::Actor>(Preview::g_him);  // the last one, if the aim moved while in the menu
+		}
+		if (a) {
+			Preview::Show(a, a_sex);
+		} else {
+			Notify("子供を見たい相手に照準を合わせてから MCM を開く");
+		}
+	}
+
 	namespace Test
 	{
 		int g_seen = -1;
@@ -11513,6 +11683,15 @@ namespace
 				break;
 			case 8:
 				Lact::Inject();
+				break;
+			case 9:
+				PreviewTest(0);
+				break;
+			case 10:
+				PreviewTest(1);
+				break;
+			case 11:
+				Preview::Clear();
 				break;
 			default:
 				break;
@@ -11800,6 +11979,8 @@ namespace
 				Spank::Load();
 				Lact::Load();
 				LoadSettings(false);
+				g_previewRef = 0;  // a try-on child in that save is removed by the pool scan (by its name)
+				Preview::Clear();
 				Test::g_seen = g_settings.testFilm;  // a choice already sitting in the MCM does not play on load
 				g_ready = true;
 				for (auto& s : g_slots) {
