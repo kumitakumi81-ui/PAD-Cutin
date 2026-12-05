@@ -4032,10 +4032,11 @@ namespace
 				return RE::BSEventNotifyControl::kContinue;
 			}
 			if (const auto ti = a_event->topicInfoFormID; ti == Own(PoolData::kLetBreast) || ti == Own(PoolData::kLetSpank) || ti == Own(PoolData::kLetGrope) ||
-															ti == Own(PoolData::kLetButt) || ti == Own(PoolData::kLetChest)) {
+															ti == Own(PoolData::kLetButt) || ti == Own(PoolData::kLetChest) || ti == Own(PoolData::kLetSuck)) {
 				// 0.18.18: he touches / spanks her / finishes on her in an OStim scene with that action; she scoops it into the vial at the end
 				const char* act = ti == Own(PoolData::kLetBreast) ? "gropingbreast" : ti == Own(PoolData::kLetSpank) ? "spanking" : ti == Own(PoolData::kLetGrope) ? "gropingbutt" :
 				                  ti == Own(PoolData::kLetButt)   ? "cumonbutt" :
+				                  ti == Own(PoolData::kLetSuck)   ? "suckingnipple" :
 				                                                    "cumonchest";
 				LaterSave(1.0f, [who, act] {
 					if (auto a = RE::TESForm::LookupByID<RE::Actor>(who)) {
@@ -6852,7 +6853,7 @@ namespace
 	}
 
 	// ------------------------------------------------------------------ 0.18: 体の記録 — その身に刻まれしもの
-	namespace Spank { extern std::atomic_bool g_active; void Hit(float a_amount); void Tick(); void Load(); void Reset(); }
+	namespace Spank { enum : int { kButt, kGrope, kSuck, kKinds }; extern std::atomic_bool g_active; void Hit(float a_amount); void Tick(); void Load(); void Reset(); float Level(int a_k); void SetActive(int a_k, bool a_on); }
 	namespace Body
 	{
 		struct Rec
@@ -6863,6 +6864,9 @@ namespace
 			RE::FormID   firstWho = 0;     // 0.18.18: the first time (kept in the co-save; older saves read it as 0)
 			double       firstDay = -1.0;
 			std::int32_t pastDone = 0;     // she had lovers before this mod knew her (F1)
+			std::int32_t spanked = 0, groped = 0, sucked = 0;  // 0.18.21 (appended: older saves read them as 0)
+			float        sensBreast = 0.0f, sensHip = 0.0f;
+			double       sensDay = -1.0;
 		};
 		Rec g_rec;
 		std::atomic<RE::FormID> g_rawWho{ 0 };  // 0.18.18: the man she let in bare (asked for it in the talk)
@@ -6882,7 +6886,11 @@ namespace
 		std::atomic<std::uint32_t> g_sceneFlags{ 0 };   // current scene of the player's thread
 		std::atomic_int g_insideKind{ 0 };  // 0.18.4: 1 front / 2 back, finished inside this scene
 		std::atomic<std::uint32_t> g_threadFlags{ 0 };  // everything seen in this thread
-		enum : std::uint32_t { kOral = 1, kVag = 2, kAnal = 4, kThigh = 8 };
+		enum : std::uint32_t { kOral = 1, kVag = 2, kAnal = 4, kThigh = 8, kSpankF = 16, kGropeF = 32, kSuckF = 64 };
+		// 0.18.21: what her body has learned grows a little each time and slowly settles back (about 1 point a day)
+		void Grow(float& a_v, float a_by) { a_v = std::clamp(a_v + a_by * (1.0f - a_v / 120.0f), 0.0f, 100.0f); }
+		const char* SensWord(float a_v) { return a_v < 10 ? "まだ鈍い" : a_v < 30 ? "感じやすく" : a_v < 55 ? "敏感" : a_v < 80 ? "とても敏感" : "触れるだけで"; }
+		void Sensed(int a_k);
 
 		std::atomic<bool>* g_win = nullptr;
 		bool               g_inner = false;
@@ -6974,7 +6982,7 @@ namespace
 				"OMetadata", "GetActionTypes",
 				[](const RE::BSScript::Variable& v) {
 					std::uint32_t fl = 0;
-					bool spank = false;  // 0.18.19
+					bool spank = false, grope = false, suck = false;  // 0.18.19/21
 					if (v.IsArray()) {
 						if (auto arr = v.GetArray()) {
 							for (std::uint32_t i = 0; i < arr->size(); ++i) {
@@ -6984,12 +6992,17 @@ namespace
 								else if (t == "analsex") fl |= kAnal;
 								else if (t == "thighjob") fl |= kThigh;
 								if (t == "spanking") spank = true;
+								if (t == "gropingbreast" || t == "breastslapping") grope = true;
+								if (t == "suckingnipple" || t == "lickingnipple") suck = true;
 							}
 						}
 					}
 					g_sceneFlags = fl;
 					g_threadFlags |= fl;
-					Spank::g_active = spank;
+					Spank::SetActive(Spank::kButt, spank);
+					Spank::SetActive(Spank::kGrope, grope);
+					Spank::SetActive(Spank::kSuck, suck);
+					g_threadFlags |= (spank ? kSpankF : 0u) | (grope ? kGropeF : 0u) | (suck ? kSuckF : 0u);
 					if ((fl & kVag) && Virgin()) {  // 0.18.18
 						SKSE::GetTaskInterface()->AddTask([] { FirstTime(); });
 					}
@@ -7044,7 +7057,10 @@ namespace
 			}
 			const auto f = g_threadFlags.exchange(0);
 			g_sceneFlags = 0;
-			Spank::g_active = false;
+			for (int k = 0; k < Spank::kKinds; ++k) Spank::SetActive(k, false);
+			if (f & kSpankF) ++g_rec.spanked, Grow(g_rec.sensHip, 7.0f);
+			if (f & kGropeF) ++g_rec.groped, Grow(g_rec.sensBreast, 5.0f);
+			if (f & kSuckF) ++g_rec.sucked, Grow(g_rec.sensBreast, 6.0f);
 			if (f & kOral) ++g_rec.lipsGave;
 			if (f & kVag) ++g_rec.front;
 			if (f & kAnal) ++g_rec.rear, g_rec.lastRear = GameDays();
@@ -7115,6 +7131,32 @@ namespace
 				++g_rec.conceive;
 			}
 			if (d.state >= 0) g_rec.lastState = d.state;
+			// 0.18.21: what she has learned settles back slowly
+			const double now = GameDays();
+			if (g_rec.sensDay < 0.0 || now < g_rec.sensDay) {
+				g_rec.sensDay = now;
+			} else if (now - g_rec.sensDay >= 0.25) {
+				const float by = static_cast<float>(now - g_rec.sensDay);
+				g_rec.sensBreast = std::max(0.0f, g_rec.sensBreast - by);
+				g_rec.sensHip = std::max(0.0f, g_rec.sensHip - by);
+				g_rec.sensDay = now;
+			}
+		}
+		// 0.18.21: while he plays with her (every few seconds): the more her body has learned, the more it stirs her
+		void Sensed(int a_k)
+		{
+			const float sens = a_k == Spank::kButt ? g_rec.sensHip : g_rec.sensBreast;
+			const float add = 2.0f + sens / 15.0f;
+			if (RE::TESDataHandler::GetSingleton()->LookupModByName("OSLAroused.esp")) {
+				CallStatic("OSLAroused_ModInterface", "ModifyArousal", nullptr, static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()), add,
+					std::string("BF Heredity: touched"));
+			}
+			static int s_n = 0;
+			if (++s_n % 4 == 0) {
+				static const char* kGlyph[] = { "尻", "胸", "吸" };
+				Womb::Pop(kGlyph[std::clamp(a_k, 0, 2)], sens >= 55 ? "＋＋＋" : sens >= 25 ? "＋＋" : "＋", Womb::Col(255, 130, 170, 1.0f));
+				if (sens >= 55) Blush(10.0f);
+			}
 		}
 
 		// ---- drawing
@@ -7437,7 +7479,17 @@ namespace
 				Stats(dl, s, 1000 * s, 104 * s, 250, "紅の唇", "口", { { "唇で愛した", Times(g_rec.lipsGave), std::format("{}回", g_rec.lipsGave) }, { "唇に受けた", Times(g_rec.lipsRecv), std::format("{}回", g_rec.lipsRecv) } });
 				Circle(dl, s, kBreasts, 1150, 395, 72, mouse, click);
 				const bool milk = d.state == 7 || d.state == 8;
-				Stats(dl, s, 820 * s, 326 * s, 240, "双丘", "胸", { { "張り", d.arousal > 70 || d.state >= 6 ? "張りつめて" : (d.arousal > 35 ? "ほのかに" : "穏やか"), "", std::clamp(std::max(d.arousal / 100.0f, d.state >= 4 && d.state <= 7 ? 0.5f + 0.15f * (d.state - 4) : 0.0f), 0.0f, 1.0f) }, { "乳", milk ? "満ちて" : "まだ", milk ? "母乳 あり" : "母乳 なし" } });
+				{
+					const float gl = Spank::Level(Spank::kGrope), sl = Spank::Level(Spank::kSuck);
+					const std::string mark = sl > 0.02f ? (sl > 0.5f ? "吸い跡が濃く" : "吸い跡が薄く") : (gl > 0.02f ? (gl > 0.5f ? "指の跡が赤く" : "ほんのり赤く") : "なし");
+					Stats(dl, s, 820 * s, 244 * s, 240, "双丘", "胸",
+						{ { "張り", d.arousal > 70 || d.state >= 6 ? "張りつめて" : (d.arousal > 35 ? "ほのかに" : "穏やか"), "", std::clamp(std::max(d.arousal / 100.0f, d.state >= 4 && d.state <= 7 ? 0.5f + 0.15f * (d.state - 4) : 0.0f), 0.0f, 1.0f) },
+							{ "乳", milk ? "満ちて" : "まだ", milk ? "母乳 あり" : "母乳 なし" },
+							{ "揉まれた", Times(g_rec.groped), std::format("{}回", g_rec.groped) },
+							{ "吸われた", Times(g_rec.sucked), std::format("{}回", g_rec.sucked) },
+							{ "感度", SensWord(g_rec.sensBreast), std::format("{:.0f}", g_rec.sensBreast), std::clamp(g_rec.sensBreast / 100.0f, 0.0f, 1.0f) },
+							{ "跡", mark, "肌に残るもの" } });
+				}
 				Circle(dl, s, kFlower, 440, 610, 78, mouse, click);
 				Stats(dl, s, 30 * s, 340 * s, 285, "秘め花", "前",
 					{ { "白百合", Virgin() ? "手折られず" : "手折られて", Virgin() ? "純潔 あり" : FirstLine() },
@@ -7468,6 +7520,9 @@ namespace
 					{ { "蕾での契り", Times(g_rec.rear), std::format("{}回", g_rec.rear) },
 						{ "蕾", GameDays() - g_rec.lastRear < 1.0 ? "ほころんで" : "慎ましく", "状態" },
 						{ "秘めた小瓶", g_carry.where == 3 ? "一本" : "なし", "隠した物" },
+						{ "叩かれた", Times(g_rec.spanked), std::format("{}回", g_rec.spanked) },
+						{ "叩かれ癖", SensWord(g_rec.sensHip), std::format("{:.0f}", g_rec.sensHip), std::clamp(g_rec.sensHip / 100.0f, 0.0f, 1.0f) },
+						{ "尻の跡", [] { const float l = Spank::Level(Spank::kButt); return std::string(l > 0.7f ? "真っ赤に腫れて" : l > 0.35f ? "赤く" : l > 0.02f ? "ほんのり" : "なし"); }(), "" },
 						{ "満ちたもの", d.fhuAn < 0.0f ? "―" : Womb::FhuWord(d.fhuAn, d.fhuMax), d.fhuAn < 0.0f ? "Fill Her Up なし" : std::format("{:.1f} / {:.0f}", d.fhuAn, d.fhuMax),
 							d.fhuAn < 0.0f ? -1.0f : std::clamp(d.fhuAn / std::max(d.fhuMax, 0.1f), 0.0f, 1.0f) } });
 				Circle(dl, s, kThicket, 600, 645, 50, mouse, click);
@@ -10608,7 +10663,7 @@ namespace
 
 	// ------------------------------------------------------------------ 0.18.18: every man has his own wish (what he asks in return for his seed)
 	// 0 money, 1 curious, 2 wants to watch, 3 her underwear, 4 her mouth, 5 bare (she may offer a condom), 6 shy, 7 a favour in return,
-	// 8 a tuft of her hair, 9 her honey, 10 her breasts, 11 to spank her, 12 to touch her all over, 13 on her bottom, 14 on her chest
+	// 8 a tuft of her hair, 9 her honey, 10 her breasts, 11 to spank her, 12 to touch her all over, 13 on her bottom, 14 on her chest, 15 to suck her breasts
 	namespace Desire
 	{
 		int Pick(RE::Actor* a)
@@ -10618,15 +10673,15 @@ namespace
 			h ^= h >> 15;
 			const auto race = a->GetRace() ? a->GetRace()->GetFormID() : 0;
 			if (race == 0x00013747) {  // Orcs: bold
-				static const int kOrc[] = { 5, 2, 4, 0, 5, 7, 8, 11, 12, 13 };
-				return kOrc[h % 10];
+				static const int kOrc[] = { 5, 2, 4, 0, 5, 7, 8, 11, 12, 13, 15 };
+				return kOrc[h % 11];
 			}
 			if (race == 0x00013748) {  // Redguards
-				static const int kRg[] = { 0, 5, 2, 7, 4, 1, 9, 10, 11, 14 };
-				return kRg[h % 10];
+				static const int kRg[] = { 0, 5, 2, 7, 4, 1, 9, 10, 11, 14, 15 };
+				return kRg[h % 11];
 			}
-			static const int kAny[] = { 0, 1, 2, 3, 4, 5, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 };  // bare is asked most often
-			return kAny[h % 16];
+			static const int kAny[] = { 0, 1, 2, 3, 4, 5, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };  // bare is asked most often
+			return kAny[h % 17];
 		}
 		void Assign(RE::Actor* a)
 		{
@@ -10662,174 +10717,214 @@ namespace
 		Sink g_sink;
 	}
 
-	// 0.18.19: spank marks of our own - a red overlay on both cheeks (RaceMenu body overlay), deeper with every slap, fading over game hours.
+	// 0.18.19-21: marks of our own on her skin (RaceMenu body overlays): the spanked bottom, fingers on her breasts, suck marks.
+	// Each kind deepens while its action plays in the player's OStim scene and fades over game hours; one free overlay slot each.
 	namespace Spank
 	{
-		std::atomic_bool g_active{ false };  // the player's OStim scene has the "spanking" action
-		float            g_level = 0.0f;     // 0..1
-		float            g_shown = -1.0f;    // alpha last pushed
-		double           g_last = 0.0;       // game days of the last decay step
-		int              g_slot = -1;        // Body [Ovl#] we own
-		bool             g_finding = false;
+		struct Kind
+		{
+			const char* key;    // StorageUtil prefix
+			const char* tex;    // textures\actors\character\BFHeredity\<tex><n>.dds
+			int         vars;   // patterns
+			float       fadeH;  // full -> gone, game hours
+			float       rate;   // per second while the action plays
+			float       level = 0.0f, shown = -1.0f;
+			int         slot = -1, var = 1;
+			bool        finding = false;
+			double      last = 0.0;
+		};
+		Kind g_k[kKinds] = {
+			{ "Spank", "spank", 5, 8.0f, 0.035f },
+			{ "Grope", "grope", 3, 5.0f, 0.025f },
+			{ "Suck", "hickey", 3, 60.0f, 0.02f },
+		};
+		std::atomic_bool g_act[kKinds]{ false, false, false };
+		std::atomic_bool g_active{ false };  // kept for the old callers: spanking
 		bool             g_loaded = false;
-		int              g_var = 1;          // 0.18.20: which of the five mark patterns this round uses
-		std::string Tex() { return "textures\\actors\\character\\BFHeredity\\spank" + std::to_string(std::clamp(g_var, 1, 5)) + ".dds"; }
+		float            g_level = 0.0f;     // mirror of the bottom's level (SpankAfter reads it)
 		constexpr const char* kDefTex = "textures\\actors\\character\\overlays\\default.dds";
-		constexpr float kFadeHours = 8.0f;  // full red -> gone
 
+		float Level(int a_k) { return a_k >= 0 && a_k < kKinds ? g_k[a_k].level : 0.0f; }
+		void  SetActive(int a_k, bool a_on)
+		{
+			if (a_k >= 0 && a_k < kKinds) g_act[a_k] = a_on;
+			if (a_k == kButt) g_active = a_on;
+		}
 		RE::Actor* Pc() { return RE::PlayerCharacter::GetSingleton(); }
-		bool Female()
+		bool       Female()
 		{
 			auto b = Pc()->GetActorBase();
 			return b && b->GetSex() == RE::SEX::kFemale;
 		}
 		std::string Node(int a_i) { return "Body [Ovl" + std::to_string(a_i) + "]"; }
-		void Save()
+		std::string Tex(const Kind& k) { return std::format("textures\\actors\\character\\BFHeredity\\{}{}.dds", k.tex, std::clamp(k.var, 1, k.vars)); }
+		void Save(int a_k)
 		{
-			auto pc = static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton());
-			CallStatic("StorageUtil", "SetFloatValue", nullptr, pc, std::string("BFH.SpankLevel"), g_level);
-			CallStatic("StorageUtil", "SetIntValue", nullptr, pc, std::string("BFH.SpankSlot"), static_cast<std::int32_t>(g_slot));
-			CallStatic("StorageUtil", "SetIntValue", nullptr, pc, std::string("BFH.SpankVar"), static_cast<std::int32_t>(g_var));
+			auto&       k = g_k[a_k];
+			auto        pc = static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton());
+			const std::string p = std::string("BFH.") + k.key;
+			CallStatic("StorageUtil", "SetFloatValue", nullptr, pc, p + "Level", k.level);
+			CallStatic("StorageUtil", "SetIntValue", nullptr, pc, p + "Slot", static_cast<std::int32_t>(k.slot));
+			CallStatic("StorageUtil", "SetIntValue", nullptr, pc, p + "Var", static_cast<std::int32_t>(k.var));
 		}
-		void Push(float a_alpha, bool a_clear = false)
+		void Push(int a_k, float a_alpha, bool a_clear = false)
 		{
-			if (g_slot < 0) {
+			auto& k = g_k[a_k];
+			if (k.slot < 0) {
 				return;
 			}
-			auto ref = static_cast<RE::TESObjectREFR*>(Pc());
-			const std::string node = Node(g_slot);
+			auto              ref = static_cast<RE::TESObjectREFR*>(Pc());
+			const std::string node = Node(k.slot);
 			CallStatic("NiOverride", "AddOverlays", nullptr, ref);
 			CallStatic("NiOverride", "AddNodeOverrideString", nullptr, ref, true, node, static_cast<std::int32_t>(9), static_cast<std::int32_t>(0),
-				a_clear ? std::string(kDefTex) : Tex(), true);
+				a_clear ? std::string(kDefTex) : Tex(k), true);
 			CallStatic("NiOverride", "AddNodeOverrideInt", nullptr, ref, true, node, static_cast<std::int32_t>(7), static_cast<std::int32_t>(-1),
 				static_cast<std::int32_t>(0xFFFFFF), true);
 			CallStatic("NiOverride", "AddNodeOverrideFloat", nullptr, ref, true, node, static_cast<std::int32_t>(8), static_cast<std::int32_t>(-1),
 				a_clear ? 0.0f : a_alpha, true);
 			CallStatic("NiOverride", "ApplyNodeOverrides", nullptr, ref);
-			g_shown = a_clear ? 0.0f : a_alpha;
+			k.shown = a_clear ? 0.0f : a_alpha;
 		}
-		// look for a free body overlay, from the top down (SlaveTats and others fill from slot 0 up)
-		void Find(int a_i)
+		bool Taken(int a_slot, int a_self)
 		{
-			if (a_i < 2) {  // 0/1 belong to Dynamic Spanking Overlays; leave them
-				g_finding = false;
-				Log("spank: no free body overlay slot");
+			for (int j = 0; j < kKinds; ++j) {
+				if (j != a_self && (g_k[j].slot == a_slot)) return true;
+			}
+			return false;
+		}
+		// a free body overlay, from the top down (SlaveTats and others fill from slot 0 up; 0/1 are Dynamic Spanking's)
+		void Find(int a_k, int a_i)
+		{
+			while (a_i >= 2 && Taken(a_i, a_k)) --a_i;
+			if (a_i < 2) {
+				g_k[a_k].finding = false;
+				Log("marks: no free body overlay slot for {}", g_k[a_k].key);
 				return;
 			}
 			CallStatic(
 				"NiOverride", "GetNodeOverrideString",
-				[a_i](const RE::BSScript::Variable& v) {
+				[a_k, a_i](const RE::BSScript::Variable& v) {
 					std::string t = v.IsString() ? std::string(v.GetString()) : std::string();
 					std::transform(t.begin(), t.end(), t.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 					const bool free = t.empty() || t.find("default.dds") != std::string::npos || t.find("bfheredity") != std::string::npos;
-					SKSE::GetTaskInterface()->AddTask([a_i, free] {
-						if (!free) {
-							Find(a_i - 1);
+					SKSE::GetTaskInterface()->AddTask([a_k, a_i, free] {
+						if (!free || Taken(a_i, a_k)) {
+							Find(a_k, a_i - 1);
 							return;
 						}
-						g_slot = a_i;
-						g_finding = false;
-						Log("spank: using body overlay {}", a_i);
-						Save();
-						Push(std::clamp(g_level, 0.0f, 1.0f));
+						auto& k = g_k[a_k];
+						k.slot = a_i;
+						k.finding = false;
+						Log("marks: {} uses body overlay {}", k.key, a_i);
+						Save(a_k);
+						Push(a_k, std::clamp(k.level, 0.0f, 1.0f));
 					});
 				},
 				static_cast<RE::TESObjectREFR*>(Pc()), true, Node(a_i), static_cast<std::int32_t>(9), static_cast<std::int32_t>(0));
 		}
-		void Hit(float a_amount)
+		void Hit(int a_k, float a_amount)
 		{
 			if (!Female()) {
 				return;
 			}
-			if (g_level < 0.05f) {  // a fresh round: a new pattern
+			auto& k = g_k[a_k];
+			if (k.level < 0.05f) {  // a fresh round: a new pattern
 				static std::mt19937 s_rng{ std::random_device{}() };
-				g_var = std::uniform_int_distribution<int>(1, 5)(s_rng);
-				g_shown = -1.0f;
+				k.var = std::uniform_int_distribution<int>(1, k.vars)(s_rng);
+				k.shown = -1.0f;
 			}
-			g_level = std::clamp(g_level + a_amount, 0.0f, 1.0f);
-			g_last = GameDays();
-			if (g_slot < 0) {
-				if (!g_finding) {
-					g_finding = true;
-					Find(11);
+			k.level = std::clamp(k.level + a_amount, 0.0f, 1.0f);
+			k.last = GameDays();
+			if (a_k == kButt) g_level = k.level;
+			if (k.slot < 0) {
+				if (!k.finding) {
+					k.finding = true;
+					Find(a_k, 11);
 				}
 				return;
 			}
-			Push(g_level);
+			Push(a_k, k.level);
 		}
+		void Hit(float a_amount) { Hit(kButt, a_amount); }
 		void Tick()
 		{
 			if (!g_loaded || !Female()) {
 				return;
 			}
 			const double now = GameDays();
-			if (g_active.load()) {
-				Hit(0.035f);  // ~30 s of spanking -> full red
-				g_last = now;
-			} else if (g_level > 0.0f) {
-				const double dt = now - g_last;
-				if (dt > 0.0) {
-					g_level = std::max(0.0f, g_level - static_cast<float>(dt * 24.0 / kFadeHours));
+			static int   s_n = 0;
+			++s_n;
+			for (int i = 0; i < kKinds; ++i) {
+				auto& k = g_k[i];
+				if (g_act[i].load()) {
+					Hit(i, k.rate);
+					k.last = now;
+					if (s_n % 5 == 0) Body::Sensed(i);  // her body learns it: more arousal the more sensitive she has become
+				} else if (k.level > 0.0f) {
+					const double dt = now - k.last;
+					if (dt > 0.0) {
+						k.level = std::max(0.0f, k.level - static_cast<float>(dt * 24.0 / k.fadeH));
+					}
+					k.last = now;
+					if (k.level <= 0.0f) {
+						k.level = 0.0f;
+						Push(i, 0.0f, true);
+						Save(i);
+						continue;
+					}
+				} else {
+					k.last = now;
+					continue;
 				}
-				g_last = now;
-				if (g_level <= 0.0f) {
-					g_level = 0.0f;
-					Push(0.0f, true);
-					Save();
-					return;
+				// hickeys stay dark for the first part, then fade
+				const float shownLv = i == kSuck ? std::min(1.0f, k.level * 1.6f) : k.level;
+				if (std::abs(shownLv - k.shown) >= 0.02f) {
+					Push(i, shownLv);
 				}
-			} else {
-				g_last = now;
-				return;
+				if (s_n % 10 == 0) {
+					Save(i);
+				}
 			}
-			// push only when it visibly changed (each push re-applies the overlay)
-			if (std::abs(g_level - g_shown) >= 0.02f) {
-				Push(g_level);
-			}
-			static int s_n = 0;
-			if (++s_n % 10 == 0) {
-				Save();
-			}
+			g_level = g_k[kButt].level;
 		}
 		void Reset()
 		{
-			g_level = 0.0f;
-			g_shown = -1.0f;
-			g_slot = -1;
-			g_loaded = false;
+			for (auto& k : g_k) {
+				k.level = 0.0f;
+				k.shown = -1.0f;
+				k.slot = -1;
+				k.finding = false;
+			}
+			for (auto& a : g_act) a = false;
 			g_active = false;
-			g_finding = false;
+			g_loaded = false;
+			g_level = 0.0f;
 		}
 		void Load()
 		{
 			Reset();
 			auto pc = static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton());
-			CallStatic(
-				"StorageUtil", "GetIntValue",
-				[pc](const RE::BSScript::Variable& v) {
-					const int slot = v.IsInt() ? v.GetSInt() : -1;
-					CallStatic(
-						"StorageUtil", "GetFloatValue",
-						[slot](const RE::BSScript::Variable& f) {
-							const float lv = f.IsFloat() ? f.GetFloat() : 0.0f;
-							SKSE::GetTaskInterface()->AddTask([slot, lv] {
-								g_slot = slot >= 2 && slot < 12 ? slot : -1;
-								g_level = lv;
-								g_last = GameDays();
-								g_shown = -1.0f;  // re-push once (the 3D was rebuilt on load)
-								g_loaded = true;
-							});
-						},
-						pc, std::string("BFH.SpankLevel"), 0.0f);
-					CallStatic(
-						"StorageUtil", "GetIntValue",
-						[](const RE::BSScript::Variable& w) {
-							const int var = w.IsInt() ? w.GetSInt() : 1;
-							SKSE::GetTaskInterface()->AddTask([var] { g_var = std::clamp(var, 1, 5); });
-						},
-						pc, std::string("BFH.SpankVar"), static_cast<std::int32_t>(1));
-				},
-				pc, std::string("BFH.SpankSlot"), static_cast<std::int32_t>(-1));
+			auto left = std::make_shared<std::atomic_int>(kKinds * 3);
+			auto done = [left] {
+				if (--(*left) == 0) {
+					SKSE::GetTaskInterface()->AddTask([] {
+						for (auto& k : g_k) {
+							if (k.slot < 2 || k.slot > 11) k.slot = -1;
+							k.var = std::clamp(k.var, 1, k.vars);
+							k.last = GameDays();
+							k.shown = -1.0f;  // re-push once (the 3D was rebuilt on load)
+						}
+						g_level = g_k[kButt].level;
+						g_loaded = true;
+					});
+				}
+			};
+			for (int i = 0; i < kKinds; ++i) {
+				const std::string p = std::string("BFH.") + g_k[i].key;
+				CallStatic("StorageUtil", "GetFloatValue", [i, done](const RE::BSScript::Variable& v) { g_k[i].level = v.IsFloat() ? v.GetFloat() : 0.0f; done(); }, pc, p + "Level", 0.0f);
+				CallStatic("StorageUtil", "GetIntValue", [i, done](const RE::BSScript::Variable& v) { g_k[i].slot = v.IsInt() ? v.GetSInt() : -1; done(); }, pc, p + "Slot", static_cast<std::int32_t>(-1));
+				CallStatic("StorageUtil", "GetIntValue", [i, done](const RE::BSScript::Variable& v) { g_k[i].var = v.IsInt() ? v.GetSInt() : 1; done(); }, pc, p + "Var", static_cast<std::int32_t>(1));
+			}
 		}
 	}
 
