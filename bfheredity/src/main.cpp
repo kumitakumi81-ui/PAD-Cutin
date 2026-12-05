@@ -79,6 +79,8 @@ namespace
 		bool          shimeGame = true;         // 締めるミニゲーム in OStim scenes with penetration
 		std::uint32_t shimeKey = 0x2A;          // 0.18.6: the squeeze key (SkyUI key code: keyboard scan code, mouse 256+, pad 266+). Left Shift
 		bool          shimeFx = true;           // 0.18.6: heartbeat, flashes, rumble, voice, slow motion at his climax
+		bool          shimeEdge = true;         // 0.18.8: climax control - near his limit she holds him back until she lets him
+		int           shimeEdgeMax = 5;         // how many times he can be held back before he can't any more (0 = no limit)
 		float         shimeFxStrength = 1.0f;   // 0 .. 2
 		bool          hairGrowth = true;        // her hair down there grows back slowly (Cubic Hairs Renewal)
 		float         hairSpeed = 1.0f;         // 1.0 = about two weeks to grow back, a month to get thick
@@ -264,6 +266,10 @@ namespace
 				g_settings.shimeGame = b();
 			} else if (key == "ishimekey") {
 				g_settings.shimeKey = static_cast<std::uint32_t>(std::strtoul(val.c_str(), nullptr, 0));
+			} else if (key == "bshimeedge") {
+				g_settings.shimeEdge = b();
+			} else if (key == "ishimeedgemax") {
+				g_settings.shimeEdgeMax = std::clamp(std::atoi(val.c_str()), 0, 99);
 			} else if (key == "bshimefx") {
 				g_settings.shimeFx = b();
 			} else if (key == "fshimefx") {
@@ -7608,6 +7614,9 @@ namespace
 			std::uint32_t flashCol = 0;  // its colour (alpha = strength)
 			float herT = -100.0f;        // she came
 			float squeezeT = -100.0f;    // the key went down at the right moment
+			bool  brink = false;         // 0.18.8: at his limit
+			float holdT = 0.0f;          // 0..1 how far the "let him" hold has come
+			int   edges = 0, edgeMax = 0;
 		};
 		inline std::mutex       g_vlock;
 		inline View             g_view;
@@ -7678,6 +7687,12 @@ namespace
 		inline float      s_heat = 0.0f, s_uzu = 0.0f, s_heatPrev = 0.0f;
 		inline int        s_ok = 0, s_kara = 0, s_miss = 0, s_streak = 0;
 		inline float      s_sync = 0.2f;
+		// 0.18.8: climax control
+		inline bool       s_brink = false;    // he is at his limit right now
+		inline bool       s_allow = false;    // she let him go
+		inline int        s_edges = 0;        // times he was held back
+		inline float      s_edgeAt = -100.0f; // clock of the last hold-back
+		inline float      s_holdT = 0.0f;     // how long the key has been held at the brink
 		inline float      g_mul = 1.0f;  // the last scene's amount multiplier (for the sample / what she keeps)
 
 		class InputSink : public RE::BSTEventSink<RE::InputEvent*>
@@ -7731,6 +7746,10 @@ namespace
 			g_view.ok = s_ok;
 			g_view.kara = s_kara;
 			g_view.miss = s_miss;
+			g_view.brink = s_brink && !s_allow;
+			g_view.holdT = std::clamp(s_holdT / 0.8f, 0.0f, 1.0f);
+			g_view.edges = s_edges;
+			g_view.edgeMax = g_settings.shimeEdgeMax;
 		}
 
 		inline void Finish()
@@ -7739,8 +7758,9 @@ namespace
 				return;
 			}
 			s_active = false;
-			g_mul = std::clamp(0.8f + 0.06f * s_ok + 0.12f * s_kara - 0.03f * s_miss, 0.8f, 1.6f);
-			Notify(std::format("締め：ぴったり{}・絡みつき{}・外し{}（量 ×{:.2f}）", s_ok, s_kara, s_miss, g_mul));
+			g_mul = std::clamp(0.8f + 0.06f * s_ok + 0.12f * s_kara - 0.03f * s_miss + 0.08f * static_cast<float>(s_edges), 0.8f, 2.0f);  // 0.18.8: each hold-back adds
+			Notify(s_edges ? std::format("締め：ぴったり{}・絡みつき{}・外し{}・寸止め{}（量 ×{:.2f}）", s_ok, s_kara, s_miss, s_edges, g_mul)
+			               : std::format("締め：ぴったり{}・絡みつき{}・外し{}（量 ×{:.2f}）", s_ok, s_kara, s_miss, g_mul));
 			Log("shime: done ok {} kara {} miss {} -> x{:.2f}", s_ok, s_kara, s_miss, g_mul);
 			Publish();
 			Womb::g_hideForGame = false;
@@ -7763,6 +7783,10 @@ namespace
 			s_sync = 0.2f;
 			s_heat = s_uzu = s_heatPrev = 0;
 			g_pressed = false;
+			s_brink = s_allow = false;
+			s_edges = 0;
+			s_edgeAt = -100.0f;
+			s_holdT = 0.0f;
 			{
 				std::scoped_lock l(g_vlock);
 				g_view = View{};
@@ -7960,6 +7984,8 @@ namespace
 						std::scoped_lock l(g_vlock);
 						g_view.climaxT = g_clock.load();
 					}
+					s_allow = s_brink = false;  // 0.18.8: if the scene goes on, the next round starts fresh
+					s_holdT = 0.0f;
 					// 0.18.6: the moment - time slows, a warm white flash, the pad throbs, she gasps
 					Flash(0xE6F0FF, 0.42f * Fx());
 					SlowMo(0.45f, 0.8f);
@@ -7973,6 +7999,40 @@ namespace
 				}
 				s_heatPrev = x;
 				s_heat = std::clamp(x, 0.0f, 1.0f);
+				// 0.18.8: climax control - at his limit she keeps him there (holding back) until she lets him go
+				if (g_settings.shimeEdge && s_active && !s_paused && !s_allow) {
+					const bool spent = g_settings.shimeEdgeMax > 0 && s_edges >= g_settings.shimeEdgeMax;
+					if (x >= 0.90f && spent) {
+						s_allow = true;
+						Pop1("もう、我慢できない", 0xFFAA78FF, 48.0f, 0.0f, 0.30f);
+						Rumble(0.4f, 0.5f, 0.3f);
+					} else if (x >= 0.90f) {
+						if (!s_brink) {
+							s_brink = true;
+							s_holdT = 0.0f;
+							Pop1("限界", 0xFFAA78FF, 56.0f, 0.0f, 0.30f);
+							Rumble(0.3f, 0.4f, 0.2f);
+						}
+						if (x >= 0.94f) {  // hold him back: just under the edge
+							if (auto him = RE::TESForm::LookupByID<RE::Actor>(s_partner)) {
+								Excite(him, -(x * 100.0f - 86.0f));
+							}
+							if (g_clock.load() - s_edgeAt > 2.5f) {
+								s_edgeAt = g_clock.load();
+								++s_edges;
+								Pop1(std::format("寸止め {}", s_edges).c_str(), 0xFFE6C8FF, 44.0f, 0.18f, 0.22f);
+								Excite(RE::PlayerCharacter::GetSingleton(), 4.0f);
+								s_sync = std::min(1.0f, s_sync + 0.05f);
+								Shake(0.06f, 0.2f);
+								Rumble(0.25f, 0.15f, 0.2f);
+								Blush(5.0f);
+							}
+						}
+					} else if (x < 0.85f) {
+						s_brink = false;
+						s_holdT = 0.0f;
+					}
+				}
 			}, him);
 			CallStatic("OActor", "GetExcitement", [](const RE::BSScript::Variable& v) {
 				const float u = std::clamp((v.IsFloat() ? v.GetFloat() : 0.0f) / 100.0f, 0.0f, 1.0f);
@@ -7990,6 +8050,20 @@ namespace
 				s_uzu = u;
 			},
 				static_cast<RE::Actor*>(pc));
+			// 0.18.8: at the brink, holding the key lets him go
+			if (s_brink && !s_allow) {
+				s_holdT = g_shift.load() ? s_holdT + a_dt : std::max(0.0f, s_holdT - a_dt * 2.0f);
+				if (s_holdT >= 0.8f) {
+					s_allow = true;
+					s_brink = false;
+					Pop1("受け止める", 0xFFF0E8FF, 56.0f, 0.0f, 0.30f);
+					Excite(him, 20.0f);
+					Excite(pc, 10.0f);
+					Rumble(0.4f, 0.6f, 0.4f);
+					s_voiceAt = -100.0f;
+					Sigh(Heat::kHot);
+				}
+			}
 			// 0.18.6: the key went down while he drew back - a small answer in the pad
 			if (g_pressed.exchange(false) && s_dir > 0) {
 				Rumble(0.12f, 0.18f, 0.1f);
@@ -8135,6 +8209,21 @@ namespace
 			KKMenu::AddRect(dl, V(kx, ky), V(kx + 110 * s, ky + 30 * s), C(255, 220, 230, 0.9f), 1.5f * s);
 			const std::string keyLabel = KeyName(g_settings.shimeKey ? g_settings.shimeKey : 0x2Au) + " 締める";
 			KKMenu::AddText(dl, 18 * s, V(kx + 12 * s, ky + 5 * s), C(255, 255, 255, 1), keyLabel.c_str());
+			// 0.18.8: climax control - the banner at his limit, and how far the "let him" hold has come
+			if (v.brink) {
+				const float bw = 560 * s, bh = 78 * s, bx = vp.x * 0.5f - bw * 0.5f, by = vp.y * 0.16f;
+				const float glow = 0.55f + 0.45f * std::sin(t * 7.0f);
+				KKMenu::AddRectFilled(dl, V(bx, by), V(bx + bw, by + bh), C(30, 0, 18, 0.72f));
+				KKMenu::AddRect(dl, V(bx, by), V(bx + bw, by + bh), C(255, 150, 190, 0.5f + 0.5f * glow), 2.0f * s);
+				KKMenu::AddText(dl, 28 * s, V(bx + 20 * s, by + 8 * s), C(255, 200, 220, 1), "限界 ― 彼はもう、すぐそこ");
+				const std::string how = KeyName(g_settings.shimeKey ? g_settings.shimeKey : 0x2Au) + " 長押しで受け止める／離して焦らす";
+				KKMenu::AddText(dl, 18 * s, V(bx + 20 * s, by + 44 * s), C(240, 220, 230, 0.95f), how.c_str());
+				KKMenu::AddRectFilled(dl, V(bx, by + bh - 6 * s), V(bx + bw * v.holdT, by + bh), C(255, 230, 240, 0.95f));
+			}
+			if (v.edges > 0) {
+				const std::string e = v.edgeMax > 0 ? std::format("寸止め {} / {}", v.edges, v.edgeMax) : std::format("寸止め {}", v.edges);
+				KKMenu::AddText(dl, 18 * s, V(x0 + 230 * s, y0 + 16 * s), C(255, 220, 200, 0.95f), e.c_str());
+			}
 			// two hearts at the top, closing in as they fall in step
 			const float hx = 34 * s * (1.0f - v.sync), hy = 42 * s;
 			const float hr = 9 * s * (1.0f + (fx > 0.0f ? 0.35f * beat : 0.0f));  // 0.18.6: they beat
