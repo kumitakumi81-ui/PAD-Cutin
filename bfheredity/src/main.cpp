@@ -3307,7 +3307,7 @@ namespace
 			const RE::FormID who = a_event->speakerRef->GetFormID();
 			if (a_event->topicInfoFormID == Own(PoolData::kAssistInfo)) {
 				g_amountMul = 1.2f;  // her hands help
-				Later(1.0f, [who] { SceneCollect(RE::TESForm::LookupByID<RE::Actor>(who), false); });
+				LaterSave(1.0f, [who] { SceneCollect(RE::TESForm::LookupByID<RE::Actor>(who), false); });
 				return RE::BSEventNotifyControl::kContinue;
 			}
 			if (const auto ci = a_event->topicInfoFormID; ci == Own(PoolData::kCelMeet)) {
@@ -3323,28 +3323,28 @@ namespace
 				Cel45(60);
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel6Give)) {
-				Later(0.5f, [] { Cel45(61); });
+				LaterSave(0.5f, [] { Cel45(61); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kAskFavor)) {
-				Later(0.5f, [who] { FavorAsk(who); });
+				LaterSave(0.5f, [who] { FavorAsk(who); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kAskFavorDone)) {
-				Later(0.5f, [who] { FavorDone(who); });
+				LaterSave(0.5f, [who] { FavorDone(who); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci >= Own(PoolData::kAskShareFirst) && ci <= Own(PoolData::kAskShareLast)) {
-				Later(0.5f, [who] { ShareFrom(who); });
+				LaterSave(0.5f, [who] { ShareFrom(who); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kAskSumata)) {
-				Later(0.5f, [who] { AskSumata(who); });
+				LaterSave(0.5f, [who] { AskSumata(who); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci >= Own(PoolData::kThicketAsk) && ci <= Own(PoolData::kThicketAskLast)) {
-				Later(0.3f, [who] { Hair::ThicketAsk(who); });
+				LaterSave(0.3f, [who] { Hair::ThicketAsk(who); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci >= Own(PoolData::kThicketGive) && ci <= Own(PoolData::kThicketGiveLast)) {
-				Later(0.6f, [who] { Hair::ThicketGive(who); });
+				LaterSave(0.6f, [who] { Hair::ThicketGive(who); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCelBuyHoney)) {
-				Later(0.8f, [] { CelBuyHoney(); });
+				LaterSave(0.8f, [] { CelBuyHoney(); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kLys3Start)) {
 				Dib3Start();
@@ -3353,37 +3353,37 @@ namespace
 				Dib3Stage(30);
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCelianTalk)) {
-				Later(1.0f, [who] { Dib3(0, who); });
+				LaterSave(1.0f, [who] { Dib3(0, who); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kHalvarTalk)) {
-				Later(1.0f, [who] { Dib3(1, who); });
+				LaterSave(1.0f, [who] { Dib3(1, who); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kZaidTalk)) {
-				Later(0.8f, [who] { Dib3(2, who); });
+				LaterSave(0.8f, [who] { Dib3(2, who); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kZaidDrink)) {
-				Later(0.8f, [who] { Dib3(3, who); });
+				LaterSave(0.8f, [who] { Dib3(3, who); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kLys2Start)) {
 				Dib2(0);
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kLys2Oil)) {
-				Later(0.8f, [] { Dib2(1); });
+				LaterSave(0.8f, [] { Dib2(1); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kLys2Dance)) {
-				Later(0.8f, [] { Dib2(2); });
+				LaterSave(0.8f, [] { Dib2(2); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kLys2Skin)) {
-				Later(0.8f, [] { Dib2(3); });
+				LaterSave(0.8f, [] { Dib2(3); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kLys2Oath)) {
-				Later(0.8f, [] { Dib2(4); });
+				LaterSave(0.8f, [] { Dib2(4); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel11Next)) {
 				QuestStage(QuestOf(PoolData::kCel11Quest), 10, { 10, 20, 25 }, 30);
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel11Give)) {
-				Later(0.5f, [] { Cel810Give(11); });
+				LaterSave(0.5f, [] { Cel810Give(11); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel12Next)) {
 				QuestStage(QuestOf(PoolData::kCel12Quest), 10, { 10, 20 }, 30);
@@ -3392,10 +3392,10 @@ namespace
 				}
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel12Give)) {
-				Later(0.5f, [] { Cel810Give(12); });
+				LaterSave(0.5f, [] { Cel810Give(12); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kUragTrade)) {
-				Later(1.0f, [who] {
+				LaterSave(1.0f, [who] {
 					auto u = RE::TESForm::LookupByID<RE::Actor>(who);
 					auto it = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kCodexCopy));
 					if (!u || !it) {
@@ -3418,13 +3418,13 @@ namespace
 				QuestStage(QuestOf(PoolData::kCel10Quest), 10, { 10, 20, 25 }, 30);
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel8Give)) {
-				Later(0.5f, [] { Cel810Give(8); });
+				LaterSave(0.5f, [] { Cel810Give(8); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel9Give)) {
-				Later(0.5f, [] { Cel810Give(9); });
+				LaterSave(0.5f, [] { Cel810Give(9); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel10Give)) {
-				Later(0.5f, [] { Cel810Give(10); });
+				LaterSave(0.5f, [] { Cel810Give(10); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel7Dibella)) {
 				Dib1Stage(5);
@@ -3439,34 +3439,34 @@ namespace
 				ShelfStart();
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kShelfGive)) {
-				Later(0.5f, [] { ShelfGive(); });
+				LaterSave(0.5f, [] { ShelfGive(); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel7Next)) {
 				Cel45(70);
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel7Give)) {
-				Later(0.5f, [] { Cel45(71); });
+				LaterSave(0.5f, [] { Cel45(71); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel4Next)) {
 				Cel45(40);
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel4Mead)) {
-				Later(0.5f, [] { Cel45(41); });
+				LaterSave(0.5f, [] { Cel45(41); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel4Wash)) {
-				Later(0.5f, [] { Cel45(42); });
+				LaterSave(0.5f, [] { Cel45(42); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel4Give)) {
-				Later(0.5f, [] { Cel45(43); });
+				LaterSave(0.5f, [] { Cel45(43); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel5Next)) {
 				Cel45(50);
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel5Win1) || ci == Own(PoolData::kCel5Win2) || ci == Own(PoolData::kCel5Heal)) {
-				Later(0.5f, [] { Cel45(51); });
+				LaterSave(0.5f, [] { Cel45(51); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel5Give)) {
-				Later(0.5f, [] { Cel45(53); });
+				LaterSave(0.5f, [] { Cel45(53); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel3Next)) {
 				if (auto pocket = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kPocketFaction))) {
@@ -3475,7 +3475,7 @@ namespace
 				Cel3Stage(10);
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel3Buy)) {
-				Later(0.5f, [] {
+				LaterSave(0.5f, [] {
 					auto pc = RE::PlayerCharacter::GetSingleton();
 					if (auto gold = RE::TESForm::LookupByID<RE::TESBoundObject>(0x0000000F)) {
 						CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(gold), static_cast<std::int32_t>(300), false,
@@ -3488,22 +3488,22 @@ namespace
 				});
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel3Back)) {
-				Later(0.5f, [] { Cel3Back(); });
+				LaterSave(0.5f, [] { Cel3Back(); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel3Give)) {
-				Later(0.5f, [] { Cel3Give(); });
+				LaterSave(0.5f, [] { Cel3Give(); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel2Next)) {
 				Cel2Stage(10);
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel2Persuade)) {
-				Later(0.5f, [] { UragHandsCodex(false); });
+				LaterSave(0.5f, [] { UragHandsCodex(false); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel2Bribe)) {
-				Later(0.5f, [] { UragHandsCodex(true); });
+				LaterSave(0.5f, [] { UragHandsCodex(true); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel2Give)) {
-				Later(0.5f, [] { Cel2Give(); });
+				LaterSave(0.5f, [] { Cel2Give(); });
 				return RE::BSEventNotifyControl::kContinue;
 			}
 			if (const auto info = a_event->topicInfoFormID; info == Own(PoolData::kBalAsk) || info == Own(PoolData::kBalAsk2)) {
@@ -3525,10 +3525,10 @@ namespace
 			} else if (info == Own(PoolData::kBalDibella)) {
 				Fade(4.0f);
 				Blush(20.0f);
-				Later(2.0f, [] { BalTrial(1, 41); });
+				LaterSave(2.0f, [] { BalTrial(1, 41); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (info == Own(PoolData::kBalMara)) {
-				Later(1.0f, [] { BalTrial(2, 42); });
+				LaterSave(1.0f, [] { BalTrial(2, 42); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (info == Own(PoolData::kPactOrder)) {
 				g_pact.route = 2;
@@ -3537,18 +3537,18 @@ namespace
 			} else if (info == Own(PoolData::kPactEiraTalk) || info == Own(PoolData::kPactLiviaTalk) || info == Own(PoolData::kPactHelgaTalk)) {
 				g_pact.talked |= info == Own(PoolData::kPactEiraTalk) ? 1 : info == Own(PoolData::kPactLiviaTalk) ? 2 : 4;
 				if (g_pact.talked == 7 && g_pact.stage == 20) {
-					Later(3.0f, [] { PactSummoned(); });
+					LaterSave(3.0f, [] { PactSummoned(); });
 				}
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (info == Own(PoolData::kPactEscape)) {
-				Later(1.0f, [] { PactEscape(); });
+				LaterSave(1.0f, [] { PactEscape(); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (info == Own(PoolData::kPactDeal1) || info == Own(PoolData::kPactDeal2) || info == Own(PoolData::kPactDeal3)) {
 				PactStage(35);
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (info == Own(PoolData::kPactBlood)) {
 				PactStage(40);
-				Later(0.5f, [] {
+				LaterSave(0.5f, [] {
 					if (!g_pact.borak) {
 						if (auto r = PlaceOwn(PoolData::kPactBorak, GorekOrKeep(), 200.0f, 0.0f)) {
 							g_pact.borak = r->GetFormID();
@@ -3563,7 +3563,7 @@ namespace
 			} else if (info == Own(PoolData::kPactPickBorak)) {
 				g_pact.partner = 2;
 				PactStage(43);
-				Later(2.0f, [] {
+				LaterSave(2.0f, [] {
 					auto pc = RE::PlayerCharacter::GetSingleton();
 					if (auto r = PlaceOwn(PoolData::kPactRival, pc, 0.0f, 450.0f)) {
 						g_pact.rival = r->GetFormID();
@@ -3581,11 +3581,11 @@ namespace
 				PactStage(60);
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (info == Own(PoolData::kNightPrice)) {
-				Later(1.0f, [] {
+				LaterSave(1.0f, [] {
 					auto b = NightBorak();
 					Fade(3.0f);
 					NightStage(20);
-					Later(3.0f, [] {
+					LaterSave(3.0f, [] {
 						auto msg = RE::TESForm::LookupByID(Own(PoolData::kNightHowMsg));
 						if (!msg) {
 							return;
@@ -3611,14 +3611,14 @@ namespace
 				g_night.retryAt = static_cast<float>(GameDays()) + 2.0f;
 				NightStage(35);
 			} else if (info == Own(PoolData::kPactSpyTalk)) {
-				Later(1.0f, [] { PactSpyUnmasked(); });
+				LaterSave(1.0f, [] { PactSpyUnmasked(); });
 			} else if (info == Own(PoolData::kPactLetterChief) || info == Own(PoolData::kPactLetterBorak)) {
 				g_pact.kids = -1;
 				PactStage(80);
 			} else if (info == Own(PoolData::kPactEndChief) || info == Own(PoolData::kPactEndBorak)) {
-				Later(1.5f, [] { PactReward(); });
+				LaterSave(1.5f, [] { PactReward(); });
 			} else if (info == Own(PoolData::kPactCleanse)) {
-				Later(1.0f, [] { PactCleanse(); });
+				LaterSave(1.0f, [] { PactCleanse(); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (info == Own(PoolData::kBalRelapse)) {
 				BalObjective(70, true);
@@ -3634,7 +3634,7 @@ namespace
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (info == Own(PoolData::kBalRitual)) {
 				Fade(3.0f);
-				Later(2.0f, [] {
+				LaterSave(2.0f, [] {
 					g_bal.final = 1;
 					Notify("コールドハーバーの冷たい風が吹きつける……");
 					SpawnAvatar(RE::PlayerCharacter::GetSingleton(), 0.0f, 400.0f, 1.45f);
@@ -3653,7 +3653,7 @@ namespace
 				const bool seduce = ai >= Own(PoolData::kAskSeduceFirst);
 				const bool trade = !seduce && ai >= Own(PoolData::kAskTradeFirst);
 				g_amountMul = seduce ? 1.2f : 0.8f;  // her hands > a plain ask or a paid one
-				Later(1.0f, [who, seduce, trade] {
+				LaterSave(1.0f, [who, seduce, trade] {
 					LoadSettings(false);
 					auto a = RE::TESForm::LookupByID<RE::Actor>(who);
 					if (!a) {
@@ -3687,7 +3687,7 @@ namespace
 				return RE::BSEventNotifyControl::kContinue;
 			}
 			if (const auto ai = a_event->topicInfoFormID; ai >= Own(PoolData::kAskMouthFirst) && ai <= Own(PoolData::kAskMouthLast)) {
-				Later(1.0f, [who] {
+				LaterSave(1.0f, [who] {
 					auto a = RE::TESForm::LookupByID<RE::Actor>(who);
 					if (!a) {
 						return;
@@ -3700,22 +3700,22 @@ namespace
 				return RE::BSEventNotifyControl::kContinue;
 			}
 			if (const auto ai = a_event->topicInfoFormID; ai >= Own(PoolData::kAskCondomFirst) && ai <= Own(PoolData::kAskCondomLast)) {
-				Later(1.0f, [who] { AskWithCondom(who); });
+				LaterSave(1.0f, [who] { AskWithCondom(who); });
 				return RE::BSEventNotifyControl::kContinue;
 			}
 			if (const auto ai = a_event->topicInfoFormID; ai >= Own(PoolData::kAskBareFirst) && ai <= Own(PoolData::kAskBareLast)) {
-				Later(1.0f, [who] { AskWithShow(who, 2); });
+				LaterSave(1.0f, [who] { AskWithShow(who, 2); });
 				return RE::BSEventNotifyControl::kContinue;
 			}
 			if (const auto ai = a_event->topicInfoFormID; (ai >= Own(PoolData::kAskPantsFirst) && ai <= Own(PoolData::kAskPantsLast)) || (ai >= Own(PoolData::kAskStripFirst) && ai <= Own(PoolData::kAskStripLast))) {
 				const bool strip = ai >= Own(PoolData::kAskStripFirst);
-				Later(1.0f, [who, strip] { AskWithShow(who, strip ? 1 : 0); });
+				LaterSave(1.0f, [who, strip] { AskWithShow(who, strip ? 1 : 0); });
 				return RE::BSEventNotifyControl::kContinue;
 			}
 			if (!s_info || a_event->topicInfoFormID != s_info) {
 				return RE::BSEventNotifyControl::kContinue;
 			}
-			Later(1.0f, [who] {  // let the dialogue menu close first
+			LaterSave(1.0f, [who] {  // let the dialogue menu close first
 				LoadSettings(false);
 				auto a = RE::TESForm::LookupByID<RE::Actor>(who);
 				if (g_settings.soloScene && a && !a->IsChild() && a->GetActorBase() && (!g_settings.maleOnly || a->GetActorBase()->GetSex() == RE::SEX::kMale)) {
@@ -5168,7 +5168,7 @@ namespace
 				Log("condom: {} caught it ({:.2f})", who, amount);
 				Notify(who + "は、避妊具の中で果てた");
 				// if he never takes it off (scene ends with it on, he walks away), it is found later
-				Later(90.0f, [him] { GiveUsedCondom(him, true); });
+				LaterSave(90.0f, [him] { GiveUsedCondom(him, true); });
 			},
 			pc, std::string("FW.SpermAmount"), static_cast<std::int32_t>(a_idx));
 		return true;
@@ -8984,7 +8984,7 @@ namespace
 			Notify("……リュシアの手拍子に合わせて、ゆっくりと舞い始める。鈴が鳴ったら、" + Shime::KeyName(g_settings.shimeKey ? g_settings.shimeKey : 0x2Au) + " を");
 			auto hits = std::make_shared<int>(0);
 			for (int k = 0; k < 5; ++k) {
-				Later(2.5f + 2.5f * k, [hits, k] {
+				LaterSave(2.5f + 2.5f * k, [hits, k] {
 					Notify("♪ 鈴");
 					const bool already = Shime::g_shift.load();
 					auto got = std::make_shared<bool>(false);
@@ -8997,7 +8997,7 @@ namespace
 						});
 					}
 					if (k == 4) {
-						Later(1.5f, [hits] {
+						LaterSave(1.5f, [hits] {
 							Anim(RE::PlayerCharacter::GetSingleton(), "IdleForceDefaultState");
 							g_dib2Score += *hits >= 4 ? 2 : (*hits >= 2 ? 1 : 0);
 							Notify(*hits >= 4 ? "リュシア「……見事。鈴の音が、あなたの体から鳴っているみたいだった」" :
@@ -9022,7 +9022,7 @@ namespace
 						Fade(3.0f);
 						Later(1.5f, [] { Notify("リュシア「息は、吐きながら受け入れるの。……そう、吸う時に、きゅっと」"); });
 						Later(5.0f, [] { Notify("リュシア「声は抑えなくていいわ。女神には、届かせるものだから」"); });
-						Later(8.5f, [] {
+						LaterSave(8.5f, [] {
 							Blush(20.0f);
 							g_dib2Score += 1;
 							Notify("リュシア「……今の声、女神にも届いたかしら」");
@@ -9034,7 +9034,7 @@ namespace
 			break;
 		case 4:
 			Fade(2.5f);
-			Later(2.0f, [] {
+			LaterSave(2.0f, [] {
 				Blush(15.0f);
 				Notify("「この身を女神の侍女として捧げ、宿る命の道を照らします」――下腹部に、淡い金色の花の紋がふわりと浮かんだ");
 				GiveItem(PoolData::kBell, 1);
