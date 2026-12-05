@@ -6852,6 +6852,7 @@ namespace
 	}
 
 	// ------------------------------------------------------------------ 0.18: 体の記録 — その身に刻まれしもの
+	namespace Spank { extern std::atomic_bool g_active; void Hit(float a_amount); void Tick(); void Load(); void Reset(); }
 	namespace Body
 	{
 		struct Rec
@@ -6973,6 +6974,7 @@ namespace
 				"OMetadata", "GetActionTypes",
 				[](const RE::BSScript::Variable& v) {
 					std::uint32_t fl = 0;
+					bool spank = false;  // 0.18.19
 					if (v.IsArray()) {
 						if (auto arr = v.GetArray()) {
 							for (std::uint32_t i = 0; i < arr->size(); ++i) {
@@ -6981,11 +6983,13 @@ namespace
 								else if (t == "vaginalsex") fl |= kVag;
 								else if (t == "analsex") fl |= kAnal;
 								else if (t == "thighjob") fl |= kThigh;
+								if (t == "spanking") spank = true;
 							}
 						}
 					}
 					g_sceneFlags = fl;
 					g_threadFlags |= fl;
+					Spank::g_active = spank;
 					if ((fl & kVag) && Virgin()) {  // 0.18.18
 						SKSE::GetTaskInterface()->AddTask([] { FirstTime(); });
 					}
@@ -7040,6 +7044,7 @@ namespace
 			}
 			const auto f = g_threadFlags.exchange(0);
 			g_sceneFlags = 0;
+			Spank::g_active = false;
 			if (f & kOral) ++g_rec.lipsGave;
 			if (f & kVag) ++g_rec.front;
 			if (f & kAnal) ++g_rec.rear, g_rec.lastRear = GameDays();
@@ -8227,6 +8232,7 @@ namespace
 			CheckDibella3();
 			CheckDibella4();
 			Hair::Tick();
+			Spank::Tick();
 			Guard::Tick();
 			Body::Tick();
 			Unstick::Tick();
@@ -8404,6 +8410,7 @@ namespace
 	void ResetAll()
 	{
 		Stash::Reset();
+		Spank::Reset();
 		for (auto& s : g_slots) {
 			if (s.state == State::kApplied) {
 				if (auto npc = RE::TESForm::LookupByID<RE::TESNPC>(s.base)) {
@@ -10655,6 +10662,163 @@ namespace
 		Sink g_sink;
 	}
 
+	// 0.18.19: spank marks of our own - a red overlay on both cheeks (RaceMenu body overlay), deeper with every slap, fading over game hours.
+	namespace Spank
+	{
+		std::atomic_bool g_active{ false };  // the player's OStim scene has the "spanking" action
+		float            g_level = 0.0f;     // 0..1
+		float            g_shown = -1.0f;    // alpha last pushed
+		double           g_last = 0.0;       // game days of the last decay step
+		int              g_slot = -1;        // Body [Ovl#] we own
+		bool             g_finding = false;
+		bool             g_loaded = false;
+		constexpr const char* kTex = "textures\\actors\\character\\BFHeredity\\spank.dds";
+		constexpr const char* kDefTex = "textures\\actors\\character\\overlays\\default.dds";
+		constexpr float kFadeHours = 8.0f;  // full red -> gone
+
+		RE::Actor* Pc() { return RE::PlayerCharacter::GetSingleton(); }
+		bool Female()
+		{
+			auto b = Pc()->GetActorBase();
+			return b && b->GetSex() == RE::SEX::kFemale;
+		}
+		std::string Node(int a_i) { return "Body [Ovl" + std::to_string(a_i) + "]"; }
+		void Save()
+		{
+			auto pc = static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton());
+			CallStatic("StorageUtil", "SetFloatValue", nullptr, pc, std::string("BFH.SpankLevel"), g_level);
+			CallStatic("StorageUtil", "SetIntValue", nullptr, pc, std::string("BFH.SpankSlot"), static_cast<std::int32_t>(g_slot));
+		}
+		void Push(float a_alpha, bool a_clear = false)
+		{
+			if (g_slot < 0) {
+				return;
+			}
+			auto ref = static_cast<RE::TESObjectREFR*>(Pc());
+			const std::string node = Node(g_slot);
+			CallStatic("NiOverride", "AddOverlays", nullptr, ref);
+			CallStatic("NiOverride", "AddNodeOverrideString", nullptr, ref, true, node, static_cast<std::int32_t>(9), static_cast<std::int32_t>(0),
+				std::string(a_clear ? kDefTex : kTex), true);
+			CallStatic("NiOverride", "AddNodeOverrideInt", nullptr, ref, true, node, static_cast<std::int32_t>(7), static_cast<std::int32_t>(-1),
+				static_cast<std::int32_t>(0xFFFFFF), true);
+			CallStatic("NiOverride", "AddNodeOverrideFloat", nullptr, ref, true, node, static_cast<std::int32_t>(8), static_cast<std::int32_t>(-1),
+				a_clear ? 0.0f : a_alpha, true);
+			CallStatic("NiOverride", "ApplyNodeOverrides", nullptr, ref);
+			g_shown = a_clear ? 0.0f : a_alpha;
+		}
+		// look for a free body overlay, from the top down (SlaveTats and others fill from slot 0 up)
+		void Find(int a_i)
+		{
+			if (a_i < 2) {  // 0/1 belong to Dynamic Spanking Overlays; leave them
+				g_finding = false;
+				Log("spank: no free body overlay slot");
+				return;
+			}
+			CallStatic(
+				"NiOverride", "GetNodeOverrideString",
+				[a_i](const RE::BSScript::Variable& v) {
+					std::string t = v.IsString() ? std::string(v.GetString()) : std::string();
+					std::transform(t.begin(), t.end(), t.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+					const bool free = t.empty() || t.find("default.dds") != std::string::npos || t.find("bfheredity") != std::string::npos;
+					SKSE::GetTaskInterface()->AddTask([a_i, free] {
+						if (!free) {
+							Find(a_i - 1);
+							return;
+						}
+						g_slot = a_i;
+						g_finding = false;
+						Log("spank: using body overlay {}", a_i);
+						Save();
+						Push(std::clamp(g_level, 0.0f, 1.0f));
+					});
+				},
+				static_cast<RE::TESObjectREFR*>(Pc()), true, Node(a_i), static_cast<std::int32_t>(9), static_cast<std::int32_t>(0));
+		}
+		void Hit(float a_amount)
+		{
+			if (!Female()) {
+				return;
+			}
+			g_level = std::clamp(g_level + a_amount, 0.0f, 1.0f);
+			g_last = GameDays();
+			if (g_slot < 0) {
+				if (!g_finding) {
+					g_finding = true;
+					Find(11);
+				}
+				return;
+			}
+			Push(g_level);
+		}
+		void Tick()
+		{
+			if (!g_loaded || !Female()) {
+				return;
+			}
+			const double now = GameDays();
+			if (g_active.load()) {
+				Hit(0.035f);  // ~30 s of spanking -> full red
+				g_last = now;
+			} else if (g_level > 0.0f) {
+				const double dt = now - g_last;
+				if (dt > 0.0) {
+					g_level = std::max(0.0f, g_level - static_cast<float>(dt * 24.0 / kFadeHours));
+				}
+				g_last = now;
+				if (g_level <= 0.0f) {
+					g_level = 0.0f;
+					Push(0.0f, true);
+					Save();
+					return;
+				}
+			} else {
+				g_last = now;
+				return;
+			}
+			// push only when it visibly changed (each push re-applies the overlay)
+			if (std::abs(g_level - g_shown) >= 0.02f) {
+				Push(g_level);
+			}
+			static int s_n = 0;
+			if (++s_n % 10 == 0) {
+				Save();
+			}
+		}
+		void Reset()
+		{
+			g_level = 0.0f;
+			g_shown = -1.0f;
+			g_slot = -1;
+			g_loaded = false;
+			g_active = false;
+			g_finding = false;
+		}
+		void Load()
+		{
+			Reset();
+			auto pc = static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton());
+			CallStatic(
+				"StorageUtil", "GetIntValue",
+				[pc](const RE::BSScript::Variable& v) {
+					const int slot = v.IsInt() ? v.GetSInt() : -1;
+					CallStatic(
+						"StorageUtil", "GetFloatValue",
+						[slot](const RE::BSScript::Variable& f) {
+							const float lv = f.IsFloat() ? f.GetFloat() : 0.0f;
+							SKSE::GetTaskInterface()->AddTask([slot, lv] {
+								g_slot = slot >= 2 && slot < 12 ? slot : -1;
+								g_level = lv;
+								g_last = GameDays();
+								g_shown = -1.0f;  // re-push once (the 3D was rebuilt on load)
+								g_loaded = true;
+							});
+						},
+						pc, std::string("BFH.SpankLevel"), 0.0f);
+				},
+				pc, std::string("BFH.SpankSlot"), static_cast<std::int32_t>(-1));
+		}
+	}
+
 	void SpankAfter()
 	{
 		static std::mt19937 s_rng{ std::random_device{}() };
@@ -10662,6 +10826,9 @@ namespace
 		Face(13, 65, 25);
 		Womb::Pop("尻", "＋＋", Womb::Col(255, 120, 130, 1.0f));
 		Notify("……叩かれたお尻が、じんじんと熱い。座るたびに思い出しそう");
+		if (Spank::g_level < 0.6f) {
+			Spank::Hit(0.6f - Spank::g_level);
+		}
 		if (RE::TESDataHandler::GetSingleton()->LookupModByName("OSLAroused.esp")) {
 			CallStatic("OSLAroused_ModInterface", "ModifyArousal", nullptr, static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()), 30.0f, std::string("BF Heredity: spanked"));
 		}
@@ -10906,6 +11073,7 @@ namespace
 				if (auto t = RE::BSTimer::GetSingleton()) { t->SetGlobalTimeMultiplier(1.0f, true); }
 				LeakStop();  // the faction lives in the save; never come back stuck in the leaking walk
 				Stash::Load();
+				Spank::Load();
 				g_ready = true;
 				for (auto& s : g_slots) {
 					if (s.state == State::kApplied) {
