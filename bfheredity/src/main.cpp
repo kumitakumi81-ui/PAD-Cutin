@@ -6293,7 +6293,8 @@ namespace
 	void WombCinematic(std::wstring a_name, std::wstring a_fallback)
 	{
 		auto pc = RE::PlayerCharacter::GetSingleton();
-		const std::wstring inside = a_name.starts_with(L"conception") ? L"inside_conception" : (L"inside_" + a_fallback);
+		// 0.18.29: a film of the father's own kind if there is one (inside_conception_redguard ...), else the usual one
+		const std::wstring inside = a_name.starts_with(L"conception") ? (Video::Exists(L"inside_" + a_name) ? (L"inside_" + a_name) : std::wstring(L"inside_conception")) : (L"inside_" + a_fallback);
 		Log("womb film: {} (inside film {}, camera {}, combat {})", std::filesystem::path(a_name).string(), Video::Exists(inside) ? "found" : "missing", g_settings.camera, pc && pc->IsInCombat());
 		auto play = [a_name, a_fallback] {
 			if (!Video::Play(a_name) && a_name != a_fallback) {
@@ -6509,7 +6510,9 @@ namespace
 							"StorageUtil", "FormListGet",
 							[](const RE::BSScript::Variable& v) {
 								auto dad = AsForm(v) ? AsForm(v)->As<RE::Actor>() : nullptr;
-								WombCinematic(IsOrc(dad) ? L"conception_orc" : L"conception", L"conception");
+								const auto rid = dad && dad->GetRace() ? dad->GetRace()->GetFormID() : 0;
+								const bool redguard = rid == 0x00013748 || rid == 0x00088846;  // RedguardRace, RedguardRaceVampire
+								WombCinematic(IsOrc(dad) ? L"conception_orc" : redguard ? L"conception_redguard" : L"conception", L"conception");
 							},
 							static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton()), std::string("FW.ChildFather"), static_cast<std::int32_t>(0));
 					}
