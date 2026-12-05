@@ -6270,19 +6270,39 @@ namespace
 		if (want == g_fetus.path && g_fetus.node && g_fetus.node->parent == belly) {
 			return;
 		}
-		FetusDetach();
-		RE::NiPointer<RE::NiNode>        model;
-		RE::BSModelDB::DBTraits::ArgsType args{};
-		if (RE::BSModelDB::Demand(want.c_str(), model, args) != RE::BSResource::ErrorCode::kNone || !model) {
-			Log("fetus: cannot load {}", want);
-			g_fetus.path = want;  // do not retry every second
+		// 0.18.17: the model is read on a worker thread (reading it on the main thread could hang the game when the
+		// second trimester began); it is attached on the main thread once it is in memory
+		static std::atomic_bool s_loading{ false };
+		static std::string      s_failed;
+		if (s_loading.load() || want == s_failed) {
 			return;
 		}
-		belly->AttachChild(model.get(), true);
-		g_fetus.node = model;
-		g_fetus.parent = belly;
+		FetusDetach();
 		g_fetus.path = want;
-		Log("fetus: {} on {}", want, belly->name.c_str());
+		s_loading = true;
+		Log("fetus: loading {}", want);
+		std::thread([want] {
+			RE::NiPointer<RE::NiNode>        model;
+			RE::BSModelDB::DBTraits::ArgsType args{};
+			const bool ok = RE::BSModelDB::Demand(want.c_str(), model, args) == RE::BSResource::ErrorCode::kNone && model;
+			SKSE::GetTaskInterface()->AddTask([want, model, ok] {
+				s_loading = false;
+				if (!ok) {
+					s_failed = want;  // not retried every second
+					Log("fetus: cannot load {}", want);
+					return;
+				}
+				auto pc = RE::PlayerCharacter::GetSingleton();
+				auto belly = pc ? BellyNode(pc) : nullptr;
+				if (!belly || g_fetus.path != want || g_fetus.node) {
+					return;
+				}
+				belly->AttachChild(model.get(), true);
+				g_fetus.node = model;
+				g_fetus.parent = belly;
+				Log("fetus: {} on {}", want, belly->name.c_str());
+			});
+		}).detach();
 	}
 
 	// often: keep it upright in her own frame, at the offset from the belly bone
