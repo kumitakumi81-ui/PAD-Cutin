@@ -2884,12 +2884,16 @@ namespace
 	bool       IsCondom(RE::TESForm* a_form);
 	void       GiveUsedCondom(RE::FormID a_him, bool a_found);
 	bool       HasUsedCondom(RE::FormID a_him);
-	std::atomic_bool g_spankAfter{ false };  // 0.18.18: the scene was a spanking: afterwards it stings, and sometimes she is wet
+	std::atomic_bool g_spankAfter{ false };
+	std::atomic_int  g_cumOn{ 0 };  // 1 bottom, 2 chest  // 0.18.18: the scene was a spanking: afterwards it stings, and sometimes she is wet
 	void SpankAfter();
 	void AssistDone(RE::FormID a_npc)
 	{
 		if (g_spankAfter.exchange(false)) {
 			Later(4.0f, [] { SpankAfter(); });
+		}
+		if (const int on = g_cumOn.exchange(0)) {  // 0.18.18: he finished on her: she scoops it up
+			Later(1.0f, [on] { Notify(on == 1 ? "……お尻に、熱いものが伝っていく。指で掬って、小瓶に落とした" : "……胸元を、白いものが伝う。指で掬って、小瓶に落とした"); });
 		}
 		Log("assist: scene over, collecting from {:08X}", a_npc);
 		const float mul = std::exchange(g_amountMul, 1.0f);
@@ -4027,14 +4031,18 @@ namespace
 				});
 				return RE::BSEventNotifyControl::kContinue;
 			}
-			if (const auto ti = a_event->topicInfoFormID; ti == Own(PoolData::kLetBreast) || ti == Own(PoolData::kLetSpank) || ti == Own(PoolData::kLetGrope)) {
-				// 0.18.18: he touches / spanks her in an OStim scene with that action, and gives his seed at the end
-				const char* act = ti == Own(PoolData::kLetBreast) ? "gropingbreast" : ti == Own(PoolData::kLetSpank) ? "spanking" : "gropingbutt";
+			if (const auto ti = a_event->topicInfoFormID; ti == Own(PoolData::kLetBreast) || ti == Own(PoolData::kLetSpank) || ti == Own(PoolData::kLetGrope) ||
+															ti == Own(PoolData::kLetButt) || ti == Own(PoolData::kLetChest)) {
+				// 0.18.18: he touches / spanks her / finishes on her in an OStim scene with that action; she scoops it into the vial at the end
+				const char* act = ti == Own(PoolData::kLetBreast) ? "gropingbreast" : ti == Own(PoolData::kLetSpank) ? "spanking" : ti == Own(PoolData::kLetGrope) ? "gropingbutt" :
+				                  ti == Own(PoolData::kLetButt)   ? "cumonbutt" :
+				                                                    "cumonchest";
 				LaterSave(1.0f, [who, act] {
 					if (auto a = RE::TESForm::LookupByID<RE::Actor>(who)) {
 						Blush(25.0f);
 						g_sceneAction = act;
 						g_spankAfter = std::string_view(act) == "spanking";
+						g_cumOn = std::string_view(act) == "cumonbutt" ? 1 : std::string_view(act) == "cumonchest" ? 2 : 0;
 						g_amountMul = 1.2f;
 						DonorCount(a);
 						SceneCollect(a, false);
@@ -10593,7 +10601,7 @@ namespace
 
 	// ------------------------------------------------------------------ 0.18.18: every man has his own wish (what he asks in return for his seed)
 	// 0 money, 1 curious, 2 wants to watch, 3 her underwear, 4 her mouth, 5 bare (she may offer a condom), 6 shy, 7 a favour in return,
-	// 8 a tuft of her hair, 9 her honey, 10 her breasts, 11 to spank her, 12 to touch her all over
+	// 8 a tuft of her hair, 9 her honey, 10 her breasts, 11 to spank her, 12 to touch her all over, 13 on her bottom, 14 on her chest
 	namespace Desire
 	{
 		int Pick(RE::Actor* a)
@@ -10603,15 +10611,15 @@ namespace
 			h ^= h >> 15;
 			const auto race = a->GetRace() ? a->GetRace()->GetFormID() : 0;
 			if (race == 0x00013747) {  // Orcs: bold
-				static const int kOrc[] = { 5, 2, 4, 0, 5, 7, 8, 11, 12 };
-				return kOrc[h % 9];
+				static const int kOrc[] = { 5, 2, 4, 0, 5, 7, 8, 11, 12, 13 };
+				return kOrc[h % 10];
 			}
 			if (race == 0x00013748) {  // Redguards
-				static const int kRg[] = { 0, 5, 2, 7, 4, 1, 9, 10, 11 };
-				return kRg[h % 9];
+				static const int kRg[] = { 0, 5, 2, 7, 4, 1, 9, 10, 11, 14 };
+				return kRg[h % 10];
 			}
-			static const int kAny[] = { 0, 1, 2, 3, 4, 5, 5, 6, 7, 8, 9, 10, 11, 12 };  // bare is asked most often
-			return kAny[h % 14];
+			static const int kAny[] = { 0, 1, 2, 3, 4, 5, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 };  // bare is asked most often
+			return kAny[h % 16];
 		}
 		void Assign(RE::Actor* a)
 		{
