@@ -170,6 +170,13 @@
           "valueOptions": { "sourceType": "ModSettingBool" }
         },
         {
+          "id": "bRecordLive:Scene",
+          "text": "体の記録（K）の真ん中に本人を映す",
+          "type": "toggle",
+          "help": "体の記録を開くと、カメラが正面に回り込み、真ん中に自分のキャラクターが映る（三人称）。オフで今までどおりのシルエット絵",
+          "valueOptions": { "sourceType": "ModSettingBool" }
+        },
+        {
           "id": "bFhuLeak:Scene",
           "text": "Fill Her Up：漏れるとお腹も少し戻る",
           "type": "toggle",
