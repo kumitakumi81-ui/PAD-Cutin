@@ -258,6 +258,20 @@
           "valueOptions": { "sourceType": "ModSettingInt" }
         },
         {
+          "id": "bShimeEdge:Scene",
+          "text": "絶頂コントロール（寸止め）",
+          "type": "toggle",
+          "help": "相手が限界に近づくと、締めるキーを離している間は果てる寸前で踏みとどまらせる（寸止め）。締めるキーを長押しすると受け止めて、果てさせる。寸止めするほど量が増える。オフだと今まで通り、ゲージが溜まれば果てる",
+          "valueOptions": { "sourceType": "ModSettingBool" }
+        },
+        {
+          "id": "iShimeEdgeMax:Scene",
+          "text": "　我慢できる回数",
+          "type": "slider",
+          "help": "寸止めできる回数。これを超えると、もう我慢できずに果てる。0 にすると上限なし（受け止めるまで終わらない）",
+          "valueOptions": { "min": 0, "max": 20, "step": 1, "formatString": "{0}", "sourceType": "ModSettingInt" }
+        },
+        {
           "id": "bShimeFx:Scene",
           "text": "締めの演出",
           "type": "toggle",
