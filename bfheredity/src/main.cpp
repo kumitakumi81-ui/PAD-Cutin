@@ -76,6 +76,7 @@ namespace
 		bool          needVial = true;          // collecting takes an empty vial (immersive); without one nothing can be caught
 		float         condomFreshDays = 0.5f;   // a used condom kept without a vial dries out after this many days
 		float         potionVial = 0.5f;        // chance a drunk potion leaves its empty vial behind
+		float         lactHours = 24.0f;        // 0.18.24: how long one injection keeps her milk flowing (not with child)
 		bool          shimeGame = true;         // 締めるミニゲーム in OStim scenes with penetration
 		std::uint32_t shimeKey = 0x2A;          // 0.18.6: the squeeze key (SkyUI key code: keyboard scan code, mouse 256+, pad 266+). Left Shift
 		bool          shimeFx = true;           // 0.18.6: heartbeat, flashes, rumble, voice, slow motion at his climax
@@ -254,6 +255,8 @@ namespace
 				g_settings.needVial = b();
 			} else if (key == "fcondomfreshdays") {
 				g_settings.condomFreshDays = static_cast<float>(std::atof(val.c_str()));
+			} else if (key == "flacthours") {
+				g_settings.lactHours = static_cast<float>(std::atof(val.c_str()));
 			} else if (key == "fpotionvial") {
 				g_settings.potionVial = static_cast<float>(std::atof(val.c_str()));
 			} else if (key == "bcondomguard") {
@@ -2827,8 +2830,13 @@ namespace
 
 	void TakeHoney();
 	namespace Hair { void UseRazor(); void ThicketAsk(RE::FormID a_who); void ThicketGive(RE::FormID a_who); }
+	namespace Lact { bool On(); float Full(); float HoursLeft(); bool Pregnant(); void Inject(); void Climax(); void Tick(); void Load(); void Reset(); bool Fan(RE::Actor* a); }
 	bool UsePregnancyItem(RE::FormID a_item)
 	{
+		if (a_item == Own(PoolData::kLactInject)) {  // 0.18.24
+			Later(0.4f, [] { Lact::Inject(); });
+			return true;
+		}
 		if (a_item == Own(PoolData::kAphOil)) {
 			Later(0.5f, [] { UseAphOil(); });
 			return true;
@@ -4032,11 +4040,11 @@ namespace
 				return RE::BSEventNotifyControl::kContinue;
 			}
 			if (const auto ti = a_event->topicInfoFormID; ti == Own(PoolData::kLetBreast) || ti == Own(PoolData::kLetSpank) || ti == Own(PoolData::kLetGrope) ||
-															ti == Own(PoolData::kLetButt) || ti == Own(PoolData::kLetChest) || ti == Own(PoolData::kLetSuck)) {
+															ti == Own(PoolData::kLetButt) || ti == Own(PoolData::kLetChest) || ti == Own(PoolData::kLetSuck) || ti == Own(PoolData::kLetMilk)) {
 				// 0.18.18: he touches / spanks her / finishes on her in an OStim scene with that action; she scoops it into the vial at the end
 				const char* act = ti == Own(PoolData::kLetBreast) ? "gropingbreast" : ti == Own(PoolData::kLetSpank) ? "spanking" : ti == Own(PoolData::kLetGrope) ? "gropingbutt" :
 				                  ti == Own(PoolData::kLetButt)   ? "cumonbutt" :
-				                  ti == Own(PoolData::kLetSuck)   ? "suckingnipple" :
+				                  ti == Own(PoolData::kLetSuck) || ti == Own(PoolData::kLetMilk) ? "suckingnipple" :
 				                                                    "cumonchest";
 				LaterSave(1.0f, [who, act] {
 					if (auto a = RE::TESForm::LookupByID<RE::Actor>(who)) {
@@ -6853,7 +6861,7 @@ namespace
 	}
 
 	// ------------------------------------------------------------------ 0.18: 体の記録 — その身に刻まれしもの
-	namespace Spank { enum : int { kButt, kGrope, kSuck, kWet, kKinds }; extern std::atomic_bool g_active; void Hit(float a_amount); void Tick(); void Load(); void Reset(); float Level(int a_k); void SetActive(int a_k, bool a_on); }
+	namespace Spank { enum : int { kButt, kGrope, kSuck, kWet, kMilk, kKinds }; extern std::atomic_bool g_active; void Hit(float a_amount); void Tick(); void Load(); void Reset(); float Level(int a_k); void SetActive(int a_k, bool a_on); }
 	namespace Body
 	{
 		struct Rec
@@ -6867,6 +6875,7 @@ namespace
 			std::int32_t spanked = 0, groped = 0, sucked = 0;  // 0.18.21 (appended: older saves read them as 0)
 			float        sensBreast = 0.0f, sensHip = 0.0f;
 			double       sensDay = -1.0;
+			std::int32_t milked = 0;  // 0.18.24
 		};
 		Rec g_rec;
 		std::atomic<RE::FormID> g_rawWho{ 0 };  // 0.18.18: the man she let in bare (asked for it in the talk)
@@ -7485,7 +7494,10 @@ namespace
 					const std::string mark = sl > 0.02f ? (sl > 0.5f ? "吸い跡が濃く" : "吸い跡が薄く") : (gl > 0.02f ? (gl > 0.5f ? "指の跡が赤く" : "ほんのり赤く") : "なし");
 					Stats(dl, s, 820 * s, 244 * s, 240, "双丘", "胸",
 						{ { "張り", d.arousal > 70 || d.state >= 6 ? "張りつめて" : (d.arousal > 35 ? "ほのかに" : "穏やか"), "", std::clamp(std::max(d.arousal / 100.0f, d.state >= 4 && d.state <= 7 ? 0.5f + 0.15f * (d.state - 4) : 0.0f), 0.0f, 1.0f) },
-							{ "乳", milk ? "満ちて" : "まだ", milk ? "母乳 あり" : "母乳 なし" },
+							{ "乳", Lact::On() ? (Lact::Full() > 0.75f ? "あふれそう" : Lact::Full() > 0.4f ? "張って" : "にじむ") : (milk ? "満ちて" : "まだ"),
+								Lact::On() ? (Lact::Pregnant() ? std::string("母乳 出ている（身ごもり）") : std::format("促進剤 残り{:.0f}時間", Lact::HoursLeft())) : std::string(milk ? "母乳 あり" : "母乳 なし"),
+								Lact::On() ? std::clamp(Lact::Full(), 0.0f, 1.0f) : -1.0f },
+							{ "飲まれた", Times(g_rec.milked), std::format("{}回", g_rec.milked) },
 							{ "揉まれた", Times(g_rec.groped), std::format("{}回", g_rec.groped) },
 							{ "吸われた", Times(g_rec.sucked), std::format("{}回", g_rec.sucked) },
 							{ "感度", SensWord(g_rec.sensBreast), std::format("{:.0f}", g_rec.sensBreast), std::clamp(g_rec.sensBreast / 100.0f, 0.0f, 1.0f) },
@@ -8289,6 +8301,7 @@ namespace
 			CheckDibella4();
 			Hair::Tick();
 			Spank::Tick();
+			Lact::Tick();
 			Guard::Tick();
 			Body::Tick();
 			Unstick::Tick();
@@ -8467,6 +8480,7 @@ namespace
 	{
 		Stash::Reset();
 		Spank::Reset();
+		Lact::Reset();
 		for (auto& s : g_slots) {
 			if (s.state == State::kApplied) {
 				if (auto npc = RE::TESForm::LookupByID<RE::TESNPC>(s.base)) {
@@ -9885,6 +9899,7 @@ namespace
 					SKSE::GetTaskInterface()->AddTask([] {
 						++Body::g_rec.climax;
 						Womb::Pop("快", "＋＋＋", Womb::Col(255, 120, 190, 1.0f));
+						Lact::Climax();
 					});
 				} else {
 					SKSE::GetTaskInterface()->AddTask([id = a->GetFormID()] { Body::PartnerClimax(id); });
@@ -10698,6 +10713,19 @@ namespace
 			a->AddToFaction(fac, static_cast<std::int8_t>(r));
 			Log("desire: {:08X} wishes {}", a->GetFormID(), r);
 		}
+		// 0.18.24: some men are drawn to milk: while she lactates, that is what they ask for
+		void MilkWish(RE::Actor* a)
+		{
+			auto fac = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kDesireFaction));
+			if (!fac || !a || a->IsPlayerRef() || !a->IsInFaction(fac) || !Lact::Fan(a)) {
+				return;
+			}
+			const int want = Lact::On() && Lact::Full() > 0.15f ? 16 : Pick(a);
+			if (a->GetFactionRank(fac, false) == want) {
+				return;
+			}
+			CallMethod(a, "Actor", "SetFactionRank", nullptr, static_cast<RE::TESFaction*>(fac), static_cast<std::int32_t>(want));
+		}
 		struct Sink : RE::BSTEventSink<RE::MenuOpenCloseEvent>
 		{
 			RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent* a_event, RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
@@ -10710,6 +10738,7 @@ namespace
 					auto ref = mtm ? mtm->speaker.get() : RE::NiPointer<RE::TESObjectREFR>{};
 					if (auto a = ref ? ref->As<RE::Actor>() : nullptr) {
 						Assign(a);
+						MilkWish(a);
 					}
 				});
 				return RE::BSEventNotifyControl::kContinue;
@@ -10739,8 +10768,9 @@ namespace
 			{ "Grope", "grope", 3, 5.0f, 0.025f },
 			{ "Suck", "hickey", 6, 60.0f, 0.02f },
 			{ "Wet", "saliva", 1, 0.75f, 0.08f },  // 0.18.23: the wet sheen he leaves on her (glossy overlay), gone within the hour
+			{ "Milk", "milkleak", 2, 1.5f, 0.01f },  // 0.18.24: milk beading and running from her nipples
 		};
-		std::atomic_bool g_act[kKinds]{ false, false, false, false };
+		std::atomic_bool g_act[kKinds]{ false, false, false, false, false };
 		float            g_shape = 0.0f, g_shapeShown = 0.0f;  // 0.18.23: the nipples drawn out a little after being sucked (body morphs)
 		std::atomic_bool g_active{ false };  // kept for the old callers: spanking
 		bool             g_loaded = false;
@@ -10785,7 +10815,7 @@ namespace
 				static_cast<std::int32_t>(0xFFFFFF), true);
 			CallStatic("NiOverride", "AddNodeOverrideFloat", nullptr, ref, true, node, static_cast<std::int32_t>(8), static_cast<std::int32_t>(-1),
 				a_clear ? 0.0f : a_alpha, true);
-			if (a_k == kWet) {  // shine: glossiness (2) and specular strength (3) on this overlay only
+			if (a_k == kWet || a_k == kMilk) {  // shine: glossiness (2) and specular strength (3) on this overlay only
 				CallStatic("NiOverride", "AddNodeOverrideFloat", nullptr, ref, true, node, static_cast<std::int32_t>(2), static_cast<std::int32_t>(-1),
 					a_clear ? 0.0f : 90.0f, true);
 				CallStatic("NiOverride", "AddNodeOverrideFloat", nullptr, ref, true, node, static_cast<std::int32_t>(3), static_cast<std::int32_t>(-1),
@@ -10883,7 +10913,7 @@ namespace
 				if (g_act[i].load()) {
 					Hit(i, k.rate);
 					k.last = now;
-					if (s_n % 5 == 0 && i != kWet) Body::Sensed(i);  // her body learns it: more arousal the more sensitive she has become
+					if (s_n % 5 == 0 && i != kWet && i != kMilk) Body::Sensed(i);  // her body learns it: more arousal the more sensitive she has become
 				} else if (k.level > 0.0f) {
 					const double dt = now - k.last;
 					if (dt > 0.0) {
@@ -10965,6 +10995,181 @@ namespace
 				CallStatic("StorageUtil", "GetIntValue", [i, done](const RE::BSScript::Variable& v) { g_k[i].slot = v.IsInt() ? v.GetSInt() : -1; done(); }, pc, p + "Slot", static_cast<std::int32_t>(-1));
 				CallStatic("StorageUtil", "GetIntValue", [i, done](const RE::BSScript::Variable& v) { g_k[i].var = v.IsInt() ? v.GetSInt() : 1; done(); }, pc, p + "Var", static_cast<std::int32_t>(1));
 			}
+		}
+	}
+
+	// 0.18.24: milk. The injection (母乳分泌促進剤) makes her breasts fill and leak for a while; while she is with child (BF state 7/8)
+	// it simply flows. Sucked, she is drunk from; at her climax her nipples spurt (Lactis, if installed) and run with milk.
+	namespace Lact
+	{
+		double g_until = 0.0;   // game days: the injection wears off
+		float  g_full = 0.0f;   // 0..1 how full her breasts are
+		double g_last = 0.0;
+		bool   g_loaded = false;
+		float  g_shown = 0.0f;  // breast swell last pushed
+		int    g_drinkTick = 0;
+		bool   g_drankThisScene = false;
+		bool Pregnant()
+		{
+			std::scoped_lock l(Womb::g_lock);
+			return Womb::g_data.state == 7 || Womb::g_data.state == 8;
+		}
+		bool  On() { return GameDays() < g_until || Pregnant(); }
+		float Full() { return g_full; }
+		float HoursLeft() { return static_cast<float>(std::max(0.0, (g_until - GameDays()) * 24.0)); }
+		bool  Fan(RE::Actor* a)
+		{
+			const RE::FormID base = a->GetActorBase() ? a->GetActorBase()->GetFormID() : a->GetFormID();
+			std::uint32_t    h = (base ^ 0x5bd1e995u) * 2246822519u;
+			h ^= h >> 13;
+			return h % 5 == 0;  // about one man in five
+		}
+		RE::TESQuest* Lactis() { return RE::TESDataHandler::GetSingleton()->LookupForm<RE::TESQuest>(0xD61, "OninusLactis.esp"); }
+		void Squirt(float a_sec, int a_level)
+		{
+			if (auto q = Lactis()) {
+				CallMethod(q, "OninusLactis", "PlayNippleSquirt", nullptr, static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()), a_sec,
+					static_cast<std::int32_t>(std::clamp(a_level, 0, 2)));
+			}
+		}
+		void Save()
+		{
+			auto pc = static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton());
+			CallStatic("StorageUtil", "SetFloatValue", nullptr, pc, std::string("BFH.LactUntil"), static_cast<float>(g_until));
+			CallStatic("StorageUtil", "SetFloatValue", nullptr, pc, std::string("BFH.LactFull"), g_full);
+		}
+		void Swell(float a_v)  // fuller breasts, puffier nipples
+		{
+			auto ref = static_cast<RE::TESObjectREFR*>(RE::PlayerCharacter::GetSingleton());
+			static const std::pair<const char*, float> kMorph[] = { { "Breasts", 0.14f }, { "NipplePuffy_v2", 0.25f }, { "AreolaSize", 0.12f } };
+			for (auto& [name, w] : kMorph) {
+				if (a_v <= 0.0f) {
+					CallStatic("NiOverride", "ClearBodyMorph", nullptr, ref, std::string(name), std::string("BFHeredity.Milk"));
+				} else {
+					CallStatic("NiOverride", "SetBodyMorph", nullptr, ref, std::string(name), std::string("BFHeredity.Milk"), w * a_v);
+				}
+			}
+			CallStatic("NiOverride", "UpdateModelWeight", nullptr, ref);
+			g_shown = a_v;
+		}
+		void Inject()
+		{
+			const double now = GameDays();
+			g_until = std::max(g_until, now) + std::max(1.0f, g_settings.lactHours) / 24.0;
+			g_full = std::max(g_full, 0.25f);
+			g_last = now;
+			Notify("……細い針が、胸の付け根に沈む。胸の奥が、じんと熱く張っていく");
+			Womb::Pop("乳", "＋＋", Womb::Col(255, 236, 240, 1.0f));
+			Blush(20.0f);
+			Save();
+		}
+		bool Sucked() { return Spank::Level(Spank::kSuck) >= 0.0f && Spank::g_act[Spank::kSuck].load(); }
+		void Climax()
+		{
+			if (!On() || g_full < 0.12f) {
+				return;
+			}
+			const float f = g_full;
+			Squirt(2.5f + 4.0f * f, f > 0.6f ? 2 : 1);
+			Spank::Hit(Spank::kMilk, 0.7f);
+			Womb::Pop("乳", "＋＋＋", Womb::Col(255, 236, 240, 1.0f));
+			if (Sucked()) {
+				const int before = static_cast<int>(g_full * 100.0f);
+				g_full = std::max(0.0f, g_full - 0.45f);
+				if (!g_drankThisScene) {
+					++Body::g_rec.milked;
+					g_drankThisScene = true;
+				}
+				Notify(std::format("……ごくっ、ごくっ。彼は喉を鳴らして、溢れる乳を飲み干した（母乳 {}% → {}%）", before, static_cast<int>(g_full * 100.0f)).c_str());
+			} else {
+				g_full = std::max(0.0f, g_full - 0.3f);
+				Notify("……っ！　胸の先から、乳がほとばしる");
+			}
+			Save();
+		}
+		void Tick()
+		{
+			if (!g_loaded) {
+				return;
+			}
+			const double now = GameDays();
+			const float  hrs = static_cast<float>(std::max(0.0, now - g_last) * 24.0);
+			g_last = now;
+			const bool on = On();
+			if (on) {
+				g_full = std::min(1.0f, g_full + hrs * (Pregnant() ? 0.08f : 0.12f));
+			} else if (g_full > 0.0f) {
+				g_full = std::max(0.0f, g_full - hrs * 0.5f);  // it dries up within a couple of hours
+			}
+			// drunk from while she is sucked
+			if (on && Sucked() && g_full > 0.05f) {
+				if (++g_drinkTick % 5 == 0) {
+					g_full = std::max(0.0f, g_full - 0.06f);
+					Womb::Pop("乳", "＋", Womb::Col(255, 236, 240, 1.0f));
+					if (!g_drankThisScene) {
+						++Body::g_rec.milked;
+						g_drankThisScene = true;
+						Notify("……吸われるたびに、胸の奥から乳がのぼってくる");
+					}
+					if (g_drinkTick % 10 == 0) Squirt(1.2f, 0);
+				}
+			} else if (!Sucked()) {
+				g_drankThisScene = false;
+			}
+			// men nearby who love milk learn of it before she speaks to them
+			static int s_scan = 0;
+			if (++s_scan % 3 == 0) {
+				auto pc = RE::PlayerCharacter::GetSingleton();
+				if (auto pl = RE::ProcessLists::GetSingleton()) {
+					for (auto& h : pl->highActorHandles) {
+						auto a = h.get();
+						if (a && a.get() != pc && a->GetPosition().GetDistance(pc->GetPosition()) < 900.0f) {
+							Desire::MilkWish(a.get());
+						}
+					}
+				}
+			}
+			// full breasts bead and run on their own
+			Spank::SetActive(Spank::kMilk, on && (g_full > 0.7f || Sucked()));
+			const float sw = on ? g_full : 0.0f;
+			if (std::abs(sw - g_shown) >= 0.05f || (sw == 0.0f && g_shown > 0.0f)) {
+				Swell(sw);
+			}
+			static int s_n = 0;
+			if (++s_n % 15 == 0) {
+				Save();
+			}
+		}
+		void Reset()
+		{
+			g_until = 0.0;
+			g_full = 0.0f;
+			g_loaded = false;
+			g_shown = 1.0f;  // clears a leftover swell on the first tick
+			g_drankThisScene = false;
+		}
+		void Load()
+		{
+			Reset();
+			auto pc = static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton());
+			CallStatic(
+				"StorageUtil", "GetFloatValue",
+				[pc](const RE::BSScript::Variable& v) {
+					const double until = v.IsFloat() ? v.GetFloat() : 0.0;
+					CallStatic(
+						"StorageUtil", "GetFloatValue",
+						[until](const RE::BSScript::Variable& w) {
+							const float full = w.IsFloat() ? w.GetFloat() : 0.0f;
+							SKSE::GetTaskInterface()->AddTask([until, full] {
+								g_until = until;
+								g_full = full;
+								g_last = GameDays();
+								g_loaded = true;
+							});
+						},
+						pc, std::string("BFH.LactFull"), 0.0f);
+				},
+				pc, std::string("BFH.LactUntil"), 0.0f);
 		}
 	}
 
@@ -11223,6 +11428,7 @@ namespace
 				LeakStop();  // the faction lives in the save; never come back stuck in the leaking walk
 				Stash::Load();
 				Spank::Load();
+				Lact::Load();
 				g_ready = true;
 				for (auto& s : g_slots) {
 					if (s.state == State::kApplied) {
