@@ -77,7 +77,7 @@ namespace
 		float         condomFreshDays = 0.5f;   // a used condom kept without a vial dries out after this many days
 		float         potionVial = 0.5f;        // chance a drunk potion leaves its empty vial behind
 		float         lactHours = 24.0f;        // 0.18.24: how long one injection keeps her milk flowing (not with child)
-		std::uint32_t previewKey = 0x1B;        // 0.18.32: aim at an NPC and press: a try-on child with him appears (] by default)
+		std::uint32_t previewKey = 0;           // 0.18.32: optional key: aim at an NPC and press for a try-on child (0 = MCM only)
 		int           testFilm = 0;             // 0.18.30: MCM テスト page - which scene to play once the menu closes
 		bool          shimeGame = true;         // 締めるミニゲーム in OStim scenes with penetration
 		std::uint32_t shimeKey = 0x2A;          // 0.18.6: the squeeze key (SkyUI key code: keyboard scan code, mouse 256+, pad 266+). Left Shift
@@ -584,6 +584,7 @@ namespace
 	};
 
 	std::vector<Slot>                     g_slots;
+	RE::FormID                            g_lastTalk = 0;    // the last NPC she spoke to (MCM お試し without aiming)
 	RE::FormID                            g_previewRef = 0;  // 0.18.32: the try-on child (never a real birth)
 	constexpr const char*                 kPreviewName = "（お試し）子供";
 	std::unordered_map<RE::FormID, int>   g_slotByBase;
@@ -10785,6 +10786,7 @@ namespace
 					auto mtm = RE::MenuTopicManager::GetSingleton();
 					auto ref = mtm ? mtm->speaker.get() : RE::NiPointer<RE::TESObjectREFR>{};
 					if (auto a = ref ? ref->As<RE::Actor>() : nullptr) {
+						g_lastTalk = a->GetFormID();
 						Assign(a);
 						MilkWish(a);
 					}
@@ -11634,13 +11636,16 @@ namespace
 	void PreviewTest(int a_sex)
 	{
 		RE::Actor* a = AimedActor();
+		if (!a && g_lastTalk) {
+			a = RE::TESForm::LookupByID<RE::Actor>(g_lastTalk);  // nobody aimed at: the last one she talked to
+		}
 		if (!a && Preview::g_him) {
 			a = RE::TESForm::LookupByID<RE::Actor>(Preview::g_him);  // the last one, if the aim moved while in the menu
 		}
 		if (a) {
 			Preview::Show(a, a_sex);
 		} else {
-			Notify("子供を見たい相手に照準を合わせてから MCM を開く");
+			Notify("相手が分からない：その人に話しかけるか、照準を合わせてから MCM を開く");
 		}
 	}
 
@@ -11712,7 +11717,12 @@ namespace
 					}
 					if (v != g_seen) {
 						g_seen = v;
-						if (v > 0) Later(1.0f, [v] { Run(v); });
+						if (v > 0) {
+							Later(1.0f, [v] { Run(v); });
+							// put the MCM back to なし, so the same item can be chosen again right away
+							CallStatic("MCM", "SetModSettingInt", nullptr, std::string("BFHeredity"), std::string("iTestFilm:Test"), static_cast<std::int32_t>(0));
+							g_seen = 0;
+						}
 					}
 				});
 				return RE::BSEventNotifyControl::kContinue;
