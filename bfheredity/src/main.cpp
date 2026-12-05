@@ -82,6 +82,7 @@ namespace
 		bool          fhuCondom = true;         // 0.18.9: Fill Her Up - nothing stays inside when he wore a condom
 		bool          fhuLeak = true;           // 0.18.9: Fill Her Up - running out after a scene also empties her belly a little
 		bool          askGradual = true;        // 0.18.17: the ways to ask men open little by little
+		bool          recordLive = true;        // 0.18.18: 体の記録 shows her real self in the middle (the camera turns to her front)
 		bool          shimeEdge = true;         // 0.18.8: climax control - near his limit she holds him back until she lets him
 		int           shimeEdgeMax = 5;         // how many times he can be held back before he can't any more (0 = no limit)
 		float         shimeFxStrength = 1.0f;   // 0 .. 2
@@ -275,6 +276,8 @@ namespace
 				g_settings.fhuLeak = b();
 			} else if (key == "baskgradual") {
 				g_settings.askGradual = b();
+			} else if (key == "brecordlive") {
+				g_settings.recordLive = b();
 			} else if (key == "bshimeedge") {
 				g_settings.shimeEdge = b();
 			} else if (key == "ishimeedgemax") {
@@ -3546,6 +3549,7 @@ namespace
 	void Dib3Stage(std::int32_t a_stage);
 	void CarrierTick();
 	void CheckDibella3();
+	void RawScene(RE::FormID a_who);
 	void Cel13Start(); void Cel13Give(); void Dib4Stage(std::int32_t a_stage); void Dib4Advise(); void Dib4Ritual(); void Dib4Check(); void CheckDibella4();
 	void TakeHoney();
 	void CelBuyHoney();
@@ -3983,6 +3987,10 @@ namespace
 					g_sceneOral = true;
 					SceneCollect(a, false);
 				});
+				return RE::BSEventNotifyControl::kContinue;
+			}
+			if (a_event->topicInfoFormID == Own(PoolData::kAskRaw)) {  // 0.18.18: bare, as he asked
+				LaterSave(1.0f, [who] { RawScene(who); });
 				return RE::BSEventNotifyControl::kContinue;
 			}
 			if (const auto ai = a_event->topicInfoFormID; ai >= Own(PoolData::kAskCondomFirst) && ai <= Own(PoolData::kAskCondomLast)) {
@@ -4962,7 +4970,7 @@ namespace
 	RE::ThirdPersonState* ThirdPerson()
 	{
 		auto cam = RE::PlayerCamera::GetSingleton();
-		if (!cam || !cam->currentState || cam->currentState->id != RE::CameraState::kThirdPerson) {
+		if (!cam || !cam->currentState || cam->currentState->id != RE::CameraStates::kThirdPerson) {
 			return nullptr;
 		}
 		return static_cast<RE::ThirdPersonState*>(cam->currentState.get());
@@ -6770,6 +6778,8 @@ namespace
 			std::int32_t pastDone = 0;     // she had lovers before this mod knew her (F1)
 		};
 		Rec g_rec;
+		std::atomic<RE::FormID> g_rawWho{ 0 };  // 0.18.18: the man she let in bare (asked for it in the talk)
+		std::atomic_bool        g_rawDone{ false };
 		bool Virgin() { return g_rec.front == 0 && g_rec.firstWho == 0 && !g_rec.pastDone; }
 		std::string FirstLine()
 		{
@@ -6987,6 +6997,9 @@ namespace
 			}
 			const bool anal = (f & kAnal) && !(f & kVag);
 			g_insideKind = anal ? 2 : 1;
+			if (a_who == g_rawWho.load()) {
+				g_rawDone = true;
+			}
 			Womb::Pop("精", Womb::Pluses(1 + static_cast<int>(std::rand() % 3)), Womb::Col(255, 245, 250, 1.0f));  // 0.18.18
 			g_leakOwner = a_who;
 			// the look of it on her right away (OCum's overlay, if installed)
@@ -7213,6 +7226,68 @@ namespace
 			}
 		}
 
+		// 0.18.18: her real self in the middle of 体の記録: the third-person camera swings round to her front
+		struct LiveCam
+		{
+			bool     on = false, wasFirst = false, wasFree = false;
+			RE::NiPoint2 rot{};
+			float    zoom = 0.0f;
+		};
+		LiveCam g_live;
+		RE::ThirdPersonState* Tps()
+		{
+			auto cam = RE::PlayerCamera::GetSingleton();
+			if (!cam || !cam->currentState || cam->currentState->id != RE::CameraStates::kThirdPerson) {
+				return nullptr;
+			}
+			return static_cast<RE::ThirdPersonState*>(cam->currentState.get());
+		}
+		void LiveOn()
+		{
+			if (!g_settings.recordLive || g_live.on) {
+				return;
+			}
+			auto cam = RE::PlayerCamera::GetSingleton();
+			if (!cam) {
+				return;
+			}
+			g_live = LiveCam{};
+			g_live.wasFirst = cam->IsInFirstPerson();
+			if (g_live.wasFirst) {
+				cam->ForceThirdPerson();
+			}
+			SKSE::GetTaskInterface()->AddTask([] {
+				if (auto t = Tps()) {
+					g_live.on = true;
+					g_live.wasFree = t->freeRotationEnabled;
+					g_live.rot = t->freeRotation;
+					g_live.zoom = t->targetZoomOffset;
+					t->freeRotationEnabled = true;
+					t->freeRotation.x = 3.14159f;  // face her
+					t->freeRotation.y = 0.05f;
+					t->targetZoomOffset = 0.25f;  // the whole body in view
+				}
+			});
+		}
+		void LiveOff()
+		{
+			if (!g_live.on) {
+				return;
+			}
+			SKSE::GetTaskInterface()->AddTask([] {
+				if (auto t = Tps()) {
+					t->freeRotation = g_live.rot;
+					t->freeRotationEnabled = g_live.wasFree;
+					t->targetZoomOffset = g_live.zoom;
+				}
+				if (g_live.wasFirst) {
+					if (auto cam = RE::PlayerCamera::GetSingleton()) {
+						cam->ForceFirstPerson();
+					}
+				}
+				g_live = LiveCam{};
+			});
+		}
 		void __stdcall Render()
 		{
 			if (!g_picLoaded) LoadPics();
@@ -7233,7 +7308,16 @@ namespace
 				std::scoped_lock l(Womb::g_lock);
 				d = Womb::g_data;
 			}
-			KKMenu::AddRectFilled(dl, V2{ 0, 0 }, vp, Cl(6, 4, 8, 0.72f));
+			const bool live = g_live.on && !g_inner;
+			if (live) {  // the middle stays open: she is there, in the world
+				const float l = 440.0f * s, r = vp.x - 440.0f * s;
+				KKMenu::AddRectFilled(dl, V2{ 0, 0 }, V2{ l, vp.y }, Cl(6, 4, 8, 0.72f));
+				KKMenu::AddRectFilled(dl, V2{ r, 0 }, vp, Cl(6, 4, 8, 0.72f));
+				KKMenu::AddRectGradient(dl, V2{ l, 0 }, V2{ l + 80.0f * s, vp.y }, Cl(6, 4, 8, 0.72f), Cl(6, 4, 8, 0.0f), Cl(6, 4, 8, 0.0f), Cl(6, 4, 8, 0.72f));
+				KKMenu::AddRectGradient(dl, V2{ r - 80.0f * s, 0 }, V2{ r, vp.y }, Cl(6, 4, 8, 0.0f), Cl(6, 4, 8, 0.72f), Cl(6, 4, 8, 0.72f), Cl(6, 4, 8, 0.0f));
+			} else {
+				KKMenu::AddRectFilled(dl, V2{ 0, 0 }, vp, Cl(6, 4, 8, 0.72f));
+			}
 			KKMenu::AddRectFilled(dl, V2{ 0, 0 }, V2{ vp.x, 70 * s }, Cl(0, 0, 0, 0.45f));
 			auto pc = RE::PlayerCharacter::GetSingleton();
 			const std::string raceJa = pc && pc->GetRace() ? RaceName(pc->GetRace()) : std::string();  // 0.18.11
@@ -7244,11 +7328,14 @@ namespace
 			if (KKMenu::KeyPressed(526)) {                     // Esc
 				if (g_win) g_win->store(false);
 				if (g_picDirty) SavePics();
+				LiveOff();
 			}
 			if (g_inner) {
 				Inner(dl, s, d);
 			} else {
-				Silhouette(dl, s, 640);
+				if (!live) {
+					Silhouette(dl, s, 640);
+				}
 				Circle(dl, s, kWomb, 150, 205, 110, mouse, click);
 				Stats(dl, s, 278 * s, 112 * s, 330, "奥の宮", "子宮",
 					{ { "巡り", std::format("{}", Womb::Name(d.state)), std::format("{:.1f}日目", d.daysIn), d.state >= 0 ? std::clamp(d.daysIn / 7.0f, 0.0f, 1.0f) : -1.0f },
@@ -7337,6 +7424,7 @@ namespace
 		{
 			if (!g_win) return;
 			const bool open = !g_win->load();
+			open ? LiveOn() : LiveOff();
 			if (open) {
 				g_inner = false;
 				g_sel = -1;
@@ -10476,6 +10564,81 @@ namespace
 			}
 		};
 		Sink g_sink;
+	}
+
+	// 0.18.18: she lets him in bare (OStim, else SexLab); what he leaves goes to Beeing Female as his
+	void RawScene(RE::FormID a_who)
+	{
+		auto a = RE::TESForm::LookupByID<RE::Actor>(a_who);
+		if (!a) {
+			return;
+		}
+		Body::g_rawWho = a_who;
+		Body::g_rawDone = false;
+		Blush(25.0f);
+		auto done = [a_who] {
+			Later(2.0f, [a_who] {
+				Body::g_rawWho = 0;
+				if (!Body::g_rawDone.exchange(false)) {
+					return;
+				}
+				auto pc = RE::PlayerCharacter::GetSingleton();
+				auto him = RE::TESForm::LookupByID<RE::Actor>(a_who);
+				auto ctrl = RE::TESDataHandler::GetSingleton()->LookupForm<RE::TESQuest>(0x182A, "BeeingFemale.esm");
+				if (him && ctrl) {
+					CallMethod(ctrl, "FWController", "AddSperm", nullptr, static_cast<RE::Actor*>(pc), him, 1.0f);
+					Log("raw: {:08X} finished inside -> Beeing Female", a_who);
+				}
+				DonorCount(him);
+			});
+		};
+		if (RE::TESDataHandler::GetSingleton()->LookupModByName("OStim.esp")) {
+			std::vector<RE::Actor*> actors{ a, RE::PlayerCharacter::GetSingleton() };
+			CallStatic(
+				"OLibrary", "GetRandomSceneWithAction",
+				[a_who, done](const RE::BSScript::Variable& v) {
+					const std::string scene = v.IsString() ? std::string(v.GetString()) : std::string();
+					auto npc = RE::TESForm::LookupByID<RE::Actor>(a_who);
+					if (scene.empty() || !npc) {
+						Notify("OStim に合うアニメーションが見つかりません");
+						return;
+					}
+					std::vector<RE::Actor*> act{ npc, RE::PlayerCharacter::GetSingleton() };
+					CallStatic(
+						"OThread", "QuickStart",
+						[done](const RE::BSScript::Variable& t) {
+							const int tid = t.IsInt() ? t.GetSInt() : -1;
+							if (tid < 0) {
+								return;
+							}
+							WaitWhile([tid](std::function<void(bool)> a_answer) {
+								CallStatic("OThread", "IsRunning", [a_answer](const RE::BSScript::Variable& r) { a_answer(r.IsBool() && r.GetBool()); }, static_cast<std::int32_t>(tid));
+							},
+								done);
+						},
+						act, scene, static_cast<RE::TESObjectREFR*>(nullptr));
+				},
+				actors, std::string("vaginalsex"));
+			return;
+		}
+		auto sl = RE::TESDataHandler::GetSingleton()->LookupForm<RE::TESQuest>(0xD62, "SexLab.esm");
+		if (!sl) {
+			return;
+		}
+		RE::Actor* none = nullptr;
+		Body::g_rawDone = true;  // SexLab gives no per-actor climax to us: count it as inside
+		CallMethod(sl, "SexLabFramework", "QuickStart",
+			[a_who, done](const RE::BSScript::Variable&) {
+				Later(4.0f, [a_who, done] {
+					WaitWhile([a_who](std::function<void(bool)> a_answer) {
+						auto sl2 = RE::TESDataHandler::GetSingleton()->LookupForm<RE::TESQuest>(0xD62, "SexLab.esm");
+						CallMethod(sl2, "SexLabFramework", "IsActorActive", [a_answer](const RE::BSScript::Variable& r) { a_answer(r.IsBool() && r.GetBool()); },
+							RE::TESForm::LookupByID<RE::Actor>(a_who));
+					},
+						done);
+				});
+			},
+			static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()), a, none, none, none, none, std::string("BFHRaw"), std::string("Vaginal"));
 	}
 
 	// ------------------------------------------------------------------ startup

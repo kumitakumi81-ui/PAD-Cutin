@@ -301,8 +301,9 @@ inline constexpr std::uint32_t kLys4Ritual = 0xB76;
 inline constexpr std::uint32_t kLys4Check = 0xB79;
 inline constexpr std::uint32_t kLys4CheckLast = 0xB7A;
 inline constexpr std::uint32_t kDesireFaction = 0xB7B;
-inline constexpr std::uint32_t kAskTalk = 0xB8D;
-inline constexpr std::uint32_t kVirginFaction = 0xB8A;
-inline constexpr std::uint32_t kLeakTrail6[] = {0xB99, 0xB9B, 0xB9D, 0xB9F};  // the first time f1-4
+inline constexpr std::uint32_t kAskTalk = 0xB90;
+inline constexpr std::uint32_t kVirginFaction = 0xB8D;
+inline constexpr std::uint32_t kAskRaw = 0xB81;
+inline constexpr std::uint32_t kLeakTrail6[] = {0xB9C, 0xB9E, 0xBA0, 0xBA2};  // the first time f1-4
 inline constexpr std::uint32_t kLeakTrail5[] = {0xB2F, 0xB31, 0xB33, 0xB35, 0xB37, 0xB39, 0xB3B, 0xB3D, 0xB3F, 0xB41, 0xB43, 0xB45, 0xB47, 0xB49, 0xB4B, 0xB4D, 0xB4F, 0xB51, 0xB53, 0xB55, 0xB57, 0xB59, 0xB5B, 0xB5D};  // thin f1-4 b1-4, one leg f1-4 b1-4, honey f1-4 b1-4
 }
