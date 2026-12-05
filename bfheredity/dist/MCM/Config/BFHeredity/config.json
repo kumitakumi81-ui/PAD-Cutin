@@ -163,6 +163,20 @@
           "valueOptions": { "sourceType": "ModSettingBool" }
         },
         {
+          "id": "bFhuCondom:Scene",
+          "text": "Fill Her Up：避妊具なら溜まらない",
+          "type": "toggle",
+          "help": "OStim・SexLab の場面で、近くの男性が全員避妊具を着けている時は、Fill Her Up が溜めた分をすぐ静かに吸収して元に戻す（お腹も膨らまない）",
+          "valueOptions": { "sourceType": "ModSettingBool" }
+        },
+        {
+          "id": "bFhuLeak:Scene",
+          "text": "Fill Her Up：漏れるとお腹も少し戻る",
+          "type": "toggle",
+          "help": "中に出されたあと漏れてくる間に、Fill Her Up の溜まっている量の約3分の1が抜けていく（お腹が少しずつ小さくなる）",
+          "valueOptions": { "sourceType": "ModSettingBool" }
+        },
+        {
           "id": "bCondomGuard:Scene",
           "text": "避妊具（TRX）で防ぐ",
           "type": "toggle",
