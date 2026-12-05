@@ -5279,7 +5279,7 @@ namespace
 			if (!a || !c || a_left <= 0 || g_assistCondom != a_cid) {
 				return;
 			}
-			if (CountOf(a, c) > 0 && a->GetWornArmor(c->GetSlotMask()) != c) {
+			if (CountOf(a, c) > 0 && a->GetWornArmor(c->GetSlotMask().get()) != c) {
 				CallMethod(a, "Actor", "EquipItem", nullptr, static_cast<RE::TESForm*>(c), true, true);
 				Log("condom: put back on {:08X} (the scene had taken it off)", a_who);
 			}
@@ -9256,14 +9256,14 @@ namespace
 			KKMenu::Text(std::format("使用済みの避妊具（瓶に移す前）：{}個", g_heldCondoms.size()).c_str());
 			KKMenu::Text(RE::Calendar::GetSingleton()->GetDaysPassed() < g_aphUntil ? "媚薬：効いている" : "媚薬：なし");
 			KKMenu::Text(Hair::Line().c_str());
-			KKMenu::Text((std::string("純潔：") + (Virgin() ? "あり" : FirstLine())).c_str());
-			if (Virgin()) {
+			KKMenu::Text((std::string("純潔：") + (Body::Virgin() ? "あり" : Body::FirstLine())).c_str());
+			if (Body::Virgin()) {
 				if (KKMenu::Button("このキャラクターは、以前に経験がある（純潔なしにする）")) {
-					g_rec.pastDone = 1;
+					Body::g_rec.pastDone = 1;
 				}
-			} else if (g_rec.pastDone && !g_rec.firstWho && g_rec.front == 0) {
+			} else if (Body::g_rec.pastDone && !Body::g_rec.firstWho && Body::g_rec.front == 0) {
 				if (KKMenu::Button("やっぱり純潔に戻す")) {
-					g_rec.pastDone = 0;
+					Body::g_rec.pastDone = 0;
 				}
 			}
 			KKMenu::SeparatorText("締め（最後の場面）");

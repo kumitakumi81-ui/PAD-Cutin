@@ -1,5 +1,5 @@
 #pragma once
-// The womb HUD: a small, living picture of what Beeing Female is doing inside her.
+// The womb HUD: a smallSz, living picture of what Beeing Female is doing inside her.
 // Data comes from the main thread (Womb::Update); drawing happens in the menu framework's HUD callback.
 
 namespace Womb
@@ -531,7 +531,7 @@ namespace Womb
 			const float in = std::clamp(k / 0.18f, 0.0f, 1.0f);
 			const float scale = in < 1.0f ? 0.4f + 0.9f * in : 1.0f + 0.25f * std::exp(-9.0f * (k - 0.18f)) * std::cos(18.0f * (k - 0.18f));
 			const float a = std::clamp((life - k) / 0.5f, 0.0f, 1.0f) * std::clamp(k / 0.08f, 0.0f, 1.0f);
-			const float big = 78.0f * s * scale, small = 40.0f * s * scale;
+			const float big = 78.0f * s * scale, smallSz = 40.0f * s * scale;
 			const float cx = vp.x * 0.64f + it->dx * s, cy = vp.y * 0.40f - k * 38.0f * s - static_cast<float>(i % 2) * 24.0f * s;
 			const auto  A = [a](float m) { return static_cast<std::uint32_t>(std::clamp(a * m, 0.0f, 1.0f) * 255.0f) << 24; };
 			const std::uint32_t rgb = it->col & 0x00FFFFFFu;
@@ -555,9 +555,9 @@ namespace Womb
 				const float pk = std::clamp((k - 0.12f) / 0.15f, 0.0f, 1.0f);
 				const KKMenu::ImVec2 q = V(cx + big * 0.95f, cy + big * 0.32f - (1.0f - pk) * 14.0f * s);
 				for (int ox = -1; ox <= 1; ox += 2) {
-					KKMenu::AddText(dl, small, V(q.x + ox * 2.5f * s, q.y + 2.5f * s), Col(40, 0, 25, 0.8f * a * pk), it->plus.c_str());
+					KKMenu::AddText(dl, smallSz, V(q.x + ox * 2.5f * s, q.y + 2.5f * s), Col(40, 0, 25, 0.8f * a * pk), it->plus.c_str());
 				}
-				KKMenu::AddText(dl, small, q, rgb | A(pk), it->plus.c_str());
+				KKMenu::AddText(dl, smallSz, q, rgb | A(pk), it->plus.c_str());
 			}
 			++it;
 		}
