@@ -1084,8 +1084,22 @@ namespace
 	Step PushFloat(float x) { return [x](std::int32_t h, std::function<void()> n) { CallStatic("ModEvent", "PushFloat", [n](const RE::BSScript::Variable&) { n(); }, h, x); }; }
 	Step PushString(std::string s) { return [s](std::int32_t h, std::function<void()> n) { CallStatic("ModEvent", "PushString", [n](const RE::BSScript::Variable&) { n(); }, h, std::string(s)); }; }
 
+	// 0.18.11: the playable races (and their vampire forms) in Japanese - the game's own names can be in a script the
+	// menu font cannot draw (e.g. Simplified Chinese 诺德人 showed as "??人")
 	std::string RaceName(RE::TESRace* r)
 	{
+		static const std::pair<RE::FormID, const char*> kJa[] = { { 0x013740, "アルゴニアン" }, { 0x013741, "ブレトン" }, { 0x013742, "ダンマー" },
+			{ 0x013743, "アルトマー" }, { 0x013744, "インペリアル" }, { 0x013745, "カジート" }, { 0x013746, "ノルド" }, { 0x013747, "オーク" },
+			{ 0x013748, "レッドガード" }, { 0x013749, "ボズマー" }, { 0x08883A, "アルゴニアン" }, { 0x08883C, "ブレトン" }, { 0x08883D, "ダンマー" },
+			{ 0x088840, "アルトマー" }, { 0x088844, "インペリアル" }, { 0x088845, "カジート" }, { 0x088794, "ノルド" }, { 0x0A82B9, "オーク" },
+			{ 0x088846, "レッドガード" }, { 0x088884, "ボズマー" } };
+		if (r) {
+			for (auto& [id, ja] : kJa) {
+				if (r->GetFormID() == id) {
+					return ja;
+				}
+			}
+		}
 		const char* n = r ? r->GetFullName() : nullptr;
 		return n && *n ? n : "?";
 	}
@@ -6822,7 +6836,8 @@ namespace
 			KKMenu::AddRectFilled(dl, V2{ 0, 0 }, vp, Cl(6, 4, 8, 0.72f));
 			KKMenu::AddRectFilled(dl, V2{ 0, 0 }, V2{ vp.x, 70 * s }, Cl(0, 0, 0, 0.45f));
 			auto pc = RE::PlayerCharacter::GetSingleton();
-			const char* race = pc && pc->GetRace() ? pc->GetRace()->GetFullName() : "";
+			const std::string raceJa = pc && pc->GetRace() ? RaceName(pc->GetRace()) : std::string();  // 0.18.11
+			const char* race = raceJa.c_str();
 			KKMenu::AddText(dl, 34 * s, V2{ 34 * s, 14 * s }, Cl(250, 232, 228, 1.0f), "その身に刻まれしもの");
 			KKMenu::AddText(dl, 17 * s, V2{ 392 * s, 30 * s }, Cl(225, 205, 205, 0.9f), std::format("― {}（{}）", pc ? pc->GetName() : "", race).c_str());
 			if (KKMenu::KeyPressed(571)) g_inner = !g_inner;  // Z
