@@ -11064,6 +11064,52 @@ namespace
 			Save();
 		}
 		bool Sucked() { return Spank::Level(Spank::kSuck) >= 0.0f && Spank::g_act[Spank::kSuck].load(); }
+		// 0.18.24: milk left around his mouth (a face overlay on him; OCum's mouth texture tinted milk-white), wiped off after a while
+		std::map<RE::FormID, double> g_mouths;  // him -> game days it dries
+		void MouthOn(RE::FormID a_him, float a_amount)
+		{
+			auto a = RE::TESForm::LookupByID<RE::Actor>(a_him);
+			if (!a || a->IsPlayerRef()) return;
+			auto ref = static_cast<RE::TESObjectREFR*>(a);
+			const bool fem = a->GetActorBase() && a->GetActorBase()->GetSex() == RE::SEX::kFemale;
+			const std::string node = "Face [Ovl5]";
+			const char* tex = a_amount > 0.6f ? "textures\\CumOverlays\\Mouth3.dds" : "textures\\CumOverlays\\Mouth1.dds";
+			CallStatic("NiOverride", "AddOverlays", nullptr, ref);
+			CallStatic("NiOverride", "AddNodeOverrideString", nullptr, ref, fem, node, static_cast<std::int32_t>(9), static_cast<std::int32_t>(0), std::string(tex), false);
+			CallStatic("NiOverride", "AddNodeOverrideInt", nullptr, ref, fem, node, static_cast<std::int32_t>(7), static_cast<std::int32_t>(-1), static_cast<std::int32_t>(0xF6F2E8), false);
+			CallStatic("NiOverride", "AddNodeOverrideFloat", nullptr, ref, fem, node, static_cast<std::int32_t>(8), static_cast<std::int32_t>(-1), std::clamp(0.55f + a_amount * 0.4f, 0.0f, 0.95f), false);
+			CallStatic("NiOverride", "AddNodeOverrideFloat", nullptr, ref, fem, node, static_cast<std::int32_t>(2), static_cast<std::int32_t>(-1), 80.0f, false);
+			CallStatic("NiOverride", "AddNodeOverrideFloat", nullptr, ref, fem, node, static_cast<std::int32_t>(3), static_cast<std::int32_t>(-1), 2.0f, false);
+			CallStatic("NiOverride", "ApplyNodeOverrides", nullptr, ref);
+			g_mouths[a_him] = GameDays() + 2.0 / 24.0;  // two game hours
+			Log("milk: on the mouth of {:08X}", a_him);
+		}
+		void MouthOff(RE::FormID a_him)
+		{
+			if (auto a = RE::TESForm::LookupByID<RE::Actor>(a_him)) {
+				auto ref = static_cast<RE::TESObjectREFR*>(a);
+				const bool fem = a->GetActorBase() && a->GetActorBase()->GetSex() == RE::SEX::kFemale;
+				CallStatic("NiOverride", "RemoveNodeOverride", nullptr, ref, fem, std::string("Face [Ovl5]"), static_cast<std::int32_t>(9), static_cast<std::int32_t>(0));
+				CallStatic("NiOverride", "AddNodeOverrideFloat", nullptr, ref, fem, std::string("Face [Ovl5]"), static_cast<std::int32_t>(8), static_cast<std::int32_t>(-1), 0.0f, false);
+				CallStatic("NiOverride", "ApplyNodeOverrides", nullptr, ref);
+			}
+		}
+		// whoever shares her scene (thread 0) gets it on his lips
+		void Mouth(float a_amount)
+		{
+			auto ask = [a_amount](int i, auto&& self) -> void {
+				CallStatic("OThread", "GetActor", [i, self, a_amount](const RE::BSScript::Variable& v) {
+					auto a = AsForm(v) ? AsForm(v)->As<RE::Actor>() : nullptr;
+					if (a && !a->IsPlayerRef()) {
+						const RE::FormID id = a->GetFormID();
+						SKSE::GetTaskInterface()->AddTask([id, a_amount] { MouthOn(id, a_amount); });
+						return;
+					}
+					if (i < 2) self(i + 1, self);
+				}, static_cast<std::int32_t>(0), static_cast<std::int32_t>(i));
+			};
+			ask(0, ask);
+		}
 		void Climax()
 		{
 			if (!On() || g_full < 0.12f) {
@@ -11081,6 +11127,8 @@ namespace
 					g_drankThisScene = true;
 				}
 				Notify(std::format("……ごくっ、ごくっ。彼は喉を鳴らして、溢れる乳を飲み干した（母乳 {}% → {}%）", before, static_cast<int>(g_full * 100.0f)).c_str());
+				Mouth(0.9f);  // it overflowed his lips
+				Later(6.0f, [] { Notify("……彼の口のまわりが、白く濡れている"); });
 			} else {
 				g_full = std::max(0.0f, g_full - 0.3f);
 				Notify("……っ！　胸の先から、乳がほとばしる");
@@ -11110,11 +11158,20 @@ namespace
 						++Body::g_rec.milked;
 						g_drankThisScene = true;
 						Notify("……吸われるたびに、胸の奥から乳がのぼってくる");
+						Mouth(0.3f);
 					}
 					if (g_drinkTick % 10 == 0) Squirt(1.2f, 0);
 				}
 			} else if (!Sucked()) {
 				g_drankThisScene = false;
+			}
+			for (auto it = g_mouths.begin(); it != g_mouths.end();) {
+				if (now >= it->second) {
+					MouthOff(it->first);
+					it = g_mouths.erase(it);
+				} else {
+					++it;
+				}
 			}
 			// men nearby who love milk learn of it before she speaks to them
 			static int s_scan = 0;
