@@ -79,6 +79,8 @@ namespace
 		bool          shimeGame = true;         // 締めるミニゲーム in OStim scenes with penetration
 		std::uint32_t shimeKey = 0x2A;          // 0.18.6: the squeeze key (SkyUI key code: keyboard scan code, mouse 256+, pad 266+). Left Shift
 		bool          shimeFx = true;           // 0.18.6: heartbeat, flashes, rumble, voice, slow motion at his climax
+		bool          fhuCondom = true;         // 0.18.9: Fill Her Up - nothing stays inside when he wore a condom
+		bool          fhuLeak = true;           // 0.18.9: Fill Her Up - running out after a scene also empties her belly a little
 		bool          shimeEdge = true;         // 0.18.8: climax control - near his limit she holds him back until she lets him
 		int           shimeEdgeMax = 5;         // how many times he can be held back before he can't any more (0 = no limit)
 		float         shimeFxStrength = 1.0f;   // 0 .. 2
@@ -266,6 +268,10 @@ namespace
 				g_settings.shimeGame = b();
 			} else if (key == "ishimekey") {
 				g_settings.shimeKey = static_cast<std::uint32_t>(std::strtoul(val.c_str(), nullptr, 0));
+			} else if (key == "bfhucondom") {
+				g_settings.fhuCondom = b();
+			} else if (key == "bfhuleak") {
+				g_settings.fhuLeak = b();
 			} else if (key == "bshimeedge") {
 				g_settings.shimeEdge = b();
 			} else if (key == "ishimeedgemax") {
@@ -1389,8 +1395,11 @@ namespace
 	// the grade always comes from Beeing Female's virility (OCum, OStrands and the like only draw it)
 	void GiveDna(RE::FormID id) { GiveDnaBF(id); }
 
+	float g_fhuOwnAt = -1000.0f;  // 0.18.9: real seconds of our own Fill Her Up inflation (the condom check leaves it alone)
+	inline float RealSeconds() { return static_cast<float>(RE::GetDurationOfApplicationRunTime()) / 1000.0f; }
 	void InjectDna(Dna& d)
 	{
+		g_fhuOwnAt = RealSeconds();
 		auto pc = RE::PlayerCharacter::GetSingleton();
 		auto owner = RE::TESForm::LookupByID<RE::Actor>(d.owner);
 		Log("DNA used: {} (owner {:08X} {})", d.name, d.owner, owner ? "found" : "missing");
@@ -4740,6 +4749,22 @@ namespace
 			CallMethod(static_cast<RE::Actor*>(pc), "Actor", "EquipItem", nullptr, static_cast<RE::TESForm*>(arm), false, true);
 			g_leak.armour = arm->GetFormID();
 		}
+		// 0.18.9: Fill Her Up - what runs out leaves her belly: a share of its pool is absorbed (quietly) over the leak
+		if (g_settings.fhuLeak && dh->LookupModByName("sr_FillHerUp.esp")) {
+			const std::string key = a_kind == 2 ? "sr.inflater.cum.anal" : "sr.inflater.cum.vaginal";
+			const int         pool = a_kind == 2 ? 2 : 1;
+			const int         secs = std::max(2, static_cast<int>(a_seconds));
+			CallStatic("StorageUtil", "GetFloatValue",
+				[pool, secs](const RE::BSScript::Variable& v) {
+					const float have = v.IsFloat() ? v.GetFloat() : 0.0f;
+					if (have > 0.05f) {
+						auto me = RE::PlayerCharacter::GetSingleton();
+						RunModEvent("SR_AbsorbEvent", { PushForm(me), PushInt(pool), PushFloat(have * 0.35f), PushInt(secs), PushString("") });
+						Log("Fill Her Up: leaking out, {:.2f} of {:.2f} leaves the {}", have * 0.35f, have, pool == 2 ? "anal pool" : "vaginal pool");
+					}
+				},
+				static_cast<RE::TESForm*>(pc), key, 0.0f);
+		}
 		Face(13, 60, 20);  // flustered
 		Blush(20.0f);
 		LeakMoment();
@@ -7051,6 +7076,83 @@ namespace
 		}
 	}
 
+	// ------------------------------------------------------------------ 0.18.9: Fill Her Up and condoms
+	// Fill Her Up fills her at every climax, condom or not. While she is in a scene (OStim or SexLab) and every man close to her
+	// wears a condom, whatever Fill Her Up adds to her vaginal / anal pool is absorbed straight back (quietly, no leaking).
+	namespace FhuCondom
+	{
+		float g_base[2] = { -1.0f, -1.0f };  // last seen vaginal / anal amount
+		float g_sceneUntil = -1.0f;          // real seconds: in a scene, or just after one (Fill Her Up inflates at the end too)
+		bool  g_asking = false;
+
+		bool InScene(RE::PlayerCharacter* pc)
+		{
+			if (Body::g_sceneFlags.load() != 0) {
+				return true;
+			}
+			auto f = RE::TESDataHandler::GetSingleton()->LookupForm<RE::TESFaction>(0x00E50F, "SexLab.esm");  // SexLabAnimatingFaction
+			return f && pc->IsInFaction(f);
+		}
+		// 1 = every man within reach wears a condom, 0 = someone doesn't (or no man), checked on loaded actors
+		bool AllSheathed(RE::PlayerCharacter* pc)
+		{
+			int men = 0, bare = 0;
+			if (auto pl = RE::ProcessLists::GetSingleton()) {
+				for (auto& h : pl->highActorHandles) {
+					auto a = h.get();
+					auto b = a ? a->GetActorBase() : nullptr;
+					if (!a || !b || b->GetSex() != RE::SEX::kMale || a->IsDead() || a->GetPosition().GetDistance(pc->GetPosition()) > 160.0f) {
+						continue;
+					}
+					++men;
+					bool sheathed = false;
+					auto inv = a->GetInventory([](RE::TESBoundObject& o) { return o.IsArmor(); });
+					for (auto& [obj, data] : inv) {
+						if (data.second && data.second->IsWorn() && IsCondom(obj)) {
+							sheathed = true;
+							break;
+						}
+					}
+					bare += sheathed ? 0 : 1;
+				}
+			}
+			return men > 0 && bare == 0;
+		}
+		void Tick()
+		{
+			if (!g_settings.fhuCondom || g_asking || !RE::TESDataHandler::GetSingleton()->LookupModByName("sr_FillHerUp.esp")) {
+				return;
+			}
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			const float now = RealSeconds();
+			if (InScene(pc)) {
+				g_sceneUntil = now + 15.0f;
+			}
+			const bool watch = now < g_sceneUntil && now - g_fhuOwnAt > 12.0f && AllSheathed(pc);
+			g_asking = true;
+			CallStatic("StorageUtil", "GetFloatValue", [watch](const RE::BSScript::Variable& v0) {
+				const float vag = v0.IsFloat() ? v0.GetFloat() : 0.0f;
+				CallStatic("StorageUtil", "GetFloatValue", [watch, vag](const RE::BSScript::Variable& v1) {
+					g_asking = false;
+					const float an = v1.IsFloat() ? v1.GetFloat() : 0.0f;
+					const float now2[2] = { vag, an };
+					for (int i = 0; i < 2; ++i) {
+						const float before = g_base[i];
+						g_base[i] = now2[i];
+						if (!watch || before < 0.0f || now2[i] - before < 0.02f) {
+							continue;
+						}
+						const float extra = now2[i] - before;
+						auto me = RE::PlayerCharacter::GetSingleton();
+						RunModEvent("SR_AbsorbEvent", { PushForm(me), PushInt(i == 0 ? 1 : 2), PushFloat(extra), PushInt(1), PushString("") });
+						g_base[i] = before;  // it goes back to where it was
+						Log("Fill Her Up: he wore a condom - {:.2f} taken back out of the {} pool", extra, i == 0 ? "vaginal" : "anal");
+					}
+				}, static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton()), std::string("sr.inflater.cum.anal"), 0.0f);
+			}, static_cast<RE::TESForm*>(pc), std::string("sr.inflater.cum.vaginal"), 0.0f);
+		}
+	}
+
 	// ------------------------------------------------------------------ 0.18.6: quest markers
 	// Every BFH quest carries fixed "role" aliases (BFHeredity.esp, ALST 0..3); objectives point at them (QSTA).
 	// Here the roles are filled with ForceRefIntoAlias: vanilla NPCs found by their base, our own NPCs wherever they were placed.
@@ -7237,6 +7339,7 @@ namespace
 			Body::Tick();
 			Unstick::Tick();
 			Markers::Tick();
+			FhuCondom::Tick();
 			if (auto f = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kNoPantiesFaction))) {
 				auto pc = RE::PlayerCharacter::GetSingleton();
 				const bool bare = !WearsPanties();
@@ -7421,6 +7524,8 @@ namespace
 		g_collecting = false;
 		g_inserting = false;
 		Body::g_insideKind = 0;
+		FhuCondom::g_base[0] = FhuCondom::g_base[1] = -1.0f;
+		FhuCondom::g_sceneUntil = -1.0f;
 		g_ovulationDue = 0.0;
 		g_eggStart = g_eggDue = 0.0;
 		g_eggMorph = -1.0f;
