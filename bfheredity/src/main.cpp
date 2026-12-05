@@ -7095,6 +7095,252 @@ namespace
 		}
 	}
 
+	// ------------------------------------------------------------------ 0.18.12: Celestine's look - outfit preset and a wig, chosen in the F1 menu
+	// Her face comes from Eola (template traits), so her own hair can't be swapped without breaking the face: a wig (slot 31
+	// armour from an installed wig pack) goes over it instead. Choices live in Data/SKSE/Plugins/BFHeredity/celestine_look.ini.
+	namespace CelLook
+	{
+		struct Piece
+		{
+			const char* plugin;
+			RE::FormID  id;
+		};
+		struct Preset
+		{
+			const char*        name;
+			const char*        needs;  // plugin that has to be installed
+			std::vector<Piece> pieces;
+		};
+		inline const std::vector<Preset>& Presets()
+		{
+			static const std::vector<Preset> k = {
+				{ "元の法衣", "", {} },
+				{ "魔女（帽子とローブ）", "ksws03.esp", { { "ksws03.esp", 0x808 }, { "ksws03.esp", 0x80A }, { "ksws03.esp", 0x80B }, { "ksws03.esp", 0x80D }, { "ksws03.esp", 0x811 } } },
+				{ "神秘の魔術師", "[COCO] Mysterious Mage.esp",
+					{ { "[COCO] Mysterious Mage.esp", 0x87B }, { "[COCO] Mysterious Mage.esp", 0x885 }, { "[COCO] Mysterious Mage.esp", 0x8A1 }, { "[COCO] Mysterious Mage.esp", 0x88F },
+						{ "[COCO] Mysterious Mage.esp", 0x8B2 }, { "[COCO] Mysterious Mage.esp", 0x89F }, { "[COCO] Mysterious Mage.esp", 0x877 }, { "[COCO] Mysterious Mage.esp", 0x8B7 } } },
+				{ "妖しい女巫", "[COCO] Witchiness.esp",
+					{ { "[COCO] Witchiness.esp", 0x8F3 }, { "[COCO] Witchiness.esp", 0x8CB }, { "[COCO] Witchiness.esp", 0x8D7 }, { "[COCO] Witchiness.esp", 0x8CD },
+						{ "[COCO] Witchiness.esp", 0x8D5 }, { "[COCO] Witchiness.esp", 0x8E6 }, { "[COCO] Witchiness.esp", 0x8ED }, { "[COCO] Witchiness.esp", 0x8CF },
+						{ "[COCO] Witchiness.esp", 0x8E9 }, { "[COCO] Witchiness.esp", 0x8EB }, { "[COCO] Witchiness.esp", 0x942 } } },
+			};
+			return k;
+		}
+		inline const char* kWigPlugins[] = { "lilyrim takuya hair.esp", "Tullius WigPack.esp", "[COCO] Mysterious Mage.esp" };
+
+		std::atomic_int g_preset{ 0 };
+		std::atomic_int g_wig{ -1 };   // index into Wigs(), -1 = her own hair
+		std::atomic_int g_rev{ 1 };    // bumped on every change from the menu
+		int             g_applied = 0; // the revision on her now
+		RE::FormID      g_appliedRef = 0;
+		std::string     g_wigKey;      // "plugin|hex" as saved
+
+		struct Wig
+		{
+			RE::FormID  id;
+			std::string name, key;
+		};
+		inline std::mutex       g_wigLock;
+		inline std::vector<Wig> g_wigs;  // filled once on the game thread
+		void BuildWigs()
+		{
+			std::scoped_lock l(g_wigLock);
+			if (!g_wigs.empty()) {
+				return;
+			}
+			auto dh = RE::TESDataHandler::GetSingleton();
+			for (auto a : dh->GetFormArray<RE::TESObjectARMO>()) {
+				auto file = a ? a->GetFile(0) : nullptr;
+				if (!file || !a->HasPartOf(RE::BGSBipedObjectForm::BipedObjectSlot::kHair)) {
+					continue;
+				}
+				const std::string fn(file->GetFilename());
+				if (std::find_if(std::begin(kWigPlugins), std::end(kWigPlugins), [&](const char* p) { return fn == p; }) == std::end(kWigPlugins)) {
+					continue;
+				}
+				const char* n = a->GetFullName();
+				g_wigs.push_back({ a->GetFormID(), n && *n ? n : std::format("{:06X}", a->GetLocalFormID()), std::format("{}|{:X}", fn, a->GetLocalFormID()) });
+			}
+			Log("celestine look: {} wigs found", g_wigs.size());
+		}
+		std::filesystem::path File() { return std::filesystem::current_path() / L"Data" / L"SKSE" / L"Plugins" / L"BFHeredity" / L"celestine_look.ini"; }
+		void Load()
+		{
+			std::ifstream f(File());
+			std::string   line;
+			while (std::getline(f, line)) {
+				if (line.rfind("preset=", 0) == 0) g_preset = std::atoi(line.c_str() + 7);
+				if (line.rfind("wig=", 0) == 0) g_wigKey = line.substr(4);
+			}
+			BuildWigs();
+			std::scoped_lock l(g_wigLock);
+			g_wig = -1;
+			for (int i = 0; i < static_cast<int>(g_wigs.size()); ++i) {
+				if (g_wigs[i].key == g_wigKey) g_wig = i;
+			}
+		}
+		void Save()
+		{
+			std::error_code ec;
+			std::filesystem::create_directories(File().parent_path(), ec);
+			std::ofstream f(File(), std::ios::trunc);
+			std::scoped_lock l(g_wigLock);
+			const int w = g_wig.load();
+			f << "preset=" << g_preset.load() << "\nwig=" << (w >= 0 && w < static_cast<int>(g_wigs.size()) ? g_wigs[w].key : std::string()) << "\n";
+		}
+
+		// game thread: dress her as chosen
+		void Apply(RE::Actor* a)
+		{
+			auto base = a ? a->GetActorBase() : nullptr;
+			if (!base) {
+				return;
+			}
+			auto  dh = RE::TESDataHandler::GetSingleton();
+			auto  em = RE::ActorEquipManager::GetSingleton();
+			const auto& ps = Presets();
+			const int   pi = std::clamp(g_preset.load(), 0, static_cast<int>(ps.size()) - 1);
+			std::vector<RE::TESObjectARMO*> want;
+			if (pi > 0 && dh->LookupModByName(ps[pi].needs)) {
+				for (auto& pc : ps[pi].pieces) {
+					if (auto arm = dh->LookupForm<RE::TESObjectARMO>(pc.id, pc.plugin)) {
+						want.push_back(arm);
+					}
+				}
+			}
+			RE::TESObjectARMO* wig = nullptr;
+			{
+				std::scoped_lock l(g_wigLock);
+				const int w = g_wig.load();
+				if (w >= 0 && w < static_cast<int>(g_wigs.size())) {
+					wig = RE::TESForm::LookupByID<RE::TESObjectARMO>(g_wigs[w].id);
+				}
+			}
+			if (wig) {
+				want.push_back(wig);
+			}
+			// her default outfit: our own runtime outfit with these pieces, or the original when nothing is chosen
+			static RE::BGSOutfit* s_orig = base->defaultOutfit;
+			static RE::BGSOutfit* s_mine = nullptr;
+			if (!want.empty() && pi > 0) {
+				if (!s_mine) {
+					if (auto fac = RE::IFormFactory::GetConcreteFormFactoryByType<RE::BGSOutfit>()) {
+						s_mine = fac->Create();
+					}
+				}
+				if (s_mine) {
+					s_mine->outfitItems.clear();
+					for (auto arm : want) {
+						if (arm != wig) s_mine->outfitItems.push_back(arm);
+					}
+					base->defaultOutfit = s_mine;
+				}
+			} else {
+				base->defaultOutfit = s_orig;
+			}
+			// take off what doesn't belong, put on what does
+			auto inv = a->GetInventory([](RE::TESBoundObject& o) { return o.IsArmor(); });
+			for (auto& [obj, data] : inv) {
+				auto arm = obj->As<RE::TESObjectARMO>();
+				if (!arm || std::find(want.begin(), want.end(), arm) != want.end()) {
+					continue;
+				}
+				const bool fromOutfit = s_orig && std::find(s_orig->outfitItems.begin(), s_orig->outfitItems.end(), arm) != s_orig->outfitItems.end();
+				const bool ours = std::any_of(ps.begin(), ps.end(), [arm](const Preset& p) {
+					return std::any_of(p.pieces.begin(), p.pieces.end(), [arm](const Piece& x) {
+						auto f = RE::TESDataHandler::GetSingleton()->LookupForm(x.id, x.plugin);
+						return f == arm;
+					});
+				}) || arm->HasPartOf(RE::BGSBipedObjectForm::BipedObjectSlot::kHair);
+				if ((pi > 0 && fromOutfit) || ours) {
+					if (data.second && data.second->IsWorn()) {
+						em->UnequipObject(a, arm, nullptr, 1, nullptr, true, false, false, true);
+					}
+					a->RemoveItem(arm, data.first, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+				}
+			}
+			if (pi == 0 && s_orig) {
+				for (auto f : s_orig->outfitItems) {
+					if (auto arm = f ? f->As<RE::TESObjectARMO>() : nullptr) {
+						if (CountOf(a, arm) <= 0) a->AddObjectToContainer(arm, nullptr, 1, nullptr);
+						em->EquipObject(a, arm, nullptr, 1, nullptr, true, false, false, true);
+					}
+				}
+			}
+			for (auto arm : want) {
+				if (CountOf(a, arm) <= 0) {
+					a->AddObjectToContainer(arm, nullptr, 1, nullptr);
+				}
+				em->EquipObject(a, arm, nullptr, 1, nullptr, true, false, false, true);
+			}
+			Log("celestine look: preset {} ({} pieces), wig {}", pi, want.size(), wig ? wig->GetFullName() : "none");
+		}
+		void Tick()
+		{
+			static bool s_loaded = false;
+			if (!s_loaded) {
+				s_loaded = true;
+				Load();
+			}
+			auto a = FindLoaded(Own(PoolData::kCelestine));
+			if (!a || !a->Is3DLoaded() || a->IsDead()) {
+				return;
+			}
+			const int rev = g_rev.load();
+			if (g_applied == rev && g_appliedRef == a->GetFormID()) {
+				return;
+			}
+			g_applied = rev;
+			g_appliedRef = a->GetFormID();
+			Apply(a);
+		}
+		void Reset() { g_applied = 0; g_appliedRef = 0; }
+
+		// F1 menu (render thread)
+		void __stdcall Menu()
+		{
+			const auto& ps = Presets();
+			KKMenu::SeparatorText("服");
+			for (int i = 0; i < static_cast<int>(ps.size()); ++i) {
+				const bool have = !*ps[i].needs || RE::TESDataHandler::GetSingleton()->LookupModByName(ps[i].needs);
+				const std::string label = std::string(g_preset.load() == i ? "● " : "　") + ps[i].name + (have ? "" : "（mod なし）");
+				if (KKMenu::Button(label.c_str()) && have) {
+					g_preset = i;
+					++g_rev;
+					Save();
+				}
+			}
+			KKMenu::SeparatorText("髪（かつら）");
+			std::string cur = "自分の髪";
+			int         n = 0;
+			{
+				std::scoped_lock l(g_wigLock);
+				n = static_cast<int>(g_wigs.size());
+				const int w = g_wig.load();
+				if (w >= 0 && w < n) cur = g_wigs[w].name;
+			}
+			KKMenu::Text(("いま：" + cur).c_str());
+			if (KKMenu::Button("◀ 前の髪")) {
+				g_wig = g_wig.load() <= -1 ? n - 1 : g_wig.load() - 1;
+				++g_rev;
+				Save();
+			}
+			KKMenu::SameLine();
+			if (KKMenu::Button("次の髪 ▶")) {
+				g_wig = g_wig.load() >= n - 1 ? -1 : g_wig.load() + 1;
+				++g_rev;
+				Save();
+			}
+			KKMenu::SameLine();
+			if (KKMenu::Button("自分の髪に戻す")) {
+				g_wig = -1;
+				++g_rev;
+				Save();
+			}
+			KKMenu::TextWrapped("セレスティーヌが近くにいると、すぐに着替えます（ミッデンで F1 を開いたまま選ぶと見比べられます）。");
+		}
+	}
+
 	// ------------------------------------------------------------------ 0.18.9: Fill Her Up and condoms
 	// Fill Her Up fills her at every climax, condom or not. While she is in a scene (OStim or SexLab) and every man close to her
 	// wears a condom, whatever Fill Her Up adds to her vaginal / anal pool is absorbed straight back (quietly, no leaking).
@@ -7368,6 +7614,7 @@ namespace
 			Unstick::Tick();
 			Markers::Tick();
 			FhuCondom::Tick();
+			CelLook::Tick();
 			if (auto f = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kNoPantiesFaction))) {
 				auto pc = RE::PlayerCharacter::GetSingleton();
 				const bool bare = !WearsPanties();
@@ -7554,6 +7801,7 @@ namespace
 		Body::g_insideKind = 0;
 		FhuCondom::g_base[0] = FhuCondom::g_base[1] = -1.0f;
 		FhuCondom::g_sceneUntil = -1.0f;
+		CelLook::Reset();
 		g_ovulationDue = 0.0;
 		g_eggStart = g_eggDue = 0.0;
 		g_eggMorph = -1.0f;
@@ -9285,6 +9533,7 @@ namespace
 				KKMenu::RegisterHudElement(Womb::Hud);
 				KKMenu::RegisterHudElement(Shime::Hud);
 				KKMenu::AddSectionItem("BF Heredity/体の記録", Shime::Record);
+				KKMenu::AddSectionItem("BF Heredity/セレスティーヌの装い", CelLook::Menu);
 				Body::Init();
 			}
 			std::thread([] {
