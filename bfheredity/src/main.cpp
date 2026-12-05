@@ -3123,30 +3123,235 @@ namespace
 		Log("celestine: stage {}", a_stage);
 	}
 	// she lives by the Atronach Forge in the Midden; placed once, the first time the player walks in
+
+	std::int32_t CountOf(RE::TESObjectREFR* a_ref, RE::TESBoundObject* a_obj);
+	RE::TESQuest* QuestOf(std::uint32_t a_local);
+	void QuestStage(RE::TESQuest* q, std::int32_t a_stage, std::initializer_list<std::int32_t> a_objectives, std::int32_t a_done);
+	// ------------------------------------------------------------------ 0.18.14: Celestine's hideout under the Midden
+	namespace Hideout
+	{
+		RE::TESObjectREFR* Ref(std::uint32_t a_local) { return RE::TESForm::LookupByID<RE::TESObjectREFR>(Own(a_local)); }
+		bool               InHideout(RE::TESObjectCELL* c) { return c && c->GetFormID() == Own(PoolData::kHideoutCell); }
+		RE::FormID         g_hatch = 0;  // the hatch in the Midden (placed at run time, persistent)
+		float              g_scanAt = -1000.0f;
+		float              Now() { return static_cast<float>(RE::GetDurationOfApplicationRunTime()) / 1000.0f; }
+		RE::TESObjectREFR* Hatch()
+		{
+			if (auto r = g_hatch ? RE::TESForm::LookupByID<RE::TESObjectREFR>(g_hatch) : nullptr; r && !r->IsDeleted() && !r->IsDisabled()) {
+				return r;
+			}
+			if (Now() - g_scanAt < 15.0f) {
+				return nullptr;
+			}
+			g_scanAt = Now();
+			const RE::FormID base = Own(PoolData::kHideoutHatch);
+			auto [map, lock] = RE::TESForm::GetAllForms();
+			RE::BSReadLockGuard guard{ lock.get() };
+			for (auto& [id, form] : *map) {
+				auto r = form ? form->As<RE::TESObjectREFR>() : nullptr;
+				if (r && r->GetBaseObject() && r->GetBaseObject()->GetFormID() == base && !r->IsDeleted() && !r->IsDisabled()) {
+					g_hatch = r->GetFormID();
+					return r;
+				}
+			}
+			return nullptr;
+		}
+		void PlaceHatchHere()
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			auto base = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kHideoutHatch));
+			if (!pc || !base || pc->GetParentCell() == nullptr || pc->GetParentCell()->GetFormID() != 0x0002BCD7) {
+				Notify("隠れ家の入口は、ミッデンの中にしか作れない");
+				return;
+			}
+			if (auto old = Hatch()) {
+				old->MoveTo(pc);
+				old->data.angle.x = old->data.angle.y = 0.0f;
+				Notify("……落とし戸を、ここに移した");
+				return;
+			}
+			if (auto r = pc->PlaceObjectAtMe(base, true)) {
+				r->data.angle.x = r->data.angle.y = 0.0f;
+				g_hatch = r->GetFormID();
+				Log("hideout: hatch placed in the Midden at ({:.0f}, {:.0f}, {:.0f})", r->GetPositionX(), r->GetPositionY(), r->GetPositionZ());
+			}
+		}
+		RE::TESQuest* IntroQuest() { return QuestOf(PoolData::kHideoutQuest); }
+		void          IntroStage(std::int32_t a_stage) { QuestStage(IntroQuest(), a_stage, { 10, 20 }, 30); }
+		// the way in is known: she read the note, or (older saves) she already met Celestine
+		bool Known()
+		{
+			auto iq = IntroQuest();
+			auto cq = CelQuest();
+			return (iq && iq->GetCurrentStageID() >= 10) || (cq && cq->GetCurrentStageID() >= 5);
+		}
+		// the note lies on a table in the Arcanaeum until she reads it
+		void Arcanaeum()
+		{
+			static float s_next = 0.0f;
+			if (Now() < s_next) {
+				return;
+			}
+			s_next = Now() + 5.0f;
+			auto iq = IntroQuest();
+			if (!iq || iq->GetCurrentStageID() > 0 || Known()) {
+				return;
+			}
+			auto note = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kHideoutNote));
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!note || CountOf(pc, note) > 0) {
+				return;
+			}
+			{  // already lying somewhere?
+				auto [map, lock] = RE::TESForm::GetAllForms();
+				RE::BSReadLockGuard guard{ lock.get() };
+				for (auto& [id, form] : *map) {
+					auto r = form ? form->As<RE::TESObjectREFR>() : nullptr;
+					if (r && r->GetBaseObject() == note && !r->IsDeleted() && !r->IsDisabled()) {
+						return;
+					}
+				}
+			}
+			auto table = RE::TESForm::LookupByID<RE::TESObjectREFR>(0x00077F9C);  // a square table in the Arcanaeum
+			if (!table || !table->Is3DLoaded()) {
+				return;
+			}
+			if (auto r = table->PlaceObjectAtMe(note, true)) {
+				auto p = table->GetPosition();
+				p.z += 95.0f;  // just above the table top; it settles onto it
+				r->SetPosition(p);
+				Log("hideout: the note lies on a table in the Arcanaeum");
+			}
+		}
+		// in the Midden: put the hatch down the first time she stands near the forge, and tidy up stray copies of Celestine
+		void Midden()
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			static float s_next = 0.0f;
+			if (Now() < s_next || pc->IsInCombat()) {
+				return;
+			}
+			s_next = Now() + 3.0f;
+			if (Hatch()) {
+				if (auto iq = IntroQuest(); iq && iq->GetCurrentStageID() == 10) {
+					IntroStage(20);
+				}
+			} else if (Known() && Now() - g_scanAt < 1.0f) {  // a fresh scan found none
+				auto box = RE::TESForm::LookupByID<RE::TESObjectREFR>(0x000CE735);
+				if (box && box->Is3DLoaded() && pc->GetPosition().GetDistance(box->GetPosition()) < 900.0f && !pc->IsInMidair()) {
+					PlaceHatchHere();
+					Notify("……足元の石畳に、古い落とし戸がある。下から、甘い香の匂いがする");
+					if (auto iq = IntroQuest(); iq && iq->GetCurrentStageID() == 10) {
+						IntroStage(20);
+					}
+				}
+			}
+			// earlier versions put her in the Midden itself: those copies go, the one in her hideout stays
+			const RE::FormID base = Own(PoolData::kCelestine), keep = Own(PoolData::kCelestineRef);
+			std::vector<RE::Actor*> strays;
+			{
+				auto [map, lock] = RE::TESForm::GetAllForms();
+				RE::BSReadLockGuard guard{ lock.get() };
+				for (auto& [id, form] : *map) {
+					if (form && form->GetFormType() == RE::FormType::ActorCharacter && id != keep) {
+						auto a = static_cast<RE::Actor*>(form);
+						if (a->GetActorBase() && a->GetActorBase()->GetFormID() == base && !a->IsDisabled() && !a->IsDeleted()) {
+							strays.push_back(a);
+						}
+					}
+				}
+			}
+			for (auto a : strays) {
+				CallMethod(static_cast<RE::TESObjectREFR*>(a), "ObjectReference", "Disable", nullptr, false);
+				Log("hideout: an older copy of Celestine ({:08X}) put away - she lives below now", a->GetFormID());
+			}
+		}
+		// in the hideout: the first visit starts her story; she is always home
+		void Inside()
+		{
+			if (auto iq = IntroQuest(); iq && iq->GetCurrentStageID() >= 10 && iq->GetCurrentStageID() < 30) {
+				IntroStage(30);
+			}
+			auto q = CelQuest();
+			if (q && !q->IsRunning() && q->GetCurrentStageID() == 0) {
+				CelStage(5);
+			}
+			auto her = RE::TESForm::LookupByID<RE::Actor>(Own(PoolData::kCelestineRef));
+			if (her && her->IsDisabled()) {
+				CallMethod(static_cast<RE::TESObjectREFR*>(her), "ObjectReference", "Enable", nullptr, false);
+			}
+		}
+		// the two hatches: the player goes down / up
+		class ActivateSink : public RE::BSTEventSink<RE::TESActivateEvent>
+		{
+		public:
+			RE::BSEventNotifyControl ProcessEvent(const RE::TESActivateEvent* a_ev, RE::BSTEventSource<RE::TESActivateEvent>*) override
+			{
+				if (!a_ev || !a_ev->objectActivated || !a_ev->actionRef || !a_ev->actionRef->IsPlayerRef()) {
+					return RE::BSEventNotifyControl::kContinue;
+				}
+				auto base = a_ev->objectActivated->GetBaseObject();
+				const RE::FormID b = base ? base->GetFormID() : 0;
+				if (b == Own(PoolData::kHideoutHatch)) {
+					SKSE::GetTaskInterface()->AddTask([] {
+						if (auto m = Ref(PoolData::kHideoutMarker)) {
+							RE::PlayerCharacter::GetSingleton()->MoveTo(m);
+						}
+					});
+				} else if (b == Own(PoolData::kHideoutLadder)) {
+					SKSE::GetTaskInterface()->AddTask([] {
+						auto pc = RE::PlayerCharacter::GetSingleton();
+						if (auto h = Hatch()) {
+							pc->MoveTo(h);
+						} else if (auto box = RE::TESForm::LookupByID<RE::TESObjectREFR>(0x000CE735)) {
+							pc->MoveTo(box);
+						}
+					});
+				}
+				return RE::BSEventNotifyControl::kContinue;
+			}
+		};
+		ActivateSink g_activate;
+		// reading the note (from the table or from her pack) starts the little quest
+		class BookSink : public RE::BSTEventSink<RE::MenuOpenCloseEvent>
+		{
+		public:
+			RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent* a_ev, RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
+			{
+				if (a_ev && a_ev->opening && a_ev->menuName == RE::BookMenu::MENU_NAME) {
+					auto book = RE::BookMenu::GetTargetForm();
+					if (book && book->GetFormID() == Own(PoolData::kHideoutNote)) {
+						SKSE::GetTaskInterface()->AddTask([] {
+							if (auto iq = IntroQuest(); iq && iq->GetCurrentStageID() < 10) {
+								IntroStage(10);
+							}
+						});
+					}
+				}
+				return RE::BSEventNotifyControl::kContinue;
+			}
+		};
+		BookSink g_book;
+	}
 	void CheckCelestine()
 	{
 		auto pc = RE::PlayerCharacter::GetSingleton();
 		auto cell = pc ? pc->GetParentCell() : nullptr;
+		if (Hideout::InHideout(cell)) {
+			Hideout::Inside();
+			return;
+		}
+		if (cell && cell->GetFormID() == 0x00013810) {  // WinterholdCollegeArcanaeum
+			Hideout::Arcanaeum();
+			return;
+		}
 		if (!cell || cell->GetFormID() != 0x0002BCD7 || pc->IsInCombat()) {  // WinterholdCollegeMidden01
 			return;
 		}
-		auto q = CelQuest();
-		if (!q || q->IsRunning() || q->GetCurrentStageID() != 0) {
-			return;
-		}
-		static int s_waits = 0;
-		auto box = RE::TESForm::LookupByID<RE::TESObjectREFR>(0x000CE735);  // dunMiddenAtronachForgeBox, beside the forge
-		RE::TESObjectREFR* at = box && box->Is3DLoaded() ? box : nullptr;
-		if (!at && ++s_waits > 8) {  // 0.18.3: the forge box isn't loaded (moved/disabled by another mod) -> meet her near the player instead
-			at = pc;
-		}
-		if (!at) {
-			return;
-		}
-		s_waits = 0;
-		if (PlaceOwn(PoolData::kCelestine, at, at == pc ? 150.0f : 70.0f, -40.0f)) {
-			CelStage(5);
-		}
+		// 0.18.14: she lives in her hideout now (BFHeredity.esp, under the Midden). Here in the Midden: the hatch down, and
+		// any older copy of her that was placed by hand / by earlier versions is put away.
+		Hideout::Midden();
+		return;
 	}
 	void CelGive()
 	{
@@ -4313,7 +4518,7 @@ namespace
 			s_lastCell = cellId;
 		}
 		// ---- 0.18.5: reached the Midden still at "carry it back" (nobody stopped her: Faralda dead or elsewhere, another route) -> through
-		if (cellId == 0x0002BCD7) {
+		if (cellId == 0x0002BCD7 || cellId == Own(PoolData::kHideoutCell)) {  // 0.18.14: or her hideout
 			struct G
 			{
 				std::uint32_t quest;
@@ -7224,25 +7429,10 @@ namespace
 			if (wig) {
 				want.push_back(wig);
 			}
-			// her default outfit: our own runtime outfit with these pieces, or the original when nothing is chosen
+			// 0.18.14: no runtime outfit form any more (a form made at run time as her default outfit is a likely cause of the
+			// freeze seen right after she appeared). Her own outfit stays; what we put on simply replaces it, and Tick() puts it
+			// back when the game re-dresses her.
 			static RE::BGSOutfit* s_orig = base->defaultOutfit;
-			static RE::BGSOutfit* s_mine = nullptr;
-			if (!want.empty() && pi > 0) {
-				if (!s_mine) {
-					if (auto fac = RE::IFormFactory::GetConcreteFormFactoryByType<RE::BGSOutfit>()) {
-						s_mine = fac->Create();
-					}
-				}
-				if (s_mine) {
-					s_mine->outfitItems.clear();
-					for (auto arm : want) {
-						if (arm != wig) s_mine->outfitItems.push_back(arm);
-					}
-					base->defaultOutfit = s_mine;
-				}
-			} else {
-				base->defaultOutfit = s_orig;
-			}
 			// take off what doesn't belong, put on what does
 			auto inv = a->GetInventory([](RE::TESBoundObject& o) { return o.IsArmor(); });
 			for (auto& [obj, data] : inv) {
@@ -7268,7 +7458,7 @@ namespace
 				for (auto f : s_orig->outfitItems) {
 					if (auto arm = f ? f->As<RE::TESObjectARMO>() : nullptr) {
 						if (CountOf(a, arm) <= 0) a->AddObjectToContainer(arm, nullptr, 1, nullptr);
-						em->EquipObject(a, arm, nullptr, 1, nullptr, true, false, false, true);
+						em->EquipObject(a, arm, nullptr, 1, nullptr, true, false, false, false);
 					}
 				}
 			}
@@ -7276,7 +7466,7 @@ namespace
 				if (CountOf(a, arm) <= 0) {
 					a->AddObjectToContainer(arm, nullptr, 1, nullptr);
 				}
-				em->EquipObject(a, arm, nullptr, 1, nullptr, true, false, false, true);
+				em->EquipObject(a, arm, nullptr, 1, nullptr, true, false, false, false);  // queued: one 3D rebuild, not one per piece
 			}
 			Log("celestine look: preset {} ({} pieces), wig {}", pi, want.size(), wig ? wig->GetFullName() : "none");
 		}
@@ -7293,7 +7483,21 @@ namespace
 			}
 			const int rev = g_rev.load();
 			if (g_applied == rev && g_appliedRef == a->GetFormID()) {
-				return;
+				static float s_next = 0.0f;
+				const float  now = static_cast<float>(RE::GetDurationOfApplicationRunTime()) / 1000.0f;
+				if (now < s_next || g_preset.load() <= 0) {
+					return;
+				}
+				s_next = now + 10.0f;
+				auto body = a->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kBody);
+				const auto& ps = Presets();
+				const int   pi = std::clamp(g_preset.load(), 0, static_cast<int>(ps.size()) - 1);
+				const bool  ours = body && std::any_of(ps[pi].pieces.begin(), ps[pi].pieces.end(), [body](const Piece& x) {
+                    return RE::TESDataHandler::GetSingleton()->LookupForm(x.id, x.plugin) == body;
+                });
+				if (ours || !body) {
+					return;  // still dressed as chosen (or this preset has no body piece)
+				}
 			}
 			g_applied = rev;
 			g_appliedRef = a->GetFormID();
@@ -7342,7 +7546,11 @@ namespace
 				++g_rev;
 				Save();
 			}
-			KKMenu::TextWrapped("セレスティーヌが近くにいると、すぐに着替えます（ミッデンで F1 を開いたまま選ぶと見比べられます）。");
+			KKMenu::TextWrapped("セレスティーヌが近くにいると、すぐに着替えます（隠れ家で F1 を開いたまま選ぶと見比べられます）。");
+			KKMenu::SeparatorText("隠れ家の入口");
+			if (KKMenu::Button("落とし戸を、いま立っている場所に移す（ミッデン内）")) {
+				SKSE::GetTaskInterface()->AddTask([] { Hideout::PlaceHatchHere(); });
+			}
 		}
 	}
 
@@ -7437,7 +7645,7 @@ namespace
 	// Here the roles are filled with ForceRefIntoAlias: vanilla NPCs found by their base, our own NPCs wherever they were placed.
 	namespace Markers
 	{
-		enum Kind : std::uint8_t { kNone, kBase, kOwn, kRef, kChief, kBorak };
+		enum Kind : std::uint8_t { kNone, kBase, kOwn, kRef, kChief, kBorak, kHatch };
 		struct Role
 		{
 			Kind       kind = kNone;
@@ -7475,6 +7683,7 @@ namespace
 			{ PoolData::kDib2Quest, { Lys } },
 			{ PoolData::kDib3Quest, { Lys, { kOwn, PoolData::kBard, 0x00013266 }, { kOwn, PoolData::kSmith, 0x00013365 }, { kOwn, PoolData::kMerc, 0x00013655 } } },
 			{ PoolData::kThicketQuest, { { kOwn, PoolData::kBard }, Lys, Cel } },
+			{ PoolData::kHideoutQuest, { { kRef, 0x000CE735 }, { kHatch } } },  // 0.18.14: the forge, then the hatch
 		};
 
 		std::unordered_map<RE::FormID, RE::ObjectRefHandle> g_byBase;  // base -> best reference seen
@@ -7551,6 +7760,8 @@ namespace
 				return RE::TESForm::LookupByID<RE::TESObjectREFR>(r.id);
 			case kChief:
 				return GorekOrKeep();
+			case kHatch:
+				return Hideout::Hatch();
 			case kBorak:
 				if (auto b = g_pact.borak ? RE::TESForm::LookupByID<RE::Actor>(g_pact.borak) : nullptr; Good(b)) {
 					return b;
@@ -9561,6 +9772,10 @@ namespace
 				holder->AddEventSink<RE::TESContainerChangedEvent>(&g_eggSources);
 				holder->AddEventSink<RE::TESDeathEvent>(&g_eggSources);
 				holder->AddEventSink<RE::TESSleepStopEvent>(&g_balSleep);
+				holder->AddEventSink<RE::TESActivateEvent>(&Hideout::g_activate);
+				if (auto ui = RE::UI::GetSingleton()) {
+					ui->AddEventSink<RE::MenuOpenCloseEvent>(&Hideout::g_book);
+				}
 			}
 			if (auto idm = RE::BSInputDeviceManager::GetSingleton()) {
 				idm->AddEventSink(&g_input);

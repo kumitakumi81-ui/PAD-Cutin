@@ -275,4 +275,12 @@ inline constexpr std::uint32_t kCelAsk = 0x97F;
 inline constexpr std::uint32_t kCelGive = 0x982;
 inline constexpr std::uint32_t kLeakTrail[] = {0x966, 0x968, 0x96A, 0x96C, 0x96E, 0x970};  // f1 f2 f3 b1 b2 b3
 inline constexpr std::uint32_t kLeakTrail4[] = {0x9AF, 0x9B1, 0x9B3, 0x9B5, 0x9B7, 0x9B9, 0x9BB, 0x9BD, 0x9BF, 0x9C1, 0x9C3, 0x9C5, 0x9C7, 0x9C9, 0x9CB, 0x9CD};  // f1-4 b1-4, then the Orc ones
+inline constexpr std::uint32_t kHideoutCell = 0xACE;
+inline constexpr std::uint32_t kHideoutHatch = 0xACC;
+inline constexpr std::uint32_t kHideoutLadder = 0xACD;
+inline constexpr std::uint32_t kHideoutLadderRef = 0xB29;
+inline constexpr std::uint32_t kHideoutMarker = 0xB2A;
+inline constexpr std::uint32_t kCelestineRef = 0xB2B;
+inline constexpr std::uint32_t kHideoutNote = 0xB2C;
+inline constexpr std::uint32_t kHideoutQuest = 0xB2D;
 }
