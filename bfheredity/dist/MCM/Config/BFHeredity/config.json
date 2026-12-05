@@ -170,6 +170,13 @@
           "valueOptions": { "sourceType": "ModSettingBool" }
         },
         {
+          "id": "bAskGradual:Scene",
+          "text": "頼み方は少しずつ増える",
+          "type": "toggle",
+          "help": "オン：最初は「正直に頼む」「お金」「手伝う」だけ。採取の回数やセレスティーヌの依頼が進むと、誘う・下着・踊り・口・避妊具などの頼み方が順に増える。二度以上くれた男性には全部使える。オフ：最初から全部",
+          "valueOptions": { "sourceType": "ModSettingBool" }
+        },
+        {
           "id": "bFhuLeak:Scene",
           "text": "Fill Her Up：漏れるとお腹も少し戻る",
           "type": "toggle",
