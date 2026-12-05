@@ -1,0 +1,53 @@
+name: build-milkfx
+on:
+  push:
+    paths:
+      - 'milkfx/**'
+      - '.github/workflows/build-milkfx.yml'
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Upstream (FHU Companion / OStrands, GPL-3.0) + our overlay
+        shell: bash
+        run: |
+          git clone https://github.com/dwhcn/OStrands-FHU up
+          git -C up checkout 4f6ddb57f7351d3afdf6c590dfa9470bbea4319a
+          cp -r milkfx/overlay/. up/
+          git clone --depth 1 --branch v12.1.0 https://github.com/alandtse/CommonLibSSE-NG up/extern/CommonLibSSE-NG
+          git -C up/extern/CommonLibSSE-NG submodule update --init --recursive --depth 1
+      - name: vcpkg
+        shell: pwsh
+        run: |
+          git clone https://github.com/microsoft/vcpkg.git "$env:RUNNER_TEMP\vcpkg"
+          & "$env:RUNNER_TEMP\vcpkg\bootstrap-vcpkg.bat" -disableMetrics
+          "VCPKG_ROOT=$env:RUNNER_TEMP\vcpkg" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-bincache
+          key: vcpkg-milkfx-${{ hashFiles('milkfx/**/vcpkg.json') }}-v1
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Build
+        shell: cmd
+        run: |
+          set VCPKG_DEFAULT_BINARY_CACHE=%RUNNER_TEMP%\vcpkg-bincache
+          if not exist "%VCPKG_DEFAULT_BINARY_CACHE%" mkdir "%VCPKG_DEFAULT_BINARY_CACHE%"
+          cd up
+          cmake --preset release
+          if errorlevel 1 exit /b 1
+          cmake --build --preset release
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p out/SKSE/Plugins
+          cp up/build/release/MilkFX.dll out/SKSE/Plugins/
+          cp milkfx/MilkFX.ini out/SKSE/Plugins/
+          cp up/LICENSE out/LICENSE_MilkFX.txt
+          cp up/NOTICE.txt out/NOTICE_OStrands.txt
+          cp milkfx/README.md out/README_MilkFX.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MilkFX
+          path: out/
