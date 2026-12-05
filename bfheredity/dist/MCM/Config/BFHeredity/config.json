@@ -139,98 +139,146 @@
           "text": "漏れた瞬間のカメラ演出",
           "type": "toggle",
           "help": "三人称にして腰元へ寄り、小さく揺れる（約2.5秒で元に戻る）",
-          "valueOptions": { "sourceType": "ModSettingBool" }
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
         },
         {
           "id": "bLeakReaction:Scene",
           "text": "漏れた瞬間のリアクション",
           "type": "toggle",
           "help": "一瞬立ち止まって身をすくめ、小さく声が出る",
-          "valueOptions": { "sourceType": "ModSettingBool" }
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
         },
         {
           "id": "fLeakSlowmo:Scene",
           "text": "漏れた瞬間のスロー",
           "type": "slider",
           "help": "0.5秒だけ時間がこの速さになる（1で無効）",
-          "valueOptions": { "min": 0.1, "max": 1.0, "step": 0.05, "formatString": "{2}", "sourceType": "ModSettingFloat" }
+          "valueOptions": {
+            "min": 0.1,
+            "max": 1.0,
+            "step": 0.05,
+            "formatString": "{2}",
+            "sourceType": "ModSettingFloat"
+          }
         },
         {
           "id": "bLeakTrail:Scene",
           "text": "脚を伝う濡れた跡",
           "type": "toggle",
           "help": "漏れている間、太ももの内側を伝って流れ落ちる跡を表示（時間とともに膝の方へ伸びる）",
-          "valueOptions": { "sourceType": "ModSettingBool" }
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
         },
         {
           "id": "bFhuCondom:Scene",
           "text": "Fill Her Up：避妊具なら溜まらない",
           "type": "toggle",
           "help": "OStim・SexLab の場面で、近くの男性が全員避妊具を着けている時は、Fill Her Up が溜めた分をすぐ静かに吸収して元に戻す（お腹も膨らまない）",
-          "valueOptions": { "sourceType": "ModSettingBool" }
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
         },
         {
           "id": "bRecordLive:Scene",
           "text": "体の記録（K）の真ん中に本人を映す",
           "type": "toggle",
           "help": "体の記録を開くと、カメラが正面に回り込み、真ん中に自分のキャラクターが映る（三人称）。オフで今までどおりのシルエット絵",
-          "valueOptions": { "sourceType": "ModSettingBool" }
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
         },
         {
           "id": "bFhuLeak:Scene",
           "text": "Fill Her Up：漏れるとお腹も少し戻る",
           "type": "toggle",
           "help": "中に出されたあと漏れてくる間に、Fill Her Up の溜まっている量の約3分の1が抜けていく（お腹が少しずつ小さくなる）",
-          "valueOptions": { "sourceType": "ModSettingBool" }
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
         },
         {
           "id": "bCondomGuard:Scene",
           "text": "避妊具（TRX）で防ぐ",
           "type": "toggle",
           "help": "相手が TRX の避妊具を着けていれば、中で果てても妊娠しない",
-          "valueOptions": { "sourceType": "ModSettingBool" }
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
         },
         {
           "id": "fCondomBreak:Scene",
           "text": "避妊具が破れる確率",
           "type": "slider",
           "help": "破れると普通に中に入った扱いになる（0 で破れない）",
-          "valueOptions": { "min": 0.0, "max": 0.5, "step": 0.01, "formatString": "{2}", "sourceType": "ModSettingFloat" }
+          "valueOptions": {
+            "min": 0.0,
+            "max": 0.5,
+            "step": 0.01,
+            "formatString": "{2}",
+            "sourceType": "ModSettingFloat"
+          }
         },
         {
           "id": "bCondomCollect:Scene",
           "text": "使用済みの中身を採取",
           "type": "toggle",
           "help": "相手が使用済みの避妊具を外すと、中身がその人の精液の小瓶になる",
-          "valueOptions": { "sourceType": "ModSettingBool" }
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
         },
         {
           "id": "bNeedVial:Scene",
           "text": "採取に空の小瓶が必要",
           "type": "toggle",
           "help": "採取するたびに空の小瓶を1本使う。持っていないと受け止められない（精錬炉で精錬マラカイトから作れる。飲んだ薬の瓶も残る）",
-          "valueOptions": { "sourceType": "ModSettingBool" }
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
         },
         {
           "id": "fCondomFreshDays:Scene",
           "text": "しまった避妊具が乾くまで（日）",
           "type": "slider",
           "help": "瓶がなく避妊具ごとしまったとき、この日数を過ぎると中身は使えなくなる",
-          "valueOptions": { "min": 0.1, "max": 3.0, "step": 0.1, "formatString": "{1}", "sourceType": "ModSettingFloat" }
+          "valueOptions": {
+            "min": 0.1,
+            "max": 3.0,
+            "step": 0.1,
+            "formatString": "{1}",
+            "sourceType": "ModSettingFloat"
+          }
         },
         {
           "id": "fPotionVial:Scene",
           "text": "飲んだ薬の瓶が残る確率",
           "type": "slider",
           "help": "薬を飲んだあと、空の小瓶が手元に残る確率",
-          "valueOptions": { "min": 0.0, "max": 1.0, "step": 0.05, "formatString": "{2}", "sourceType": "ModSettingFloat" }
+          "valueOptions": {
+            "min": 0.0,
+            "max": 1.0,
+            "step": 0.05,
+            "formatString": "{2}",
+            "sourceType": "ModSettingFloat"
+          }
         },
         {
           "id": "fLactHours:Scene",
           "text": "母乳分泌促進剤の効く時間（時間）",
           "type": "slider",
           "help": "注射1本で母乳が出る時間（ゲーム内）。身ごもっている間は、これとは関係なく出る",
-          "valueOptions": { "min": 4.0, "max": 96.0, "step": 4.0, "formatString": "{0}", "sourceType": "ModSettingFloat" }
+          "valueOptions": {
+            "min": 4.0,
+            "max": 96.0,
+            "step": 4.0,
+            "formatString": "{0}",
+            "sourceType": "ModSettingFloat"
+          }
         },
         {
           "id": "bBlush:Scene",
@@ -246,28 +294,40 @@
           "text": "体の記録を開くキー",
           "type": "keymap",
           "help": "「その身に刻まれしもの」（体の記録）の画面を開け閉めする。初期は K。F1 の BF Heredity → 体の記録 からも開ける",
-          "valueOptions": { "sourceType": "ModSettingInt" }
+          "valueOptions": {
+            "sourceType": "ModSettingInt"
+          }
         },
         {
           "id": "bHairGrowth:Scene",
           "text": "下の毛が伸びる",
           "type": "toggle",
           "help": "Cubic Hairs Renewal の陰毛を、剃ってからの日数で自動で付け替える。つるつる→チクチク→生えかけ→整う→濃い→茂り放題。服を着ている間は外れる。剃刀（錬金台で作れる）で剃ったり形を整えたりできる",
-          "valueOptions": { "sourceType": "ModSettingBool" }
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
         },
         {
           "id": "fHairSpeed:Scene",
           "text": "伸びる速さ",
           "type": "slider",
           "help": "1.0 で、剃ってから約2週間で生え揃い、約1か月で濃くなる（ゲーム内日数）。0.5 で倍の日数",
-          "valueOptions": { "min": 0.2, "max": 3.0, "step": 0.1, "formatString": "{1}", "sourceType": "ModSettingFloat" }
+          "valueOptions": {
+            "min": 0.2,
+            "max": 3.0,
+            "step": 0.1,
+            "formatString": "{1}",
+            "sourceType": "ModSettingFloat"
+          }
         },
         {
           "id": "bOutfitGuard:Scene",
           "text": "服戻しガード",
           "type": "toggle",
           "help": "行為中でも泳いでもいないのに、2分以上胴体の服を着ていないNPCに、本来の服を着せ直す（SOS などで脱げたままになるのを防ぐ）。仲間は対象外",
-          "valueOptions": { "sourceType": "ModSettingBool" }
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
         },
         {
           "id": "bShimeGame:Scene",
@@ -283,35 +343,53 @@
           "text": "締めるキー",
           "type": "keymap",
           "help": "締めるミニゲームで押すキー。キーボード・マウスのボタン・ゲームパッドのボタンを割り当てられる。初期は左 Shift（その時は右 Shift でも締められる）",
-          "valueOptions": { "sourceType": "ModSettingInt" }
+          "valueOptions": {
+            "sourceType": "ModSettingInt"
+          }
         },
         {
           "id": "bShimeEdge:Scene",
           "text": "絶頂コントロール（寸止め）",
           "type": "toggle",
           "help": "相手が限界に近づくと、締めるキーを離している間は果てる寸前で踏みとどまらせる（寸止め）。締めるキーを長押しすると受け止めて、果てさせる。寸止めするほど量が増える。オフだと今まで通り、ゲージが溜まれば果てる",
-          "valueOptions": { "sourceType": "ModSettingBool" }
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
         },
         {
           "id": "iShimeEdgeMax:Scene",
           "text": "　我慢できる回数",
           "type": "slider",
           "help": "寸止めできる回数。これを超えると、もう我慢できずに果てる。0 にすると上限なし（受け止めるまで終わらない）",
-          "valueOptions": { "min": 0, "max": 20, "step": 1, "formatString": "{0}", "sourceType": "ModSettingInt" }
+          "valueOptions": {
+            "min": 0,
+            "max": 20,
+            "step": 1,
+            "formatString": "{0}",
+            "sourceType": "ModSettingInt"
+          }
         },
         {
           "id": "bShimeFx:Scene",
           "text": "締めの演出",
           "type": "toggle",
           "help": "鼓動に合わせて画面の縁が脈打ち、上手く締めると淡い光と小さな揺れ・吐息。相手が果てる瞬間は時間がゆっくりになり、白い光とコントローラーの鼓動。自分が達した時は淡い紫の光",
-          "valueOptions": { "sourceType": "ModSettingBool" }
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
         },
         {
           "id": "fShimeFx:Scene",
           "text": "　演出の強さ",
           "type": "slider",
           "help": "光・揺れ・振動・スローモーションの強さ。0 で何もしない、1 が標準、2 が最大",
-          "valueOptions": { "min": 0.0, "max": 2.0, "step": 0.1, "formatString": "{1}", "sourceType": "ModSettingFloat" }
+          "valueOptions": {
+            "min": 0.0,
+            "max": 2.0,
+            "step": 0.1,
+            "formatString": "{1}",
+            "sourceType": "ModSettingFloat"
+          }
         }
       ]
     },
@@ -649,6 +727,39 @@
           "valueOptions": {
             "sourceType": "ModSettingBool"
           }
+        }
+      ]
+    },
+    {
+      "pageDisplayName": "テスト",
+      "content": [
+        {
+          "type": "header",
+          "text": "演出を試す"
+        },
+        {
+          "id": "iTestFilm:Test",
+          "text": "再生する演出",
+          "type": "enum",
+          "help": "選んでからメニューを閉じると、約1秒後にその演出が始まる。同じものをもう一度試すときは、いったん「なし」を選んで閉じてから選び直す",
+          "valueOptions": {
+            "options": [
+              "なし",
+              "排卵の演出",
+              "受精の演出（普通）",
+              "受精の演出（オーク）",
+              "受精の演出（レッドガード）",
+              "母乳が出始める演出",
+              "母乳を噴き出す（MilkFX の液体）",
+              "母乳を噴き出す（Lactis の粒子）",
+              "母乳分泌促進剤を注射する（効果も付く）"
+            ],
+            "sourceType": "ModSettingInt"
+          }
+        },
+        {
+          "type": "text",
+          "text": "※ カメラ演出は、戦闘中や「カメラ演出」をオフにしていると省かれる"
         }
       ]
     }
