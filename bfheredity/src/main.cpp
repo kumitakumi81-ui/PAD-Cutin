@@ -1079,6 +1079,19 @@ namespace
 	}
 
 	// run a_fn on the main thread after a_seconds
+	// 0.18.7: bumped on every load / new game. LaterSave callbacks from the previous save are dropped,
+	// so a pending quest stage, reward or leak never lands in a different save after a quick load.
+	std::atomic_int g_saveGen{ 0 };
+	void            Later(float a_seconds, std::function<void()> a_fn);
+	void            LaterSave(float a_seconds, std::function<void()> a_fn)
+	{
+		const int gen = g_saveGen.load();
+		Later(a_seconds, [gen, a_fn] {
+			if (gen == g_saveGen.load()) {
+				a_fn();
+			}
+		});
+	}
 	void Later(float a_seconds, std::function<void()> a_fn)
 	{
 		std::thread([a_seconds, a_fn] {
@@ -2443,7 +2456,7 @@ namespace
 				CallMethod(RE::PlayerCharacter::GetSingleton(), "ObjectReference", "MoveTo", nullptr, keep, 0.0f, -220.0f, 0.0f, true);
 			}
 		});
-		Later(3.0f, [] { PactStage(90); });
+		LaterSave(3.0f, [] { PactStage(90); });
 		Later(14.0f, [] { PactRaid(); });
 	}
 	void PactReward()
@@ -3275,7 +3288,7 @@ namespace
 				CelStage(20);
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCelGive)) {
-				Later(0.5f, [] { CelGive(); });
+				LaterSave(0.5f, [] { CelGive(); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (ci == Own(PoolData::kCel6Next)) {
 				Cel45(60);
@@ -3533,7 +3546,7 @@ namespace
 			} else if (info == Own(PoolData::kPactCup)) {
 				Fade(3.0f);
 				Blush(20.0f);
-				Later(1.5f, [] { PactStage(45); });
+				LaterSave(1.5f, [] { PactStage(45); });
 				return RE::BSEventNotifyControl::kContinue;
 			} else if (info == Own(PoolData::kPactTellChief) || info == Own(PoolData::kPactTellBorak)) {
 				PactStage(60);
@@ -4462,7 +4475,7 @@ namespace
 		Gold(150 * given);
 		Notify("セレスティーヌ「（小瓶を札の前に並べながら）" + said + "」");
 		if (done == 4) {
-			Later(2.0f, [q] {
+			LaterSave(2.0f, [q] {
 				Gold(1000);
 				GiveItem(PoolData::kCelReward, 3);
 				CallMethod(q, "Quest", "SetCurrentStageID", nullptr, 100);
@@ -4805,7 +4818,7 @@ namespace
 				g_leakOwner = d->owner;
 				if (g_settings.leakAfterInsert && std::uniform_real_distribution<float>(0, 1)(s_rng) < g_settings.leakChance) {
 					const float wait = std::uniform_real_distribution<float>(25.0f, 70.0f)(s_rng);
-					Later(wait, [] { LeakStart(1, g_settings.leakSeconds); });
+					LaterSave(wait, [] { LeakStart(1, g_settings.leakSeconds); });
 				}
 				// OCum's look of it on her (its mesh / overlay, by OCum's own settings)
 				if (auto om = g_settings.useOCum ? RE::TESDataHandler::GetSingleton()->LookupForm<RE::TESQuest>(0xF38, "OCum.esp") : nullptr) {
@@ -6499,7 +6512,7 @@ namespace
 			if (const int kind = g_insideKind.exchange(0); kind && g_settings.leakAfterInsert) {
 				static std::mt19937 rng{ std::random_device{}() };
 				const float wait = std::uniform_real_distribution<float>(12.0f, 40.0f)(rng);
-				Later(wait, [kind] { LeakStart(kind, g_settings.leakSeconds); });
+				LaterSave(wait, [kind] { LeakStart(kind, g_settings.leakSeconds); });
 			}
 		}
 		void PartnerClimax(RE::FormID a_who)
@@ -7377,6 +7390,14 @@ namespace
 		}
 		g_namingQueue.clear();
 		g_prompting = false;
+		++g_saveGen;
+		g_carry = CarryState{};                    // 0.18.7: chapter 3's gate state belongs to the save
+		g_c8 = g_c9 = g_c10 = g_c11 = Carry2{};
+		g_hideKeep = false;
+		g_dnaBusy = false;                         // a load during an insertion / collection must not block them for good
+		g_collecting = false;
+		g_inserting = false;
+		Body::g_insideKind = 0;
 		g_ovulationDue = 0.0;
 		g_eggStart = g_eggDue = 0.0;
 		g_eggMorph = -1.0f;
@@ -7541,7 +7562,6 @@ namespace
 			}
 		}
 		Log("co-save: {} child(ren) restored", restored);
-		g_c8 = g_c9 = g_c10 = g_c11 = Carry2{};  // 0.18.5: the carry questions belong to the save that was playing
 	}
 
 	// ------------------------------------------------------------------ 0.16.0: 締めるミニゲーム「受け入れて、締める」
@@ -8722,7 +8742,7 @@ namespace
 			break;
 		case 2: {  // the prayer dance: five bells, press Shift on each
 			Anim(pc, "lda016");
-			Notify("……リュシアの手拍子に合わせて、ゆっくりと舞い始める。鈴が鳴ったら、Shift を");
+			Notify("……リュシアの手拍子に合わせて、ゆっくりと舞い始める。鈴が鳴ったら、" + Shime::KeyName(g_settings.shimeKey ? g_settings.shimeKey : 0x2Au) + " を");
 			auto hits = std::make_shared<int>(0);
 			for (int k = 0; k < 5; ++k) {
 				Later(2.5f + 2.5f * k, [hits, k] {
@@ -8806,7 +8826,7 @@ namespace
 		Notify(a_line);
 		CallMethod(q, "Quest", "SetObjectiveCompleted", nullptr, 10 + a_bit, true);
 		if (m == 7) {
-			Later(2.0f, [] { Dib3Stage(20); });
+			LaterSave(2.0f, [] { Dib3Stage(20); });
 		}
 	}
 	void Dib3Start()
