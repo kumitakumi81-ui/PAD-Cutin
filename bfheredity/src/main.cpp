@@ -81,6 +81,7 @@ namespace
 		bool          shimeFx = true;           // 0.18.6: heartbeat, flashes, rumble, voice, slow motion at his climax
 		bool          fhuCondom = true;         // 0.18.9: Fill Her Up - nothing stays inside when he wore a condom
 		bool          fhuLeak = true;           // 0.18.9: Fill Her Up - running out after a scene also empties her belly a little
+		bool          askGradual = true;        // 0.18.17: the ways to ask men open little by little
 		bool          shimeEdge = true;         // 0.18.8: climax control - near his limit she holds him back until she lets him
 		int           shimeEdgeMax = 5;         // how many times he can be held back before he can't any more (0 = no limit)
 		float         shimeFxStrength = 1.0f;   // 0 .. 2
@@ -272,6 +273,8 @@ namespace
 				g_settings.fhuCondom = b();
 			} else if (key == "bfhuleak") {
 				g_settings.fhuLeak = b();
+			} else if (key == "baskgradual") {
+				g_settings.askGradual = b();
 			} else if (key == "bshimeedge") {
 				g_settings.shimeEdge = b();
 			} else if (key == "ishimeedgemax") {
@@ -1408,6 +1411,9 @@ namespace
 				// he has given it: Beeing Female's virility starts recovering from now
 				CallStatic("StorageUtil", "SetFloatValue", nullptr, a, std::string("FW.LastSexTime"), d->lastDay);
 				Log("DNA collected: {:08X} virility {:.2f} -> {}  {}", id, vir, tier, d->name);
+				if (auto g = RE::TESForm::LookupByID<RE::TESGlobal>(Own(PoolData::kCollectCount))) {  // 0.18.17: how many she has collected (opens the bolder ways to ask)
+					g->value += 1.0f;
+				}
 				Notify(dropped ? d->name + "の瓶が足元に落ちた" : d->name + "を採取しました");
 				Notify(tier >= 100 ? "量：たっぷり。瓶の口まで白く満ちている" : tier >= 50 ? "量：ふつう。瓶の半分ほど" : "量：少なめ。底に溜まる程度");
 			},
@@ -7898,6 +7904,33 @@ namespace
 	}
 
 	namespace Stash { void Tick(); void Reset(); void Load(); }
+	// 0.18.17: the ways to ask open as she goes: polite first, bolder once she has done it a few times (or Celestine has asked for it)
+	void AskTierTick()
+	{
+		auto t = RE::TESForm::LookupByID<RE::TESGlobal>(Own(PoolData::kAskTier));
+		auto c = RE::TESForm::LookupByID<RE::TESGlobal>(Own(PoolData::kCollectCount));
+		if (!t) {
+			return;
+		}
+		const int n = c ? static_cast<int>(c->value) : 0;
+		int       tier = 0;
+		if (!g_settings.askGradual) {
+			tier = 4;
+		} else {
+			if (n >= 1 || StageOf(PoolData::kCelQuest) >= 10) tier = 1;
+			if (n >= 2 || StageOf(PoolData::kCel2Quest) >= 10) tier = 2;
+			if (n >= 4 || StageOf(PoolData::kCel4Quest) >= 10) tier = 3;
+			if (n >= 7 || StageOf(PoolData::kCel6Quest) >= 10) tier = 4;
+		}
+		if (static_cast<int>(t->value) != tier) {
+			static const char* kOpen[] = { "", "", "……少し、大胆な頼み方もできそうな気がする", "……下着や踊りで、男の気を引く頼み方を覚えた", "……もう、どんな頼み方でもできる" };
+			if (tier > static_cast<int>(t->value) && tier >= 2 && static_cast<int>(t->value) > 0) {
+				Notify(kOpen[tier]);
+			}
+			Log("ask tier {} -> {} (collected {})", static_cast<int>(t->value), tier, n);
+			t->value = static_cast<float>(tier);
+		}
+	}
 	void Poll()
 	{
 		if (g_ready) {
@@ -7923,6 +7956,7 @@ namespace
 			FhuCondom::Tick();
 			CelLook::Tick();
 			Stash::Tick();
+			AskTierTick();
 			if (auto f = RE::TESForm::LookupByID<RE::TESFaction>(Own(PoolData::kNoPantiesFaction))) {
 				auto pc = RE::PlayerCharacter::GetSingleton();
 				const bool bare = !WearsPanties();
