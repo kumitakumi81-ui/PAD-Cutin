@@ -445,6 +445,10 @@ namespace
 				obj->state = a_done ? RE::QUEST_OBJECTIVE_STATE::kCompletedDisplayed : RE::QUEST_OBJECTIVE_STATE::kDisplayed;
 			}
 		}
+		// 0.18.15: a quest with a shown objective is listed in the journal and its markers are on (like a vanilla quest just given)
+		if (!a_done && !q->IsCompleted()) {
+			q->data.flags.set(RE::QuestFlag::kDisplayedInHUD, RE::QuestFlag::kActive);
+		}
 	}
 	template <class... Args>
 	void QuestMirror(RE::TESQuest* q, std::string_view a_fn, Args&&... a_args)
@@ -462,9 +466,16 @@ namespace
 		};
 		(take(a_args), ...);
 		const auto id = std::format("{:08X}", q->GetFormID());
+		if (a_fn == "SetCurrentStageID" || a_fn == "SetStage" || a_fn == "Start" || a_fn == "CompleteQuest") {
+			const char* ed = q->GetFormEditorID();
+			Log("quest {}: {} {} (stage now {}, running {})", ed && *ed ? ed : id.c_str(), a_fn, have ? first : -1, q->GetCurrentStageID(), q->IsRunning());
+		}
 		if (a_fn == "Start") {
 			if (!q->IsRunning()) {
-				RunConsole("startquest " + id);
+				q->Start();  // 0.18.15: natively first
+				if (!q->IsRunning()) {
+					RunConsole("startquest " + id);
+				}
 			}
 		} else if (a_fn == "SetCurrentStageID" || a_fn == "SetStage") {
 			if (have && q->GetCurrentStageID() != first) {
@@ -3177,13 +3188,51 @@ namespace
 			}
 		}
 		RE::TESQuest* IntroQuest() { return QuestOf(PoolData::kHideoutQuest); }
-		void          IntroStage(std::int32_t a_stage) { QuestStage(IntroQuest(), a_stage, { 10, 20 }, 30); }
+		void          IntroStage(std::int32_t a_stage) { QuestStage(IntroQuest(), a_stage, { 5, 10, 20 }, 30); }
+		// the note, wherever it lies (for the marker)
+		RE::TESObjectREFR* NoteRef()
+		{
+			static RE::FormID s_id = 0;
+			static float      s_at = -1000.0f;
+			if (auto r = s_id ? RE::TESForm::LookupByID<RE::TESObjectREFR>(s_id) : nullptr; r && !r->IsDeleted() && !r->IsDisabled()) {
+				return r;
+			}
+			if (Now() - s_at < 10.0f) {
+				return nullptr;
+			}
+			s_at = Now();
+			const RE::FormID base = Own(PoolData::kHideoutNote);
+			auto [map, lock] = RE::TESForm::GetAllForms();
+			RE::BSReadLockGuard guard{ lock.get() };
+			for (auto& [id, form] : *map) {
+				auto r = form ? form->As<RE::TESObjectREFR>() : nullptr;
+				if (r && r->GetBaseObject() && r->GetBaseObject()->GetFormID() == base && !r->IsDeleted() && !r->IsDisabled()) {
+					s_id = r->GetFormID();
+					return r;
+				}
+			}
+			return nullptr;
+		}
 		// the way in is known: she read the note, or (older saves) she already met Celestine
 		bool Known()
 		{
 			auto iq = IntroQuest();
 			auto cq = CelQuest();
 			return (iq && iq->GetCurrentStageID() >= 10) || (cq && cq->GetCurrentStageID() >= 5);
+		}
+		// 0.18.15: like a vanilla quest, it is given to her: the first time she is in the College, the rumour starts it
+		void College(RE::TESObjectCELL* a_cell)
+		{
+			auto iq = IntroQuest();
+			if (!a_cell || !iq || iq->GetCurrentStageID() > 0 || Known()) {
+				return;
+			}
+			const char* ed = a_cell->GetFormEditorID();
+			const bool  college = ed && std::string_view(ed).starts_with("WinterholdCollege");
+			if (college) {
+				IntroStage(5);
+				Notify("……廊下の見習いたちが囁いている。「アルケイナエウムの机に、変な紙が置きっぱなしで……魔女がどうとか」");
+			}
 		}
 		// the note lies on a table in the Arcanaeum until she reads it
 		void Arcanaeum()
@@ -3194,8 +3243,11 @@ namespace
 			}
 			s_next = Now() + 5.0f;
 			auto iq = IntroQuest();
-			if (!iq || iq->GetCurrentStageID() > 0 || Known()) {
+			if (!iq || iq->GetCurrentStageID() >= 10 || Known()) {
 				return;
+			}
+			if (iq->GetCurrentStageID() < 5) {
+				IntroStage(5);
 			}
 			auto note = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kHideoutNote));
 			auto pc = RE::PlayerCharacter::GetSingleton();
@@ -3345,6 +3397,7 @@ namespace
 			Hideout::Arcanaeum();
 			return;
 		}
+		Hideout::College(cell);
 		if (!cell || cell->GetFormID() != 0x0002BCD7 || pc->IsInCombat()) {  // WinterholdCollegeMidden01
 			return;
 		}
@@ -7645,7 +7698,7 @@ namespace
 	// Here the roles are filled with ForceRefIntoAlias: vanilla NPCs found by their base, our own NPCs wherever they were placed.
 	namespace Markers
 	{
-		enum Kind : std::uint8_t { kNone, kBase, kOwn, kRef, kChief, kBorak, kHatch };
+		enum Kind : std::uint8_t { kNone, kBase, kOwn, kRef, kChief, kBorak, kHatch, kNote };
 		struct Role
 		{
 			Kind       kind = kNone;
@@ -7683,7 +7736,7 @@ namespace
 			{ PoolData::kDib2Quest, { Lys } },
 			{ PoolData::kDib3Quest, { Lys, { kOwn, PoolData::kBard, 0x00013266 }, { kOwn, PoolData::kSmith, 0x00013365 }, { kOwn, PoolData::kMerc, 0x00013655 } } },
 			{ PoolData::kThicketQuest, { { kOwn, PoolData::kBard }, Lys, Cel } },
-			{ PoolData::kHideoutQuest, { { kRef, 0x000CE735 }, { kHatch } } },  // 0.18.14: the forge, then the hatch
+			{ PoolData::kHideoutQuest, { { kRef, 0x000CE735 }, { kHatch }, { kNote } } },  // 0.18.14: the forge, the hatch, the note
 		};
 
 		std::unordered_map<RE::FormID, RE::ObjectRefHandle> g_byBase;  // base -> best reference seen
@@ -7762,6 +7815,8 @@ namespace
 				return GorekOrKeep();
 			case kHatch:
 				return Hideout::Hatch();
+			case kNote:
+				return Hideout::NoteRef();
 			case kBorak:
 				if (auto b = g_pact.borak ? RE::TESForm::LookupByID<RE::Actor>(g_pact.borak) : nullptr; Good(b)) {
 					return b;
