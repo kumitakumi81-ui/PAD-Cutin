@@ -226,6 +226,13 @@
           "valueOptions": { "min": 0.0, "max": 1.0, "step": 0.05, "formatString": "{2}", "sourceType": "ModSettingFloat" }
         },
         {
+          "id": "fLactHours:Scene",
+          "text": "母乳分泌促進剤の効く時間（時間）",
+          "type": "slider",
+          "help": "注射1本で母乳が出る時間（ゲーム内）。身ごもっている間は、これとは関係なく出る",
+          "valueOptions": { "min": 4.0, "max": 96.0, "step": 4.0, "formatString": "{0}", "sourceType": "ModSettingFloat" }
+        },
+        {
           "id": "bBlush:Scene",
           "text": "赤面（Blush When Aroused）",
           "type": "toggle",
