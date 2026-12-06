@@ -1497,6 +1497,163 @@ namespace
 			if (a_tier >= 0) k->tier = static_cast<std::uint8_t>(a_tier);
 		}
 	}
+	// ------------------------------------------------------------------ 0.18.54: who he is - his age, his temper, his size
+	// Read from his voice type (old / young / brute / sly...), his race and level, and SOS's own bone scale when he is in sight.
+	// It colours what he says bare inside her, what she feels, and his diary and her records in the book.
+	namespace Persona
+	{
+		struct P { int age = 1; int mood = 0; int size = 1; };  // age 0 young 1 prime 2 middle 3 old; mood 0 plain 1 rough 2 gentle 3 sly 4 lewd; size 0 small 1 average 2 big
+		inline std::unordered_map<RE::FormID, std::uint8_t> g_size;  // seen with SOS: his size (kept for the session)
+		inline void SeeSize(RE::Actor* a)
+		{
+			auto root = a ? a->Get3D(false) : nullptr;
+			if (!root) return;
+			auto b = root->GetObjectByName("NPC GenitalsBase [GenBase]");
+			auto g1 = root->GetObjectByName("NPC Genitals01 [Gen01]");
+			if (!b) return;
+			const float sc = b->local.scale * (g1 ? g1->local.scale : 1.0f);
+			g_size[a->GetFormID()] = static_cast<std::uint8_t>(sc >= 1.12f ? 2 : sc <= 0.9f ? 0 : 1);
+		}
+		inline P Of(RE::FormID a_id)
+		{
+			P p;
+			auto a = RE::TESForm::LookupByID<RE::Actor>(a_id);
+			auto n = a ? a->GetActorBase() : nullptr;
+			std::string v, r, race;
+			if (n && n->voiceType && n->voiceType->GetFormEditorID()) v = n->voiceType->GetFormEditorID();
+			if (a && a->GetRace() && a->GetRace()->GetFormEditorID()) r = a->GetRace()->GetFormEditorID();
+			auto has = [&](const char* k) { return v.find(k) != std::string::npos; };
+			const std::uint32_t h = a_id * 2654435761u;
+			if (has("Old") || has("Elder") || r.find("Elder") != std::string::npos) p.age = 3;
+			else if (has("Young")) p.age = 0;
+			else if (has("Commander") || has("Condescending") || has("Drunk") || has("Grumpy") || has("Commoner") && (h >> 7) % 3 == 0) p.age = 2;
+			else if (a && a->GetLevel() >= 30 && (h >> 9) % 2 == 0) p.age = 2;
+			if (has("Brute") || has("Orc") || has("Soldier") || has("Guard") || has("Nord") || has("Bandit") || r.find("Orc") != std::string::npos) p.mood = 1;
+			else if (has("EvenToned") || has("Kindly") || has("Eager")) p.mood = 2;
+			else if (has("Sly") || has("Condescending") || has("Warlock") || has("Coward")) p.mood = 3;
+			else if (has("Drunk") || has("Khajiit")) p.mood = 4;
+			else p.mood = static_cast<int>((h >> 11) % 5);
+			if (auto it = g_size.find(a_id); it != g_size.end()) p.size = it->second;
+			else p.size = r.find("Orc") != std::string::npos || r.find("Nord") != std::string::npos ? ((h >> 13) % 3 ? 2 : 1) : static_cast<int>((h >> 13) % 3);
+			return p;
+		}
+		inline const char* AgeWord(int a) { static const char* k[] = { "若い", "壮年の", "中年の", "老いた" }; return k[std::clamp(a, 0, 3)]; }
+		inline const char* SizeTag(int s) { static const char* k[] = { "控えめ", "並", "逞しい" }; return k[std::clamp(s, 0, 2)]; }
+		template <class T, std::size_t N>
+		inline const char* Pick(const T (&a)[N], std::uint32_t salt) { return a[salt % N]; }
+
+		// ---- in the scene
+		inline std::string HerEnter(const P& p, bool a_first, std::uint32_t r)
+		{
+			if (a_first) {
+				static const char* k[4][2] = {
+					{ "……若い彼の、はやる熱が、膜も隔てずに押し入ってくる……", "……余裕のない若い腰が、生のまま、いきなり奥まで……" },
+					{ "……膜が、ない。彼の形が、そのまま奥まで……熱い……", "……何も隔てない。彼の脈が、じかに入り口を押し広げて……" },
+					{ "……親子ほど歳の違う人の、生の熱……逆らえないまま、奥まで……", "……歳上の人の慣れた腰つきで、生のまま、ゆっくり沈められていく……" },
+					{ "……皺だらけの手に腰を引かれて……老いた熱が、生のまま沈んでくる……", "……枯れているはずの老人の熱が、膜もなく、奥へ、奥へ……" } };
+				return k[p.age][r % 2];
+			}
+			static const char* k[4][2] = {
+				{ "……また、若い彼の生の熱が、がむしゃらに奥を叩く……", "……覚えたての腰が、生のまま、何度も……" },
+				{ "……この人の生の形、もう体が覚えてる……", "……迎え入れた瞬間、奥がきゅうっと吸い付いた……" },
+				{ "……また、この歳上の人の形に、奥を押し広げられていく……", "……慣れた手つきで脚を開かされて、生のまま、深く……" },
+				{ "……枯れない執念が、また生のまま、ゆっくり奥へ……", "……老人のしつこい熱に、もう体が勝手に開いてしまう……" } };
+			return k[p.age][r % 2];
+		}
+		inline std::string HerSize(const P& p)
+		{
+			if (p.size == 2) return "……っ、太い……入り口が、めいっぱい押し広げられて……";
+			if (p.size == 0) return "……ぴったり吸い付くみたいに、隙間なく、彼に絡みつく……";
+			return {};
+		}
+		inline std::string HisEnter(const P& p, std::uint32_t r)
+		{
+			if (p.age == 2 && r % 2 == 0) return Pick({ "「……娘ほどの歳の子に、生で入れることになるとはな」", "「若い中は、きついな……生だと、余計に」" }, r >> 1);
+			if (p.age == 3 && r % 2 == 0) return Pick({ "「ほっほ……この歳で、若い娘の生の味を知るとはのう」", "「おお……若い胎は、こんなに熱かったかのう」" }, r >> 1);
+			if (p.age == 0 && r % 2 == 0) return Pick({ "「っ……やばい、すぐ出そうだ……」", "「生って、こんな……っ、うそだろ……」" }, r >> 1);
+			static const char* k[5][2] = {
+				{ "「……っ、絡みついてくる……」", "「……すごいな、生は」" },
+				{ "「……ああ、これだ。ゴム越しとは比べ物にならねぇ」", "「奥まで、ぶち込んでやる」" },
+				{ "「……すごく温かい。……痛くないか？」", "「……ゆっくり、動くからな」" },
+				{ "「自分から脚を開くとはな。……いい子だ」", "「生で欲しかったんだろう？　顔に書いてある」" },
+				{ "「へへ……生の娘っ子は、たまらねぇな」", "「ぬるぬるだ……ほら、聞こえるか、この音」" } };
+			return k[p.mood][r % 2];
+		}
+		inline std::string HerDuring(const P& p, int a_stage, bool a_ovul, std::uint32_t r)
+		{
+			if (a_ovul && a_stage == 2) return "……今、出されたら……できちゃう……わかってるのに、腰が止まらない……";
+			if (a_stage == 1) {
+				static const char* k[4] = { "……がむしゃらな若い腰に、何度も奥を突き上げられる……", "……奥を擦られるたび、じかに熱が伝わる……",
+					"……落ち着いた腰つきで、弱いところばかり、ねっとり抉られる……", "……老人とは思えないしつこさで、奥ばかり、執拗に……" };
+				return k[p.age];
+			}
+			if (a_stage == 2) return r % 2 ? "……彼の脈まで、わかる……どくどく、中で跳ねてる……" : "……ぐちゅ、ぐちゅって……自分の音が、恥ずかしい……";
+			return r % 2 ? "……もう、何も隔てるものがない……ぜんぶ、彼のかたちに……" : "……奥が、彼の先にキスされてるみたいに……吸い付いて、離れない……";
+		}
+		inline std::string HerFinish(const P& p, std::uint32_t r)
+		{
+			if (p.age == 2) return "……歳上の人の濃い種が、若い胎の奥に、たっぷりと……";
+			if (p.age == 3) return "……老いても衰えない種が、どくどくと、奥へ流し込まれていく……";
+			if (p.age == 0) return "……若い勢いのまま、びゅくびゅく、何度も奥に……";
+			return r % 2 ? "……熱いのが、奥に……びゅくびゅく注がれて……溢れる……" : "……奥で、彼のが弾けた……中が、彼の熱でいっぱいに……";
+		}
+		inline std::string HisFinish(const P& p, std::uint32_t r)
+		{
+			if (p.age == 3) return "「ふぅ……この老いぼれの種、しっかり孕んでくれよ」";
+			if (p.age == 2) return "「……若い胎に、出し切ってやったぞ」";
+			static const char* k[5][2] = { { "「……っ、出る……！」", "「……全部、中に……」" },
+				{ "「……全部、奥で受け止めろ」", "「孕むまで、何度でも注いでやる」" },
+				{ "「……っ、ごめん、中に……」", "「……君の中が、気持ちよすぎて……」" },
+				{ "「……孕めよ」", "「これで、俺のものだ」" },
+				{ "「へへ……一滴残らず、くれてやる」", "「たっぷり出たぞ……溢れさせるなよ」" } };
+			return k[p.mood][r % 2];
+		}
+
+		// ---- in her book
+		inline std::string RawSummary(const P& p, int a_n)
+		{
+			if (a_n >= 10) return "生でなければ満たされない体に、されてしまった。";
+			if (a_n >= 5) {
+				static const char* k[4] = { "若い彼は、もう膜の着け方を忘れてしまった。", "もはや膜を着けることを忘れた仲。", "歳の離れた男の形を、もう膜越しには思い出せない。", "老いた男の生の熱なしでは、もう眠れない。" };
+				return k[p.age];
+			}
+			static const char* k[4] = { "余裕のない若い腰に、生のまま突き上げられた。", "膜を隔てず、はじめて彼を奥まで受け入れた。", "親子ほど歳の離れた男に、膜も着けさせず脚を開いた。", "白髪の老人の、枯れぬ執念を生のまま受け入れた。" };
+			return k[p.age];
+		}
+		inline std::string RawEvent(const P& p, int a_nth)
+		{
+			if (a_nth <= 1) return RawSummary(p, 1);
+			static const char* k[] = { "膜を隔てず、また生のまま奥まで受け入れた", "彼の生の熱に、何度も奥を擦り上げられた", "生のまま、彼の形を深く刻み込まれた", "膜もなく、彼の種を奥に塗り込まれた" };
+			if (p.age == 2 && a_nth % 3 == 0) return "歳上の男の手管に、生のまま何度も果てさせられた";
+			if (p.age == 3 && a_nth % 3 == 0) return "老人のねちっこい腰に、生のまま一晩中弄ばれた";
+			return k[a_nth % 4];
+		}
+		inline std::vector<std::string> Diary(const P& p, int a_raw, bool a_kids, const std::string& a_her)
+		{
+			if (a_kids) {
+				if (p.age == 3) return { "「この老いぼれに、まだ子が授かるとは。」", std::format("「{}の腹は、わしの最後の自慢だ。」", a_her) };
+				if (p.age == 2) return { std::format("「あの若い{}が、俺の子を産んだ。」", a_her), "「この歳で、また父親になるとはな。」" };
+				return { std::format("「{}が、俺の子を抱いている。」", a_her), "「次の子も、生のまま仕込んでやる。」" };
+			}
+			if (a_raw <= 0) {
+				static const char* k[4] = { "「あいつの肌、まだ指に残ってる。」", "「次は、膜なしで抱いてみたい。」", "「娘ほどの歳の女に、年甲斐もなく……」", "「若い肌に触れたのは、何十年ぶりか。」" };
+				return { k[p.age] };
+			}
+			switch (p.age) {
+			case 0: return { std::format("「{}が、生でいいって……頭が真っ白になった。」", a_her), "「次はもっと長くもたせたい。……たぶん無理だ。」" };
+			case 2: return { "「娘ほどの歳の女が、自分から脚を開いた。」", "「膜も着けずに沈めると、若い胎が吸い付いてきた。」" };
+			case 3: return { std::format("「老いぼれの種を、{}は生のまま欲しがった。」", a_her), "「若い肌の熱を、死ぬまで忘れられそうにない。」" };
+			default: break;
+			}
+			switch (p.mood) {
+			case 1: return { std::format("「{}は、生で突くと良い声で鳴く。」", a_her), "「次も、奥にたっぷり出してやる。」" };
+			case 2: return { "「膜越しじゃない温もりを、彼女はくれた。」", "「大事にしたいのに、また奥に出してしまった。」" };
+			case 3: return { "「自分から生を許した。もう俺のものだ。」", "「次は、孕むまで帰さない。」" };
+			case 4: return { "「生の味を知ったら、もう戻れん。」", "「あの奥の吸い付き……思い出すだけで滾る。」" };
+			default: return { std::format("「{}の中は、膜越しとはまるで違った。」", a_her), "「また、生で抱きたい。」" };
+			}
+		}
+	}
 	float  g_amountMul = 1.0f;  // how the sample was asked for changes how much comes out (strip dance > panties > plain ask)
 	namespace Lact { bool Buffed(RE::FormID a_him); }
 	void CollectFrom(RE::Actor* a)
@@ -1557,9 +1714,13 @@ namespace
 	}
 
 	double g_aphUntil = 0.0;  // honey oil worked deep: her own fluid comes with it until then
-	double g_sureUntil = 0.0;  // 0.18.54: 孕みの霊薬 - she ovulates, and the first seed inside her takes, without fail, until then
+	double g_sureUntil = 0.0;
+	std::atomic<RE::FormID> g_spankRawWho{ 0 };  // 0.18.54: the man she let in bare after he spanked her to climax
+	double g_spankRawAt = 0.0;
+	std::atomic<int> g_spankBred{ 0 };  // how many times she conceived that way (StorageUtil BFH.SpankBred)
+	void SpankBredTitle();  // 0.18.54: 孕みの霊薬 - she ovulates, and the first seed inside her takes, without fail, until then
 	inline double DaysNow() { auto c = RE::Calendar::GetSingleton(); return c ? c->GetDaysPassed() : 0.0; }
-	namespace Oil { void Open(); int Mask(); void Tick(); void Init(); void Load(); void Touch(RE::Actor* a_him, std::uint32_t a_act, std::uint32_t& a_told); }
+	namespace Oil { void Open(); int Mask(); void Tick(); void Init(); void Load(); void Touch(RE::Actor* a_him, std::uint32_t a_act, std::uint32_t& a_told, bool a_bare); }
 	namespace Offer { void Init(); bool Key(std::uint32_t a_code); }
 	void SureConceive(RE::FormID a_who, const char* a_why);
 	float g_virOverride = -1.0f;  // OCum's stored share for the next GiveDnaBF (-1 = ask Beeing Female)
@@ -3055,6 +3216,20 @@ namespace
 			}, pc, std::string("FW.SpermName"), static_cast<std::int32_t>(n - 1));
 		}, pc, std::string("FW.SpermName"));
 	}
+	void SpankBredTitle()
+	{
+		const int n = ++g_spankBred;
+		CallStatic("StorageUtil", "SetIntValue", nullptr, static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton()), std::string("BFH.SpankBred"), static_cast<std::int32_t>(n));
+		static const char* kTitle[] = { "叩かれ孕みの雌", "尻を差し出せば孕む女", "叩かれるために孕む体" };
+		const char* t = kTitle[n >= 5 ? 2 : n >= 3 ? 1 : 0];
+		Body::Grow(Body::g_rec.sensHip, 12.0f);
+		Blush(60.0f);
+		Later(4.0f, [t] {
+			Womb::Push(std::format("♥ 称号「{}」 ♥", t).c_str(), "お尻を真っ赤に叩かれ、何度もイかされ、生のまま種付けされて――孕んだ", Womb::Col(255, 120, 170, 1.0f));
+			Notify("……叩かれるたびに疼く体に、されてしまった（お尻の感度が大きく上がった）");
+		});
+		Log("title: spank-bred x{}", n);
+	}
 	void UseAphOil()
 	{
 		auto msg = RE::TESForm::LookupByID(Own(PoolData::kAphOilMsg));
@@ -3109,7 +3284,8 @@ namespace
 	namespace RearPull { void Notice(); void Pull(bool a_byHim); }
 	void QuickPickIdx(int a_i);
 	namespace Allure { int Level(); void Tick(); void SceneHim(RE::Actor* him); }
-	namespace Sfx { void Climax(); void Tick(); void Update(float a_dt); }
+	namespace Sfx { void Climax(); void Tick(); void Update(float a_dt); void Spawn(const wchar_t* a_tex, int a_node, int a_style); }
+	namespace RawScene { void Finish(RE::FormID a_who, bool a_anal); }
 	namespace Lact { bool On(); float Full(); float HoursLeft(); bool Pregnant(); void Inject(); void Climax(); void Tick(); void Load(); void Reset(); bool Fan(RE::Actor* a); }
 	// 0.18.42: drinks brewed at the alchemy lab. Our three effects (排卵誘発・火照り・乳の張り) sit on three ingredients that
 	// apothecaries stock; whatever the game names the brew, the DLL reads its effects when she drinks it.
@@ -8411,6 +8587,7 @@ namespace
 			}
 			const bool anal = (f & kAnal) && !(f & kVag);
 			g_insideKind = anal ? 2 : 1;
+			RawScene::Finish(a_who, anal);  // 0.18.54
 			if (anal) Rear::Fill(a_who);  // 0.18.53
 			if (a_who == g_rawWho.load()) {
 				g_rawDone = true;
@@ -9069,6 +9246,10 @@ namespace
 		}
 		void Conceived()
 		{
+			if (g_lastSeed && g_lastSeed == g_spankRawWho.load() && DaysNow() - g_spankRawAt < 3.0) {  // 0.18.54: spanked, made to come, taken bare - and it took
+				g_spankRawWho = 0;
+				SpankBredTitle();
+			}
 			if (g_lastSeed) {
 				Add(g_lastSeed, kConceive);
 				g_ev.back().pad = g_lastHow;
@@ -14328,6 +14509,7 @@ namespace
 				if (Lact::On()) herLines.push_back("乳はいまも甘く張っている。");
 				if (Body::g_rec.sensBreast > 60.0f) herLines.push_back("胸を吸われると、すぐに蕩ける。");
 				else if (Body::g_rec.sensHip > 60.0f) herLines.push_back("腰を抱かれると、すぐに力が抜ける。");
+				if (const int sb = g_spankBred.load(); sb > 0) herTags.push_back(sb >= 5 ? "叩かれるために孕む体" : sb >= 3 ? "尻を差し出せば孕む女" : "叩かれ孕みの雌");
 				if (Body::Virgin()) herTags.push_back("純潔");
 				if (kids > 0) herTags.push_back("経産婦"), herTags.push_back(std::format("{}児の母", kids));
 				if (Lact::On() || Body::g_rec.milked > 0) herTags.push_back("母乳体質");
@@ -14548,7 +14730,11 @@ namespace
 						if (e.type == Chron::kBirth && e.n >= 1 && e.n <= kidsN) title += "　" + m.kids[e.n - 1].name;
 						T(340, y + 14, 16, SUBC, Chron::DateOf(e.day));
 						T(340, y + 38, 28, INKC, title);
-						T(340, y + 80, 18, ACCC, Chron::Line(e.type));
+						if (e.type == Chron::kRaw) {  // 0.18.54: his way
+							int nth = 0;
+							for (std::size_t q = 0; q <= k; ++q) nth += evs[q]->type == Chron::kRaw;
+							T(340, y + 80, 18, ACCC, Persona::RawEvent(Persona::Of(m.id), nth));
+						} else T(340, y + 80, 18, ACCC, Chron::Line(e.type));
 					}
 					if (from) TC(906, 1232, 16, Cl(255, 215, 232, 1.0f), std::format("全{}件のうち、新しい7件", evs.size()));
 				} else if (g_tab == 3) {  // 回想 ・ 思い出のアルバム (two pages of six photos)
@@ -14650,6 +14836,12 @@ namespace
 					if (m.bottles) tags.push_back(std::format("種の瓶 {}本", m.bottles));
 					if (m.milk) tags.push_back("乳を飲んだ");
 					if (m.tier >= 100) tags.push_back("種が濃い");
+					{  // 0.18.54: who he is
+						const auto ps = Persona::Of(m.id);
+						tags.insert(tags.begin(), std::string(Persona::AgeWord(ps.age)) + "男");
+						if (ps.size != 1) tags.insert(tags.begin() + 1, Persona::SizeTag(ps.size));
+						if (const int raw = Chron::Count(m.id, Chron::kRaw); raw > 0) tags.insert(tags.begin(), std::format("生 {}回", raw));
+					}
 					if (auto k = Stud::Find(m.id, false)) {  // 0.18.51: what she has found out about him
 						if (k->tier != 0xFF) tags.push_back(Stud::TierName(k->tier));
 						for (int w = 0; w < 6; ++w)
@@ -14734,10 +14926,18 @@ namespace
 						if (m.milk) rec.push_back(std::format("{}の乳を、{}本受け取った。", me, m.milk));
 						rec.push_back("次に結ばれる夜を、胎は覚えている。");
 					}
-					if (const int raw = Chron::Count(m.id, Chron::kRaw); raw > 0) {  // 0.18.54: bare, how many times
-						float last = 0.0f;
-						for (auto& e : Chron::g_ev) if (e.man == m.id && e.type == Chron::kRaw) last = std::max(last, e.day);
-						rec.insert(rec.begin() + std::min<std::size_t>(rec.size(), 2), std::format("膜を隔てず、生のまま受け入れたこと{}回（最後は{}）。", raw, Chron::DateOf(last)));
+					{  // 0.18.54: bare - how many times, said his way; and his own diary
+						const auto ps = Persona::Of(m.id);
+						const int  raw = Chron::Count(m.id, Chron::kRaw);
+						std::vector<std::string> top;
+						if (raw > 0) {
+							float last = 0.0f;
+							for (auto& e : Chron::g_ev) if (e.man == m.id && e.type == Chron::kRaw) last = std::max(last, e.day);
+							top.push_back(Persona::RawSummary(ps, raw));
+							top.push_back(std::format("生のまま受け入れたこと{}回（最後は{}）。", raw, Chron::DateOf(last)));
+						}
+						for (auto& d : Persona::Diary(ps, raw, !m.kids.empty() || m.carrying, me)) top.push_back(d);
+						rec.insert(rec.begin(), top.begin(), top.end());
 					}
 					for (std::size_t i = 0; i < rec.size() && i < 5; ++i) T(978, 904 + i * 46.0f, 22, INK, rec[i]);
 					{  // 0.18.53: photograph him again, or the children who are near
@@ -16046,6 +16246,69 @@ namespace
 	// 0.18.38: the man's pace. Every man in her scene gets a lower OStim excitement multiplier (MCM 男の高まりやすさ), so
 	// she comes first on her own and the squeeze game (締め) decides how fast he gets there. Optional hard rule: he can't
 	// climax at all (OActor.StallClimax) until she has come N times - never longer than 4 minutes.
+
+	// ------------------------------------------------------------------ 0.18.54: bare - what she feels, what he says, in his own way
+	namespace RawScene
+	{
+		float g_inSince = -1.0f;  // real seconds she has had him bare inside, this time (-1 not now)
+		int   g_stage = 0;
+		std::uint32_t Rnd() { static std::mt19937 r{ std::random_device{}() }; return r(); }
+		std::string Name(RE::Actor* a) { return a && a->GetDisplayFullName() ? a->GetDisplayFullName() : "彼"; }
+		void Enter(RE::Actor* a_him, bool a_first)
+		{
+			Persona::SeeSize(a_him);
+			const auto p = Persona::Of(a_him->GetFormID());
+			const auto r = Rnd();
+			g_inSince = RealSeconds();
+			g_stage = 0;
+			Sfx::Spawn(L"nupu.png", 2, 0);
+			Blush(30.0f);
+			Voice(RE::PlayerCharacter::GetSingleton(), Heat::kMedium);
+			Notify(Persona::HerEnter(p, a_first, r));
+			const std::string sz = Persona::HerSize(p);
+			if (!sz.empty()) Later(2.2f, [sz] { Notify(sz); });
+			Later(4.0f, [n = Name(a_him), l = Persona::HisEnter(p, r >> 3)] { Notify(n + l); });
+		}
+		void During(RE::Actor* a_him)
+		{
+			if (g_inSince < 0.0f) g_inSince = RealSeconds();
+			const float t = RealSeconds() - g_inSince;
+			static float s_sfx = 0.0f;
+			if (RealSeconds() > s_sfx) {
+				s_sfx = RealSeconds() + 5.0f + static_cast<float>(Rnd() % 4);
+				static const wchar_t* k[] = { L"zupu.png", L"jupu.png", L"guchu.png", L"zuchu.png" };
+				Sfx::Spawn(k[Rnd() % 4], 2, 0);
+			}
+			const int want = t >= 90.0f ? 3 : t >= 55.0f ? 2 : t >= 25.0f ? 1 : 0;
+			if (want > g_stage) {
+				g_stage = want;
+				bool ovul = false;
+				{
+					std::scoped_lock l(Womb::g_lock);
+					ovul = Womb::g_data.state == 1;
+				}
+				Notify(Persona::HerDuring(Persona::Of(a_him->GetFormID()), g_stage, ovul, Rnd()));
+				Blush(12.0f);
+				Voice(RE::PlayerCharacter::GetSingleton(), g_stage >= 2 ? Heat::kHot : Heat::kMedium);
+			}
+		}
+		void Finish(RE::FormID a_who, bool a_anal)
+		{
+			auto him = RE::TESForm::LookupByID<RE::Actor>(a_who);
+			const auto p = Persona::Of(a_who);
+			const auto r = Rnd();
+			for (int i = 0; i < 3; ++i) Later(0.5f + i * 0.7f, [] { Sfx::Spawn(L"dokun.png", 2, 1); });
+			Later(2.6f, [] { Sfx::Spawn(L"byuru.png", 2, 3); });
+			Notify(a_anal ? std::string("……後ろの奥に、生のまま、熱いのが……どくどくって……") : Persona::HerFinish(p, r));
+			Later(2.0f, [n = Name(him), l = Persona::HisFinish(p, r >> 2)] { Notify(n + l); });
+			Blush(50.0f);
+			Later(100.0f, [a_anal] {
+				Sfx::Spawn(L"doro.png", 2, 3);
+				Notify(a_anal ? "……歩くたび、後ろから、まだとろりと彼のが……" : "……歩くたび、まだ奥から、とろりと彼のが……太ももを伝っていく");
+			});
+		}
+	}
+
 	namespace Ladies
 	{
 		std::vector<RE::FormID> g_men;
@@ -16195,6 +16458,7 @@ namespace
 				if (a_yes) {
 					g_raw = true;
 					Body::g_rawWho = him->GetFormID();
+					if (g_her >= std::max(1, g_settings.spankClimaxes)) g_spankRawWho = him->GetFormID(), g_spankRawAt = DaysNow();
 					Blush(40.0f);
 					Notify("「……うん。……そのまま、奥まで来て」");
 					Later(1.5f, [name] { Notify(name + "「……ああ。全部、奥に注いでやる」"); });
@@ -16286,8 +16550,13 @@ namespace
 					static RE::FormID    s_who = 0;
 					if (s_gen != a_gen || s_who != him->GetFormID()) {
 						s_gen = a_gen, s_who = him->GetFormID();
+						const bool first = Chron::Count(him->GetFormID(), Chron::kRaw) == 0;
 						Chron::Add(him->GetFormID(), Chron::kRaw);
+						RawScene::Enter(him, first);
 					}
+					RawScene::During(him);
+				} else {
+					RawScene::g_inSince = -1.0f;
 				}
 				for (int k = 0; k < 6; ++k)  // 0.18.53: what they have done together, for the marks in her book
 					if (act & (1u << k)) Stud::Flag(him->GetFormID(), static_cast<std::uint16_t>(1u << (8 + k)));
@@ -16299,7 +16568,7 @@ namespace
 				{  // 0.18.54: the oil he finds on her
 					static std::uint32_t s_gen = 0, s_told = 0;
 					if (s_gen != a_gen) s_gen = a_gen, s_told = 0;
-					Oil::Touch(him, act, s_told);
+					Oil::Touch(him, act, s_told, (act & (Stud::kVag | Stud::kAnal)) && !sheathed);
 				}
 				g_sheathedNow = sheathed;
 				g_condomAtHand = !sheathed && BestCondom() != nullptr;
@@ -16870,6 +17139,7 @@ namespace
 		void Load()
 		{
 			auto pc = static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton());
+			CallStatic("StorageUtil", "GetIntValue", [](const RE::BSScript::Variable& v) { g_spankBred = v.IsInt() ? v.GetSInt() : 0; }, pc, std::string("BFH.SpankBred"), static_cast<std::int32_t>(0));
 			for (int i = 0; i < kSpots; ++i) {
 				g_until[i] = 0.0;
 				CallStatic("StorageUtil", "GetFloatValue", [i](const RE::BSScript::Variable& v) { g_until[i] = v.IsFloat() ? v.GetFloat() : 0.0; }, pc, std::format("BFH.Oil{}", i), 0.0f);
@@ -17013,10 +17283,14 @@ namespace
 			}
 		}
 		// in a scene: what he says when his hands find the oil, once per place
-		void Touch(RE::Actor* a_him, std::uint32_t a_act, std::uint32_t& a_told)
+		void Touch(RE::Actor* a_him, std::uint32_t a_act, std::uint32_t& a_told, bool a_bare)
 		{
 			const int m = g_mask.load();
-			if (!m || !a_him) return;
+			if (!a_him) return;
+			if (!m) {  // 0.18.54: bare, she feels him far more
+				CallStatic("OActor", "SetExcitementMultiplier", nullptr, static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()), a_bare ? 1.4f : 1.0f);
+				return;
+			}
 			const std::string name = a_him->GetDisplayFullName() ? a_him->GetDisplayFullName() : "彼";
 			struct L { int spot; std::uint32_t act; const char* line; };
 			static const L kL[] = {
@@ -17038,7 +17312,7 @@ namespace
 			// where it was rubbed in, she feels his touch far more
 			const bool hot = ((m >> kFront & 1) && (a_act & (Stud::kVag | Stud::kHand))) || ((m >> kBehind & 1) && (a_act & Stud::kAnal)) || ((m >> kBreasts & 1) && (a_act & Stud::kBreast)) ||
 			                 ((m >> kThighs & 1) && (a_act & Stud::kThigh));
-			CallStatic("OActor", "SetExcitementMultiplier", nullptr, static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()), hot ? 1.6f : 1.0f);
+			CallStatic("OActor", "SetExcitementMultiplier", nullptr, static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()), (hot ? 1.6f : 1.0f) * (a_bare ? 1.4f : 1.0f));
 		}
 	}
 
