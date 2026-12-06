@@ -1723,7 +1723,7 @@ namespace
 	void SpankBredTitle();  // 0.18.54: 孕みの霊薬 - she ovulates, and the first seed inside her takes, without fail, until then
 	inline double DaysNow() { auto c = RE::Calendar::GetSingleton(); return c ? c->GetDaysPassed() : 0.0; }
 	namespace Oil { void Open(); int Mask(); void Tick(); void Init(); void Load(); void Touch(RE::Actor* a_him, std::uint32_t a_act, std::uint32_t& a_told, bool a_bare); }
-	namespace Offer { void Init(); bool Key(std::uint32_t a_code); }
+	namespace Offer { void Init(); bool Key(std::uint32_t a_code); void OpenFor(RE::FormID a_who); }
 	namespace SpTitle { void Tick(); void Load(); }
 	void SureConceive(RE::FormID a_who, const char* a_why);
 	float g_virOverride = -1.0f;  // OCum's stored share for the next GiveDnaBF (-1 = ask Beeing Female)
@@ -3288,7 +3288,7 @@ namespace
 	void QuickPickIdx(int a_i);
 	namespace Allure { int Level(); void Tick(); void SceneHim(RE::Actor* him); }
 	namespace Sfx { void Climax(); void Tick(); void Update(float a_dt); void Spawn(const wchar_t* a_tex, int a_node, int a_style); }
-	namespace RawScene { void Finish(RE::FormID a_who, bool a_anal); }
+	namespace Bare { void Finish(RE::FormID a_who, bool a_anal); }
 	namespace Lact { bool On(); float Full(); float HoursLeft(); bool Pregnant(); void Inject(); void Climax(); void Tick(); void Load(); void Reset(); bool Fan(RE::Actor* a); }
 	// 0.18.42: drinks brewed at the alchemy lab. Our three effects (排卵誘発・火照り・乳の張り) sit on three ingredients that
 	// apothecaries stock; whatever the game names the brew, the DLL reads its effects when she drinks it.
@@ -4654,6 +4654,10 @@ namespace
 			}
 			if (a_event->topicInfoFormID == Own(PoolData::kAskHoneyGive)) {  // her honey, for his seed
 				LaterSave(1.0f, [who] { GiftHoney(who); });
+				return RE::BSEventNotifyControl::kContinue;
+			}
+			if (a_event->topicInfoFormID == Own(0xF30)) {  // 0.18.54: she leans in - he answers - and she offers
+				LaterSave(0.8f, [who] { Offer::OpenFor(who); });
 				return RE::BSEventNotifyControl::kContinue;
 			}
 			if (a_event->topicInfoFormID == Own(PoolData::kAskRaw)) {  // 0.18.18: bare, as he asked
@@ -8591,7 +8595,7 @@ namespace
 			}
 			const bool anal = (f & kAnal) && !(f & kVag);
 			g_insideKind = anal ? 2 : 1;
-			RawScene::Finish(a_who, anal);  // 0.18.54
+			Bare::Finish(a_who, anal);  // 0.18.54
 			if (!anal && g_spankRawWho.load()) {  // 0.18.54: the title counts only his seed from that very scene
 				if (g_sceneNo.load() == g_spankScene && a_who == g_spankRawWho.load()) g_spankSeeded = true;
 				else g_spankRawWho = 0, g_spankSeeded = false;  // a later seed: no longer that night's child
@@ -16330,7 +16334,7 @@ namespace
 	// climax at all (OActor.StallClimax) until she has come N times - never longer than 4 minutes.
 
 	// ------------------------------------------------------------------ 0.18.54: bare - what she feels, what he says, in his own way
-	namespace RawScene
+	namespace Bare
 	{
 		float g_inSince = -1.0f;  // real seconds she has had him bare inside, this time (-1 not now)
 		int   g_stage = 0;
@@ -16634,11 +16638,11 @@ namespace
 						s_gen = a_gen, s_who = him->GetFormID();
 						const bool first = Chron::Count(him->GetFormID(), Chron::kRaw) == 0;
 						Chron::Add(him->GetFormID(), Chron::kRaw);
-						RawScene::Enter(him, first);
+						Bare::Enter(him, first);
 					}
-					RawScene::During(him);
+					Bare::During(him);
 				} else {
-					RawScene::g_inSince = -1.0f;
+					Bare::g_inSince = -1.0f;
 				}
 				for (int k = 0; k < 6; ++k)  // 0.18.53: what they have done together, for the marks in her book
 					if (act & (1u << k)) Stud::Flag(him->GetFormID(), static_cast<std::uint16_t>(1u << (8 + k)));
@@ -17677,6 +17681,15 @@ namespace
 			});
 		}
 		void Close() { if (g_win) g_win->store(false); }
+		void OpenFor(RE::FormID a_who)  // from the talk: he has answered her, now she offers
+		{
+			auto a = RE::TESForm::LookupByID<RE::Actor>(a_who);
+			if (!a || !g_win || a->IsChild() || !Ladies::g_men.empty()) return;
+			g_him = a_who;
+			g_hasCondom = FreeCondom() != nullptr;
+			g_sel = 0;
+			g_win->store(true);
+		}
 		bool Key(std::uint32_t a_code)
 		{
 			if (g_settings.actKey == 0 || a_code != g_settings.actKey || !g_win) return false;
