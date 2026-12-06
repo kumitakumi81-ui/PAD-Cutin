@@ -1046,6 +1046,7 @@ namespace
 	void CollectDna();
 
 	void BodyToggle();
+	void QueueSnap(std::wstring a_path, float a_x0, float a_y0, float a_x1, float a_y1);  // 0.18.44: taken on the next frame
 	void ShelfToggle();
 	void BookToggle();
 	void PreviewKey();
@@ -7121,6 +7122,9 @@ namespace
 		};
 		Pic  g_pic[kParts];
 		bool g_picLoaded = false, g_picDirty = false;
+		std::atomic_bool g_reloadSnaps{ false };  // 0.18.44
+		void ShootParts();
+		void Toggle();
 
 		std::string U8(const std::wstring& w)
 		{
@@ -7181,6 +7185,9 @@ namespace
 			const auto named = (dir / (std::wstring(W(kKey[a_part])) + L".png")).wstring();
 			if (BodyTex::Exists(named)) {
 				return named;
+			}
+			if (const auto snap = (dir / (L"auto_" + W(kKey[a_part]) + L".png")).wstring(); a_part != kWomb && BodyTex::Exists(snap)) {  // 0.18.44: her own body, snapped
+				return snap;
 			}
 			if (a_part == kWomb) {  // 0.18.1: the rendered womb for the current state (ovulating, conceived, carrying...)
 				int st = -1;
@@ -7682,6 +7689,16 @@ namespace
 			const char* race = raceJa.c_str();
 			KKMenu::AddText(dl, 34 * s, V2{ 34 * s, 14 * s }, Cl(250, 232, 228, 1.0f), "その身に刻まれしもの");
 			KKMenu::AddText(dl, 17 * s, V2{ 392 * s, 30 * s }, Cl(225, 205, 205, 0.9f), std::format("― {}（{}）", pc ? pc->GetName() : "", race).c_str());
+			if (g_reloadSnaps.exchange(false)) {
+				for (int i = 0; i < kParts; ++i) BodyTex::Forget((std::filesystem::path(BodyTex::UserDir()) / (L"auto_" + W(kKey[i]) + L".png")).wstring());
+			}
+			{  // 0.18.44: snap her body as it is now
+				const V2   a{ vp.x - 250 * s, 18 * s }, b{ vp.x - 24 * s, 52 * s };
+				const bool hov = mouse.x >= a.x && mouse.x <= b.x && mouse.y >= a.y && mouse.y <= b.y;
+				KKMenu::AddRectFilled(dl, a, b, hov ? Cl(226, 84, 146, 0.95f) : Cl(120, 30, 70, 0.85f));
+				KKMenu::AddText(dl, 16 * s, V2{ a.x + 22 * s, a.y + 8 * s }, Cl(255, 240, 245, 1.0f), "今の体を撮る（各部位）");
+				if (hov && click) SKSE::GetTaskInterface()->AddTask([] { ShootParts(); });
+			}
 			if (KKMenu::KeyPressed(571)) g_inner = !g_inner;  // Z
 			if (KKMenu::KeyPressed(526)) {                     // Esc
 				if (g_win) g_win->store(false);
@@ -7795,6 +7812,39 @@ namespace
 			KKMenu::End();
 		}
 
+		// 0.18.44: each part of her as she is now - the camera goes to her face, her chest, her hips, and each is snapped (lips,
+		// breasts, flower, thicket); a picture she chose herself still wins. The womb keeps its drawing (it is inside her).
+		void ShootParts()
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc || !pc->Is3DLoaded()) return;
+			const bool wasOpen = g_win && g_win->load();
+			if (wasOpen) Toggle();
+			if (auto ui = RE::UI::GetSingleton()) ui->ShowMenus(false);
+			Notify("……今の体を、記録に写す");
+			const auto dir = std::filesystem::path(BodyTex::UserDir());
+			auto       sq = [](float cx, float cy, float h) {  // a square of height h (part of the screen) around cx, cy
+                const auto  vp = KKMenu::MainViewportSize();
+                const float w = vp.x > 0 ? h * vp.y / vp.x : h * 0.5625f;
+                return std::array<float, 4>{ cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f };
+			};
+			Camera(pc, 3.0f, false, 0.0f, 1u << (30 - 30));  // face
+			Later(1.9f, [dir, sq] { auto r = sq(0.5f, 0.58f, 0.34f); QueueSnap((dir / L"auto_lips.png").wstring(), r[0], r[1], r[2], r[3]); });
+			Later(3.4f, [] { Camera(RE::PlayerCharacter::GetSingleton(), 3.0f, false, 0.0f, 1u << (32 - 30)); });  // chest
+			Later(5.3f, [dir, sq] { auto r = sq(0.5f, 0.5f, 0.62f); QueueSnap((dir / L"auto_breasts.png").wstring(), r[0], r[1], r[2], r[3]); });
+			Later(6.8f, [] { Camera(RE::PlayerCharacter::GetSingleton(), 3.4f, false, 0.0f, 1u << (49 - 30)); });  // hips
+			Later(8.7f, [dir, sq] {
+				auto r = sq(0.5f, 0.56f, 0.40f);
+				QueueSnap((dir / L"auto_flower.png").wstring(), r[0], r[1], r[2], r[3]);
+				auto t = sq(0.5f, 0.42f, 0.36f);
+				QueueSnap((dir / L"auto_thicket.png").wstring(), t[0], t[1], t[2], t[3]);
+			});
+			Later(10.6f, [wasOpen] {
+				if (auto ui = RE::UI::GetSingleton()) ui->ShowMenus(true);
+				g_reloadSnaps = true;
+				if (wasOpen && g_win && !g_win->load()) Toggle();
+			});
+		}
 		void Toggle()
 		{
 			if (!g_win) return;
@@ -12075,7 +12125,6 @@ namespace
 		};
 		std::vector<Man> g_men;
 		int              g_kidsTotal = 0;
-		std::atomic<int>  g_shot{ 0 };  // 1 her figure, 2 her face: taken on the next frame (render thread)
 		std::atomic<bool> g_reload{ false };
 		std::wstring AutoPath(bool a_face) { return (std::filesystem::path(BodyTex::UserDir()) / (a_face ? L"auto_face.png" : L"auto_standing.png")).wstring(); }
 		void Toggle();
@@ -12088,30 +12137,41 @@ namespace
 			if (auto ui = RE::UI::GetSingleton()) ui->ShowMenus(false);
 			Notify("……今の姿を、血統の書に写す");
 			Camera(pc, 3.4f, false, 0.0f, 1u << (32 - 30));
-			Later(2.0f, [] { g_shot = 1; });
+			Later(2.0f, [] {
+				const auto  vp = KKMenu::MainViewportSize();
+				const float w = 0.466f * (vp.x > 0 ? vp.y / vp.x : 0.5625f);
+				QueueSnap(AutoPath(false), 0.5f - w * 0.5f, 0.0f, 0.5f + w * 0.5f, 1.0f);
+			});
 			Later(3.8f, [] { Camera(RE::PlayerCharacter::GetSingleton(), 3.0f, false, 0.0f, 1u << (30 - 30)); });
-			Later(5.8f, [] { g_shot = 2; });
+			Later(5.8f, [] {
+				const auto  vp = KKMenu::MainViewportSize();
+				const float h = 0.62f, w = 0.862f * h * (vp.x > 0 ? vp.y / vp.x : 0.5625f);
+				QueueSnap(AutoPath(true), 0.5f - w * 0.5f, 0.12f, 0.5f + w * 0.5f, 0.12f + h);
+			});
 			Later(7.6f, [a_reopen] {
 				if (auto ui = RE::UI::GetSingleton()) ui->ShowMenus(true);
 				g_reload = true;
 				if (a_reopen && g_win && !g_win->load()) Toggle();
 			});
 		}
-		inline void __stdcall Hud()
+		struct Snap
 		{
-			const int k = g_shot.exchange(0);
-			if (!k) return;
-			const auto vp = KKMenu::MainViewportSize();
-			if (vp.x <= 0) return;
-			bool ok;
-			if (k == 1) {
-				const float w = 0.466f * vp.y / vp.x;
-				ok = BodyTex::Capture(AutoPath(false), 0.5f - w * 0.5f, 0.0f, 0.5f + w * 0.5f, 1.0f);
-			} else {
-				const float h = 0.62f, w = 0.862f * h * vp.y / vp.x;
-				ok = BodyTex::Capture(AutoPath(true), 0.5f - w * 0.5f, 0.12f, 0.5f + w * 0.5f, 0.12f + h);
+			std::wstring path;
+			float        x0, y0, x1, y1;
+		};
+		std::mutex        g_snapLock;
+		std::vector<Snap> g_snaps;
+		inline void __stdcall Hud()  // render thread: the pictures asked for since the last frame
+		{
+			std::vector<Snap> v;
+			{
+				std::scoped_lock l(g_snapLock);
+				v.swap(g_snaps);
 			}
-			Log("book: snapshot {} {}", k, ok ? "taken" : "failed");
+			for (auto& x : v) {
+				const bool ok = BodyTex::Capture(x.path, x.x0, x.y0, x.x1, x.y1);
+				Log("snapshot {}: {}", std::filesystem::path(x.path).filename().string(), ok ? "taken" : "failed");
+			}
 		}
 
 		int Theme(const std::string& r)
@@ -12476,6 +12536,11 @@ namespace
 		}
 	}
 	void BookToggle() { Book::Toggle(); }
+	void QueueSnap(std::wstring a_path, float a_x0, float a_y0, float a_x1, float a_y1)
+	{
+		std::scoped_lock l(Book::g_snapLock);
+		Book::g_snaps.push_back({ std::move(a_path), a_x0, a_y0, a_x1, a_y1 });
+	}
 
 	namespace Sfx
 	{
