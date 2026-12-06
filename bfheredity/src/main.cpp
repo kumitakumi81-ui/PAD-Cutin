@@ -16784,6 +16784,49 @@ namespace
 		}
 	}
 
+
+	// ------------------------------------------------------------------ 0.18.54: Toys & Love's arm animations, through GPMA
+	// GP Offset Movement Animation plays GPMAOffsetAnimation.hkx over her walk (event OffsetGPMA / OffsetGPMAStop); our OAR folders
+	// (BFH_Toys) swap that file for one of Toys & Love's by her rank in BFH_ToysAnimFaction: 1-3 fondle, 4-5 touch herself,
+	// 6-8 slap and fondle. She keeps walking while her hands are busy.
+	namespace Toys
+	{
+		std::uint32_t g_gen = 0;
+		bool          g_on = false;
+		RE::TESFaction* Fac() { return RE::TESForm::LookupByID<RE::TESFaction>(Own(0xF2C)); }
+		void Stop()
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			++g_gen;
+			if (!g_on || !pc) return;
+			g_on = false;
+			CallStatic("Debug", "SendAnimationEvent", nullptr, static_cast<RE::TESObjectREFR*>(pc), std::string("OffsetGPMAStop"));
+			if (auto f = Fac()) CallMethod(pc, "Actor", "SetFactionRank", nullptr, f, static_cast<std::int32_t>(0));
+		}
+		void Play(int a_rank, float a_seconds)
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			auto f = Fac();
+			if (!pc || !f) return;
+			const auto gen = ++g_gen;
+			if (!pc->IsInFaction(f)) CallMethod(pc, "Actor", "AddToFaction", nullptr, f);
+			CallMethod(pc, "Actor", "SetFactionRank", nullptr, f, static_cast<std::int32_t>(a_rank));
+			pc->SetGraphVariableInt("iGPMAOffsetType", 0);  // both arms and the upper body
+			Later(0.3f, [gen] {
+				if (gen != g_gen) return;
+				auto pc = RE::PlayerCharacter::GetSingleton();
+				if (g_on) CallStatic("Debug", "SendAnimationEvent", nullptr, static_cast<RE::TESObjectREFR*>(pc), std::string("OffsetGPMAStop"));
+				Later(0.15f, [gen] {
+					if (gen != g_gen) return;
+					CallStatic("Debug", "SendAnimationEvent", nullptr, static_cast<RE::TESObjectREFR*>(RE::PlayerCharacter::GetSingleton()), std::string("OffsetGPMA"));
+					g_on = true;
+				});
+			});
+			if (a_seconds > 0.0f) Later(a_seconds, [gen] { if (gen == g_gen) Stop(); });
+			Log("toys: rank {} for {:.0f}s", a_rank, a_seconds);
+		}
+	}
+
 	// ------------------------------------------------------------------ 0.18.54: the honey oil, rubbed in where she chooses
 	// Front, behind, breasts, bottom, thighs. Each place glistens (a body overlay) and burns for some hours: touched there,
 	// she feels it far more, men notice the sheen and the scent, and what they say changes.
@@ -16821,8 +16864,8 @@ namespace
 		{
 			auto pc = RE::PlayerCharacter::GetSingleton();
 			if (!pc || a_i < 0 || a_i >= kSpots) return;
-			static const char* kAnim[] = { "ToysMasterbate1", "ToysMasterbate2", "ToysFondle1", "ToysSlapFondle1", "ToysMasterbate1" };
-			CallStatic("Debug", "SendAnimationEvent", nullptr, static_cast<RE::TESObjectREFR*>(pc), std::string(kAnim[a_i]));  // Toys & Love, once its animations are in
+			static const int kRank[] = { 4, 5, 1, 6, 4 };  // touch herself, touch herself, fondle, slap and fondle, touch herself
+			Toys::Play(kRank[a_i], 7.0f);
 			static const char* kDo[] = {
 				"指にたっぷり取って、秘所に塗り込む。……ぬるり、と熱が染みていく",
 				"指先で、後ろの窄まりにゆっくり塗り込む。……じわじわと、疼きが広がる",
@@ -16983,6 +17026,113 @@ namespace
 		}
 	}
 
+
+	// ------------------------------------------------------------------ 0.18.54: her own hands (the scene key, aimed at no man)
+	namespace Self
+	{
+		std::atomic<bool>* g_win = nullptr;
+		int                g_sel = 0, g_kind = -1;  // 0 breasts, 1 slap and fondle, 2 touch herself
+		std::uint32_t      g_gen = 0;
+		float              g_left = 0.0f;
+		inline const char* kRows[] = { "自分で胸を揉む", "胸を叩きながら揉む", "自分で慰める", "やめる" };
+		void Stop()
+		{
+			if (g_kind < 0) return;
+			g_kind = -1;
+			++g_gen;
+			Toys::Stop();
+			Notify("……手を止めた。まだ、体が火照っている");
+		}
+		void Loop(std::uint32_t a_gen)
+		{
+			Later(2.0f, [a_gen] {
+				if (a_gen != g_gen || g_kind < 0) return;
+				auto pc = RE::PlayerCharacter::GetSingleton();
+				g_left -= 2.0f;
+				const bool oiled = Oil::Mask() & (g_kind == 2 ? 1 : 4);
+				if (g_kind == 2) Body::Grow(Body::g_rec.sensHip, oiled ? 0.5f : 0.25f);
+				else Body::Grow(Body::g_rec.sensBreast, (oiled ? 0.6f : 0.3f) * (g_kind == 1 ? 1.3f : 1.0f));
+				Blush(oiled ? 6.0f : 3.0f);
+				if (g_kind == 1) Spank::Hit(Spank::kGrope, 0.03f);
+				static std::mt19937 rng{ std::random_device{}() };
+				if (rng() % 3 == 0) Voice(pc, oiled || g_kind == 2 ? Heat::kMedium : Heat::kMild);
+				if (Lact::On() && Lact::Full() > 0.7f && g_kind < 2 && rng() % 4 == 0) Notify("……胸の先から、乳がにじんで指を濡らす");
+				if (g_left <= 0.0f) {
+					Stop();
+					return;
+				}
+				Loop(a_gen);
+			});
+		}
+		void Start(int a_kind)
+		{
+			static const int kRank[3][3] = { { 1, 2, 3 }, { 6, 7, 8 }, { 4, 5, 4 } };
+			static std::mt19937 rng{ std::random_device{}() };
+			g_kind = a_kind;
+			g_left = 40.0f;
+			const auto gen = ++g_gen;
+			Toys::Play(kRank[a_kind][rng() % 3], 0.0f);
+			static const char* kSay[] = { "……服の上から、自分の胸に手を当てる。ゆっくり、指を沈めて……", "……ぺち、と自分の胸を叩いて、そのまま揉みしだく", "……人目を気にしながら、手を下へ伸ばす……" };
+			Notify(kSay[a_kind]);
+			Blush(10.0f);
+			Loop(gen);
+		}
+		void Close() { if (g_win) g_win->store(false); }
+		void Open()
+		{
+			if (g_kind >= 0) {  // pressed again: she stops
+				Stop();
+				return;
+			}
+			if (!g_win) return;
+			g_sel = 0;
+			g_win->store(true);
+		}
+		void __stdcall Render()
+		{
+			const auto vp = KKMenu::MainViewportSize();
+			if (vp.x <= 0) return;
+			const int   n = 4;
+			const float s = vp.y / 1080.0f, rowH = 38.0f * s, w = 330.0f * s, head = 50.0f * s, h = head + rowH * n + 14.0f * s;
+			const KKMenu::ImVec2 pos{ vp.x - w - 24.0f * s, vp.y * 0.5f - h * 0.5f };
+			KKMenu::SetNextWindowPos(pos);
+			KKMenu::SetNextWindowSize(KKMenu::ImVec2{ w, h });
+			if (!KKMenu::BeginFlags("##BFH_Self", 431)) { KKMenu::End(); return; }
+			auto dl = KKMenu::WindowDrawList();
+			const auto mouse = KKMenu::MousePos();
+			const bool click = KKMenu::MouseClicked();
+			KKMenu::AddRectFilled(dl, pos, KKMenu::ImVec2{ pos.x + w, pos.y + h }, Womb::Col(30, 8, 22, 0.92f));
+			KKMenu::AddRect(dl, pos, KKMenu::ImVec2{ pos.x + w, pos.y + h }, Womb::Col(255, 140, 190, 0.95f), 2.0f * s);
+			SharpText(dl, KKMenu::ImVec2{ pos.x + 16.0f * s, pos.y + 12.0f * s }, 22.0f * s, Womb::Col(255, 200, 225, 1.0f), "♥ ひとりで……");
+			if (KKMenu::KeyPressed(516)) g_sel = (g_sel + 1) % n;
+			if (KKMenu::KeyPressed(515)) g_sel = (g_sel + n - 1) % n;
+			int chosen = -1;
+			for (int r = 0; r < n; ++r) {
+				const float y = pos.y + head + rowH * r;
+				const bool  hov = mouse.x >= pos.x && mouse.x <= pos.x + w && mouse.y >= y && mouse.y < y + rowH;
+				if (hov) g_sel = r;
+				if (r == g_sel) KKMenu::AddRectFilled(dl, KKMenu::ImVec2{ pos.x + 6.0f * s, y + 2.0f * s }, KKMenu::ImVec2{ pos.x + w - 6.0f * s, y + rowH - 2.0f * s }, Womb::Col(226, 84, 146, 0.85f));
+				SharpText(dl, KKMenu::ImVec2{ pos.x + 20.0f * s, y + 7.0f * s }, 21.0f * s, Womb::Col(255, 245, 250, 1.0f), kRows[r]);
+				if (hov && click) chosen = r;
+			}
+			if (KKMenu::KeyPressed(525) || KKMenu::KeyPressed(615)) chosen = g_sel;
+			const bool esc = KKMenu::KeyPressed(526);
+			KKMenu::End();
+			if (esc) chosen = 3;
+			if (chosen >= 0) {
+				Close();
+				if (chosen < 3) SKSE::GetTaskInterface()->AddTask([chosen] { Start(chosen); });
+			}
+		}
+		void Init()
+		{
+			if (KKMenu::Installed()) {
+				g_win = KKMenu::AddWindow(Render);
+				if (g_win) g_win->store(false);
+			}
+		}
+	}
+
 	// ------------------------------------------------------------------ 0.18.54: she offers first
 	// Looking at a man and pressing the scene key (out of a scene): she proposes how she will take his seed into a vial.
 	// What he likes (his weak spots) makes him eager and gives more; what leaves him cold, he takes, a little put off.
@@ -17094,7 +17244,10 @@ namespace
 				auto a = AimedActor();
 				auto pc = RE::PlayerCharacter::GetSingleton();
 				auto b = a ? a->GetActorBase() : nullptr;
-				if (!a || !b || a->IsDead() || a->IsChild() || b->GetSex() != RE::SEX::kMale || a->IsHostileToActor(pc) || a->IsInCombat()) return;
+				if (!a || !b || a->IsDead() || a->IsChild() || b->GetSex() != RE::SEX::kMale || a->IsHostileToActor(pc) || a->IsInCombat()) {
+					if (!pc->IsInCombat()) Self::Open();  // no man in front of her: her own hands
+					return;
+				}
 				g_him = a->GetFormID();
 				g_hasCondom = FreeCondom() != nullptr;
 				g_sel = 0;
@@ -17831,6 +17984,7 @@ namespace
 				Rear::Init();
 				Oil::Init();
 				Offer::Init();
+				Self::Init();
 				Kin::Init();
 				Labor::Init();
 				Book::Init();
