@@ -77,6 +77,7 @@ namespace
 		float         condomFreshDays = 0.5f;   // a used condom kept without a vial dries out after this many days
 		float         potionVial = 0.5f;        // chance a drunk potion leaves its empty vial behind
 		float         lactHours = 24.0f;        // 0.18.24: how long one injection keeps her milk flowing (not with child)
+		std::uint32_t shelfKey = 0;             // 0.18.42: 種の標本棚・乳の棚
 		std::uint32_t previewKey = 0;           // 0.18.32: optional key: aim at an NPC and press for a try-on child (0 = MCM only)
 		float         manPace = 0.5f;           // 0.18.38: how fast the man's OStim excitement rises (1 = OStim's own)
 		bool          ladiesFirst = false;      // 0.18.36: hold his climax until she has come this many times
@@ -88,6 +89,9 @@ namespace
 		bool          outfitFx = true;          // 0.18.41: men react to what she wears
 		bool          dangerCutin = true;       // 0.18.41: 今日は危険日 when a scene starts on her fertile days
 		bool          tiredAfter = true;
+		bool          sfx = true;               // 0.18.42: hand-lettered onomatopoeia in her scenes
+		bool          sfxAtBody = true;         // ... at the spot on her body (else on the right)
+		bool          popArt = true;            // ... and the notice pops (孕 etc.) in the same hand
 		bool          reactVoice = true;        // 0.18.42: she cries out when slapped / sucked hard (SexLab voices)
 		bool          tiredCam = true;          // 0.18.40: during the pose, the camera comes round to her face, then down her body        // 0.18.33: SL Too Tired To Move pose after a scene she climaxed in
 		int           tiredClimax = 2;          // climaxes in one scene needed for it
@@ -213,6 +217,14 @@ namespace
 				g_settings.sweatAmount = static_cast<float>(std::atof(val.c_str()));
 			} else if (key == "bsweatbridge") {
 				g_settings.sweatBridge = b();
+			} else if (key == "ishelfkey") {
+				g_settings.shelfKey = static_cast<std::uint32_t>(std::strtoul(val.c_str(), nullptr, 0));
+			} else if (key == "bsfx") {
+				g_settings.sfx = b();
+			} else if (key == "bsfxbody") {
+				g_settings.sfxAtBody = b();
+			} else if (key == "bpopart") {
+				g_settings.popArt = b();
 			} else if (key == "breactvoice") {
 				g_settings.reactVoice = b();
 			} else if (key == "btiredcam") {
@@ -1031,6 +1043,7 @@ namespace
 	void CollectDna();
 
 	void BodyToggle();
+	void ShelfToggle();
 	void PreviewKey();
 	void PreviewTest(int a_sex);
 	class InputSink : public RE::BSTEventSink<RE::InputEvent*>
@@ -1053,6 +1066,13 @@ namespace
 					auto ui = RE::UI::GetSingleton();
 					if (!(ui && (ui->GameIsPaused() || ui->IsMenuOpen(RE::Console::MENU_NAME) || ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME)))) {
 						SKSE::GetTaskInterface()->AddTask([] { PreviewKey(); });
+					}
+					continue;
+				}
+				if (g_settings.shelfKey != 0 && code == g_settings.shelfKey) {
+					auto ui = RE::UI::GetSingleton();
+					if (!(ui && (ui->IsMenuOpen(RE::Console::MENU_NAME) || ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME)))) {
+						SKSE::GetTaskInterface()->AddTask([] { ShelfToggle(); });
 					}
 					continue;
 				}
@@ -2896,6 +2916,7 @@ namespace
 	namespace Sweat { void Start(); void Climax(RE::Actor* a); void End(); void Life(); }
 	namespace Ladies { void Start(); void Climax(); void End(); }
 	namespace Allure { int Level(); void Tick(); void SceneHim(RE::Actor* him); }
+	namespace Sfx { void Climax(); void Tick(); void Update(float a_dt); }
 	namespace Lact { bool On(); float Full(); float HoursLeft(); bool Pregnant(); void Inject(); void Climax(); void Tick(); void Load(); void Reset(); bool Fan(RE::Actor* a); }
 	// 0.18.42: drinks brewed at the alchemy lab. Our three effects (排卵誘発・火照り・乳の張り) sit on three ingredients that
 	// apothecaries stock; whatever the game names the brew, the DLL reads its effects when she drinks it.
@@ -8489,6 +8510,7 @@ namespace
 			Bite::Tick();
 			Sweat::Life();
 			Allure::Tick();
+			Sfx::Tick();
 			Guard::Tick();
 			Body::Tick();
 			Unstick::Tick();
@@ -9540,7 +9562,7 @@ namespace
 				const float a = std::min({ 1.0f, age / 0.15f, (life - age) / 0.5f });
 				const float sz = p.size * s;
 				const float w = sz * 0.95f * static_cast<float>(p.text.size()) / 3.0f;
-				const float x = vp.x * (0.5f + p.dx) - w * 0.5f, y = vp.y * p.y - 26.0f * s * age;
+				const float x = vp.x * (0.76f + p.dx * 0.6f) - w * 0.5f, y = vp.y * (0.22f + p.y * 0.6f) - 26.0f * s * age;  // 0.18.42: to the right, off the bodies
 				KKMenu::AddText(dl, sz, V(x + 2 * s, y + 3 * s), C(30, 0, 15, 0.6f * a), p.text.c_str());
 				KKMenu::AddText(dl, sz, V(x, y), (p.col & 0x00FFFFFFu) | (static_cast<std::uint32_t>(a * 255.0f) << 24), p.text.c_str());
 			}
@@ -10117,6 +10139,7 @@ namespace
 						Tired::Climax();
 						Sweat::Climax(RE::PlayerCharacter::GetSingleton());
 						Ladies::Climax();
+						Sfx::Climax();
 					});
 				} else {
 					SKSE::GetTaskInterface()->AddTask([id = a->GetFormID()] { Body::PartnerClimax(id); Sweat::Climax(RE::TESForm::LookupByID<RE::Actor>(id)); });
@@ -11598,6 +11621,579 @@ namespace
 	}
 
 	// 0.18.25: some men nip while they suck. A bite leaves an oval of tooth marks; she flinches, gasps, flushes.
+	// 0.18.42: 種の標本棚・乳の棚 - a painted cabinet window (F1 menu / MCM key). Seeds: every man whose seed she keeps in a
+	// bottle, 「胎に注ぐ」 pours one (the same scene as using the bottle). Milk: she bottles her milk with an empty vial (the
+	// flavour follows her body at that moment) and can give a bottle to the man she last spoke with.
+	namespace Shelf
+	{
+		using V2 = KKMenu::ImVec2;
+		inline std::uint32_t Cl(int r, int g, int b, float a) { return Womb::Col(r, g, b, a); }
+		std::atomic<bool>* g_win = nullptr;
+		int                g_tab = 0;  // 0 seeds, 1 milk
+		int                g_sel = -1;
+		int                g_page = 0;
+		int                g_made = 0, g_given = 0, g_first = 0;
+		std::unordered_map<RE::FormID, int> g_poured, g_got;
+		std::string g_msg;
+		struct Item
+		{
+			RE::FormID  item = 0, owner = 0;
+			std::string name, race;
+			int         count = 0, tier = 0, kind = 0;
+			float       day = 0.0f;
+		};
+		std::vector<Item> g_items;
+		const RE::FormID  kMilk[] = { PoolData::kMilkSweet, PoolData::kMilkRich, PoolData::kMilkMelt, PoolData::kMilkBitter, PoolData::kMilkFirst };
+		const char*       kMilkName[] = { "甘い乳", "濃い乳", "とろける乳", "ほろ苦い乳", "初乳" };
+		const wchar_t*    kMilkTex[] = { L"milk_sweet.png", L"milk_rich.png", L"milk_melt.png", L"milk_bitter.png", L"milk_first.png" };
+		const char*       kMilkTaste[] = { "やさしく、ほんのり甘い", "とろりと濃く、こくがある", "とろけるように甘く、熱い", "少しだけ、ほろ苦い", "黄金色の、はじめての乳" };
+		const char*       kMilkWhen[] = { "ふだんの日", "お腹の子が育ってきたころ", "火照っているとき・排卵の日", "気分が乗らない日", "はじめて搾ったとき（身ごもり・産後）" };
+
+		std::string Save()
+		{
+			std::string out = std::format("1|{}|{}|{}|", g_made, g_given, g_first);
+			for (auto& [k, v] : g_poured) out += std::format("{:X}={},", k, v);
+			out += "|";
+			for (auto& [k, v] : g_got) out += std::format("{:X}={},", k, v);
+			CallStatic("StorageUtil", "SetStringValue", nullptr, static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton()), std::string("BFH.Shelf"), out);
+			return out;
+		}
+		void Parse(const std::string& a)
+		{
+			g_made = g_given = g_first = 0;
+			g_poured.clear();
+			g_got.clear();
+			std::vector<std::string> f;
+			std::string              cur;
+			for (char c : a) {
+				if (c == '|') { f.push_back(cur); cur.clear(); } else cur += c;
+			}
+			f.push_back(cur);
+			if (f.size() < 6 || f[0] != "1") return;
+			g_made = std::atoi(f[1].c_str());
+			g_given = std::atoi(f[2].c_str());
+			g_first = std::atoi(f[3].c_str());
+			auto map = [](const std::string& t, std::unordered_map<RE::FormID, int>& m) {
+				std::size_t p = 0;
+				while (p < t.size()) {
+					const auto e = t.find(',', p);
+					const auto kv = t.substr(p, e == std::string::npos ? std::string::npos : e - p);
+					if (const auto q = kv.find('='); q != std::string::npos) {
+						m[static_cast<RE::FormID>(std::strtoul(kv.substr(0, q).c_str(), nullptr, 16))] = std::atoi(kv.substr(q + 1).c_str());
+					}
+					if (e == std::string::npos) break;
+					p = e + 1;
+				}
+			};
+			map(f[4], g_poured);
+			map(f[5], g_got);
+		}
+		void Load()
+		{
+			CallStatic(
+				"StorageUtil", "GetStringValue",
+				[](const RE::BSScript::Variable& v) {
+					const std::string a = v.IsString() ? std::string(v.GetString()) : std::string();
+					SKSE::GetTaskInterface()->AddTask([a] { Parse(a); });
+				},
+				static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton()), std::string("BFH.Shelf"), std::string());
+		}
+		std::string ManName(RE::FormID a_id, const std::string& a_fallback = {})
+		{
+			if (auto a = RE::TESForm::LookupByID<RE::Actor>(a_id)) {
+				if (auto n = a->GetDisplayFullName(); n && *n) return n;
+			}
+			if (auto f = RE::TESForm::LookupByID(a_id); f && f->GetName() && *f->GetName()) return f->GetName();
+			const auto p = a_fallback.find("の");
+			return p != std::string::npos ? a_fallback.substr(0, p) : a_fallback;
+		}
+		void Refresh()
+		{
+			g_items.clear();
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc) return;
+			if (g_tab == 0) {
+				for (auto& d : g_dna) {
+					auto obj = d.tier ? RE::TESForm::LookupByID<RE::TESBoundObject>(d.item) : nullptr;
+					const int n = obj ? CountOf(pc, obj) : 0;
+					if (n <= 0) continue;
+					Item it;
+					it.item = d.item;
+					it.owner = d.owner;
+					it.count = n;
+					it.tier = d.tier;
+					it.day = d.lastDay;
+					it.name = ManName(d.owner, d.name);
+					it.race = RaceName(RE::TESForm::LookupByID<RE::TESRace>(d.race));
+					g_items.push_back(it);
+				}
+			} else {
+				for (int k = 0; k < 5; ++k) {
+					auto obj = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(kMilk[k]));
+					const int n = obj ? CountOf(pc, obj) : 0;
+					if (n <= 0) continue;
+					Item it;
+					it.item = Own(kMilk[k]);
+					it.count = n;
+					it.kind = k;
+					it.name = kMilkName[k];
+					g_items.push_back(it);
+				}
+			}
+			if (g_sel >= static_cast<int>(g_items.size())) g_sel = -1;
+			if (g_page * 15 >= static_cast<int>(g_items.size())) g_page = 0;
+		}
+		RE::Actor* Him()  // the man she last spoke with, if he is still close
+		{
+			auto a = RE::TESForm::LookupByID<RE::Actor>(g_lastTalk);
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!a || !pc || a->IsDead() || !a->Is3DLoaded() || !a->GetActorBase() || a->GetActorBase()->GetSex() != RE::SEX::kMale) return nullptr;
+			return a->GetPosition().GetDistance(pc->GetPosition()) < 700.0f ? a : nullptr;
+		}
+		void Close()
+		{
+			if (g_win) g_win->store(false);
+		}
+		void Pour(const Item& it)
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			auto obj = RE::TESForm::LookupByID<RE::TESBoundObject>(it.item);
+			if (!pc || !obj) return;
+			Close();
+			pc->RemoveItem(obj, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+			g_pendingDna.push_back(it.item);
+			++g_poured[it.owner];
+			Save();
+			Log("shelf: pour {:08X} ({})", it.item, it.name);
+		}
+		int Flavor()
+		{
+			int st = 0, ar = 0;
+			{
+				std::scoped_lock l(Womb::g_lock);
+				st = Womb::g_data.state;
+				ar = static_cast<int>(Womb::g_data.arousal);
+			}
+			if (!g_first && (Lact::Pregnant() || st == 7 || st == 8)) return 4;
+			if (st == 6 || st == 7) return 1;
+			if (ar >= 70 || st == 1) return 2;
+			if (ar < 15 && !Lact::Pregnant()) return 3;
+			return 0;
+		}
+		void Milk()
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			auto vial = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kEmptyVial));
+			if (!pc || !vial) return;
+			if (!Lact::On() || Lact::Full() < 0.3f) {
+				g_msg = "……まだ、搾れるほど張っていない";
+				return;
+			}
+			if (CountOf(pc, vial) <= 0) {
+				g_msg = "空の小瓶がない";
+				return;
+			}
+			const int k = Flavor();
+			auto      bottle = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(kMilk[k]));
+			if (!bottle) return;
+			pc->RemoveItem(vial, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+			pc->AddObjectToContainer(bottle, nullptr, 1, nullptr);
+			Lact::g_full = std::max(0.0f, Lact::g_full - 0.3f);
+			Lact::Save();
+			if (k == 4) g_first = 1;
+			++g_made;
+			Save();
+			Lact::Squirt(1.2f, 1);
+			Voice(pc, Heat::kMild);
+			Blush(8.0f);
+			g_msg = std::format("……ぎゅっと搾ると、とろりと瓶に溜まっていく（{}）", kMilkName[k]);
+			Womb::Pop("乳", "＋", Womb::Col(255, 236, 240, 1.0f));
+			Log("shelf: milk bottled ({})", kMilkName[k]);
+			Refresh();
+		}
+		void Give(const Item& it)
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			auto him = Him();
+			auto obj = RE::TESForm::LookupByID<RE::TESBoundObject>(it.item);
+			if (!pc || !him || !obj) return;
+			pc->RemoveItem(obj, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+			++g_given;
+			++g_got[him->GetFormID()];
+			Save();
+			Lact::Buff(him->GetFormID());
+			static const char* kLine[] = { "「……お前の、か。ありがたく頂く」", "「まだ温かい……。大事に飲むよ」", "「こんなものを貰っていいのか？　……嬉しいな」" };
+			static std::mt19937 s_rng{ std::random_device{}() };
+			const std::string who = him->GetDisplayFullName() ? him->GetDisplayFullName() : "彼";
+			g_msg = std::format("{}{}", who, kLine[s_rng() % 3]);
+			Notify(g_msg.c_str());
+			Blush(10.0f);
+			Refresh();
+		}
+		std::size_t Chars(const char* t)
+		{
+			std::size_t n = 0;
+			for (auto p = reinterpret_cast<const unsigned char*>(t); *p; ++p) n += (*p & 0xC0) != 0x80;
+			return n;
+		}
+		void TextC(void* dl, float size, V2 c, std::uint32_t col, const char* t)  // centred (Japanese is about one em wide)
+		{
+			const float w = size * 0.98f * static_cast<float>(Chars(t));
+			KKMenu::AddText(dl, size, V2{ c.x - w * 0.5f, c.y - size * 0.55f }, col, t);
+		}
+
+		void __stdcall Render()
+		{
+			const auto vp = KKMenu::MainViewportSize();
+			if (vp.x <= 0) return;
+			KKMenu::SetNextWindowPos(V2{ 0, 0 });
+			KKMenu::SetNextWindowSize(vp);
+			if (!KKMenu::BeginFlags("##BFH_Shelf", 431)) {
+				KKMenu::End();
+				return;
+			}
+			auto        dl = KKMenu::WindowDrawList();
+			const float s = std::min(vp.x / 1280.0f, vp.y / 720.0f);
+			const float ox = (vp.x - 1280.0f * s) * 0.5f, oy = (vp.y - 720.0f * s) * 0.5f;
+			auto        P = [&](float x, float y) { return V2{ ox + x * s, oy + y * s }; };
+			const V2    mouse = KKMenu::MousePos();
+			const bool  click = KKMenu::MouseClicked();
+			auto        In = [&](float x0, float y0, float x1, float y1) {
+                const V2 a = P(x0, y0), b = P(x1, y1);
+                return mouse.x >= a.x && mouse.x <= b.x && mouse.y >= a.y && mouse.y <= b.y;
+			};
+			auto Btn = [&](float x0, float y0, float x1, float y1, const char* t, bool on) {
+				const bool hov = on && In(x0, y0, x1, y1);
+				KKMenu::AddRectFilled(dl, P(x0, y0), P(x1, y1), on ? (hov ? Cl(226, 84, 146, 1.0f) : Cl(178, 44, 104, 1.0f)) : Cl(120, 100, 110, 0.55f));
+				KKMenu::AddRect(dl, P(x0, y0), P(x1, y1), Cl(255, 215, 150, on ? 0.95f : 0.4f), 2.0f * s);
+				TextC(dl, 17 * s, P((x0 + x1) * 0.5f, (y0 + y1) * 0.5f), Cl(255, 245, 240, on ? 1.0f : 0.6f), t);
+				return hov && click;
+			};
+			const auto dir = std::filesystem::current_path() / L"Data" / L"SKSE" / L"Plugins" / L"BFHeredity" / L"shelf";
+			auto       Tex = [&](const wchar_t* n) { return BodyTex::Get((dir / n).wstring()); };
+			KKMenu::AddRectFilled(dl, V2{ 0, 0 }, vp, Cl(6, 4, 8, 0.9f));
+			if (auto t = Tex(g_tab == 0 ? L"shelf_dna.png" : L"shelf_milk.png")) {
+				KKMenu::AddImage(dl, t, P(0, 0), P(1280, 720), 0xFFFFFFFF);
+			}
+			if (KKMenu::KeyPressed(526)) {  // Esc
+				Close();
+			}
+			// tabs
+			for (int t = 0; t < 2; ++t) {
+				const float x0 = 560.0f + t * 128.0f;
+				const bool  on = g_tab == t, hov = In(x0, 146, x0 + 120, 176);
+				KKMenu::AddRectFilled(dl, P(x0, 146), P(x0 + 120, 176), on ? Cl(214, 70, 130, 1.0f) : (hov ? Cl(110, 40, 70, 0.95f) : Cl(60, 24, 40, 0.9f)));
+				KKMenu::AddRect(dl, P(x0, 146), P(x0 + 120, 176), Cl(230, 190, 120, 0.9f), 2.0f * s);
+				TextC(dl, 16 * s, P(x0 + 60, 161), Cl(255, 240, 235, 1.0f), t == 0 ? "種の標本棚" : "乳の棚");
+				if (hov && click && !on) {
+					g_tab = t;
+					g_sel = -1;
+					g_page = 0;
+					g_msg.clear();
+					Refresh();
+				}
+			}
+			// numbers
+			{
+				std::string lab[4], val[4];
+				if (g_tab == 0) {
+					int bottles = 0, poured = 0, best = 0;
+					RE::FormID who = 0;
+					for (auto& it : g_items) bottles += it.count;
+					for (auto& [k, v] : g_poured) {
+						poured += v;
+						if (v > best) { best = v; who = k; }
+					}
+					lab[0] = "集めた瓶", val[0] = std::format("{} 本", bottles);
+					lab[1] = "種の主", val[1] = std::format("{} 人", g_items.size());
+					lab[2] = "胎に注いだ", val[2] = std::format("{} 本", poured);
+					lab[3] = "いちばん注いだ種", val[3] = who ? ManName(who) : "―";
+				} else {
+					int have = 0, best = 0;
+					RE::FormID who = 0;
+					for (auto& it : g_items) have += it.count;
+					for (auto& [k, v] : g_got) if (v > best) { best = v; who = k; }
+					lab[0] = "搾った瓶", val[0] = std::format("{} 本", g_made);
+					lab[1] = "贈った瓶", val[1] = std::format("{} 本", g_given);
+					lab[2] = "いま持っている", val[2] = std::format("{} 本", have);
+					lab[3] = "いちばんの乳好き", val[3] = who ? ManName(who) : "―";
+				}
+				for (int i = 0; i < 4; ++i) {
+					const float cx = 542.0f + i * 204.0f;
+					TextC(dl, 15 * s, P(cx, 44), Cl(255, 215, 232, 1.0f), lab[i].c_str());
+					TextC(dl, 26 * s, P(cx, 82), Cl(255, 238, 200, 1.0f), val[i].c_str());
+				}
+			}
+			// the shelves
+			const int n = static_cast<int>(g_items.size());
+			static const float kBase[] = { 354.0f, 514.0f, 674.0f };
+			if (n == 0) {
+				TextC(dl, 20 * s, P(422, 440), Cl(255, 220, 232, 0.85f), g_tab == 0 ? "まだ、集めた種の瓶がない" : "まだ、搾った乳の瓶がない");
+			}
+			for (int i = 0; i < 15; ++i) {
+				const int idx = g_page * 15 + i;
+				if (idx >= n) break;
+				const auto& it = g_items[idx];
+				const float cx = 120.0f + 151.0f * (i % 5), base = kBase[i / 5];
+				const bool  hov = In(cx - 50, base - 130, cx + 50, base + 14), sel = idx == g_sel;
+				if (sel || hov) KKMenu::AddCircleFilled(dl, P(cx, base - 60), (sel ? 70.0f : 58.0f) * s, Cl(255, 150, 200, sel ? 0.32f : 0.16f), 40);
+				const wchar_t* tn = g_tab == 0 ? (it.tier >= 100 ? L"dna_100.png" : it.tier >= 50 ? L"dna_50.png" : L"dna_30.png") : kMilkTex[it.kind];
+				if (auto t = Tex(tn)) KKMenu::AddImage(dl, t, P(cx - 40, base - 133), P(cx + 40, base), 0xFFFFFFFF);
+				if (it.count > 1) {
+					KKMenu::AddCircleFilled(dl, P(cx + 34, base - 118), 13 * s, Cl(176, 40, 100, 1.0f), 24);
+					TextC(dl, 13 * s, P(cx + 34, base - 118), Cl(255, 255, 255, 1.0f), std::format("{}", it.count).c_str());
+				}
+				TextC(dl, 13 * s, P(cx, base + 2), Cl(255, 232, 190, 1.0f), it.name.c_str());
+				if (hov && click) {
+					g_sel = sel ? -1 : idx;
+					g_msg.clear();
+				}
+			}
+			const int pages = (n + 14) / 15;
+			if (pages > 1) {
+				if (g_page > 0 && Btn(48, 420, 78, 460, "◀", true)) { --g_page; g_sel = -1; }
+				if (g_page < pages - 1 && Btn(766, 420, 796, 460, "▶", true)) { ++g_page; g_sel = -1; }
+				TextC(dl, 13 * s, P(422, 694), Cl(255, 220, 200, 0.9f), std::format("{} / {}", g_page + 1, pages).c_str());
+			}
+			// the detail panel
+			const auto INK = Cl(70, 14, 40, 1.0f), SUB = Cl(150, 100, 60, 1.0f), HOT = Cl(194, 48, 111, 1.0f);
+			if (g_sel >= 0 && g_sel < n) {
+				const auto& it = g_items[g_sel];
+				TextC(dl, 24 * s, P(1048, 168), HOT, (g_tab == 0 ? std::format("～ {}の種 ～", it.name) : std::format("～ {} ～", it.name)).c_str());
+				KKMenu::AddCircleFilled(dl, P(1048, 300), 92 * s, Cl(255, 170, 200, 0.28f), 48);
+				const wchar_t* tn = g_tab == 0 ? (it.tier >= 100 ? L"dna_100.png" : it.tier >= 50 ? L"dna_50.png" : L"dna_30.png") : kMilkTex[it.kind];
+				if (auto t = Tex(tn)) KKMenu::AddImage(dl, t, P(988, 196), P(1108, 396), 0xFFFFFFFF);
+				std::vector<std::pair<std::string, std::string>> rows;
+				if (g_tab == 0) {
+					const char* thick = it.tier >= 100 ? "濃い" : it.tier >= 50 ? "ふつう" : "うすい";
+					const float ago = static_cast<float>(GameDays()) - it.day;
+					rows = { { "種族", it.race.empty() ? "―" : it.race }, { "濃さ", std::format("{}%（{}）", it.tier, thick) },
+						{ "集めたのは", it.day > 0 ? (ago < 1.0f ? std::string("きょう") : std::format("{:.0f}日前", ago)) : std::string("―") },
+						{ "持っている", std::format("{} 本", it.count) }, { "胎に注いだ", std::format("{} 本", g_poured.count(it.owner) ? g_poured[it.owner] : 0) } };
+				} else {
+					rows = { { "味", kMilkTaste[it.kind] }, { "できるとき", kMilkWhen[it.kind] }, { "持っている", std::format("{} 本", it.count) },
+						{ "飲むと", "スタミナが少し戻る" }, { "贈ると", "母乳好きの男が喜ぶ" } };
+				}
+				for (std::size_t r = 0; r < rows.size(); ++r) {
+					const float y = 418.0f + r * 30.0f;
+					KKMenu::AddText(dl, 15 * s, P(872, y), SUB, rows[r].first.c_str());
+					KKMenu::AddText(dl, 17 * s, P(980, y - 1), INK, rows[r].second.c_str());
+					KKMenu::AddLine(dl, P(872, y + 24), P(1224, y + 24), Cl(201, 160, 90, 0.35f), 1.0f * s);
+				}
+				if (g_tab == 0) {
+					if (Btn(898, 580, 1198, 620, "♥ 胎に注ぐ ♥", true)) Pour(it);
+				} else {
+					auto him = Him();
+					const std::string lab = him ? std::format("{}に贈る", him->GetDisplayFullName() ? him->GetDisplayFullName() : "彼") : std::string("贈る相手がいない（話しかけてから）");
+					if (Btn(898, 580, 1198, 620, lab.c_str(), him != nullptr)) Give(it);
+				}
+			} else {
+				TextC(dl, 18 * s, P(1048, 300), SUB, "瓶を選ぶと、ここに詳しく出る");
+				if (g_tab == 1) {
+					TextC(dl, 15 * s, P(1048, 340), SUB, "空の小瓶で、乳を搾って瓶にできる");
+					TextC(dl, 15 * s, P(1048, 366), SUB, "味は、搾ったときの体の具合で変わる");
+				}
+			}
+			if (g_tab == 1) {
+				auto        pc = RE::PlayerCharacter::GetSingleton();
+				auto        vial = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kEmptyVial));
+				const int   vials = pc && vial ? CountOf(pc, vial) : 0;
+				const bool  can = Lact::On() && Lact::Full() >= 0.3f && vials > 0;
+				const std::string lab = std::format("乳を搾る（空の小瓶 {}本）", vials);
+				if (Btn(898, 532, 1198, 572, lab.c_str(), can)) Milk();
+			}
+			if (!g_msg.empty()) TextC(dl, 14 * s, P(1048, 640), HOT, g_msg.c_str());
+			if (Btn(988, 656, 1108, 688, "閉じる", true)) Close();
+			KKMenu::End();
+		}
+		void Toggle()
+		{
+			if (!g_win) return;
+			const bool open = !g_win->load();
+			if (open) {
+				g_sel = -1;
+				g_page = 0;
+				g_msg.clear();
+				Refresh();
+			}
+			g_win->store(open);
+		}
+		void Init()
+		{
+			if (KKMenu::Installed()) {
+				g_win = KKMenu::AddWindow(Render);
+				if (g_win) g_win->store(false);
+			}
+		}
+		void __stdcall Menu()
+		{
+			if (KKMenu::Button("種の標本棚・乳の棚を開く")) Toggle();
+			KKMenu::TextWrapped("集めた種の瓶を眺めて胎に注いだり、空の小瓶で母乳を搾って瓶にしたりできる。MCM の「標本棚のキー」でも開ける。");
+		}
+	}
+	void ShelfToggle() { Shelf::Toggle(); }
+
+	// 0.18.42: hand-lettered onomatopoeia at the place on her body where the sound happens (bottom, breasts, hips), joined to it
+	// by a dotted line, never over the bodies. Positions are worked out on the game thread (every 50 ms) and only drawn by the HUD.
+	namespace Sfx
+	{
+		enum Node : int { kButt, kBreast, kPelvis };
+		struct Live
+		{
+			std::wstring tex;
+			int          node = kPelvis, style = 0;  // 0 pop, 1 shake, 2 bounce, 3 drip
+			float        born = 0.0f, life = 2.4f, side = 1.0f, lift = 0.0f;
+			float        ax = -1.0f, ay = -1.0f;    // anchor on screen (0..1), -1 = not on screen
+		};
+		std::mutex        g_lock;
+		std::vector<Live> g_live;
+		std::atomic<float> g_clock{ 0.0f };
+		std::mt19937      g_rng{ std::random_device{}() };
+		float             g_next[6] = { 0, 0, 0, 0, 0, 0 };
+		template <class C>
+		auto& Cam(C* c)
+		{
+			if constexpr (requires { c->GetRuntimeData(); }) return c->GetRuntimeData(); else return *c;
+		}
+		RE::NiAVObject* NodeOf(RE::NiAVObject* root, int a_node, RE::NiPoint3& a_out)
+		{
+			static const char* kL[] = { "NPC L Butt", "NPC L Breast", "NPC Pelvis [Pelv]" };
+			static const char* kR[] = { "NPC R Butt", "NPC R Breast", "NPC Pelvis [Pelv]" };
+			auto l = root->GetObjectByName(kL[a_node]);
+			auto r = root->GetObjectByName(kR[a_node]);
+			if (!l && !r) {
+				l = root->GetObjectByName("NPC Pelvis [Pelv]");
+				if (!l) return nullptr;
+			}
+			if (l && r) a_out = (l->world.translate + r->world.translate) * 0.5f;
+			else a_out = (l ? l : r)->world.translate;
+			return l ? l : r;
+		}
+		void Spawn(const wchar_t* a_tex, int a_node, int a_style)
+		{
+			if (!g_settings.sfx) return;
+			std::scoped_lock l(g_lock);
+			while (g_live.size() >= 3) g_live.erase(g_live.begin());
+			for (auto& x : g_live) {
+				if (x.tex == a_tex && g_clock.load() - x.born < 1.0f) return;  // the same word at most once a second
+			}
+			Live x;
+			x.tex = a_tex;
+			x.node = a_node;
+			x.style = a_style;
+			x.born = g_clock.load();
+			x.side = (g_rng() & 1) ? 1.0f : -1.0f;
+			x.lift = std::uniform_real_distribution<float>(-0.4f, 0.6f)(g_rng);
+			g_live.push_back(x);
+		}
+		void Update(float a_dt)  // game thread, every 50 ms: where the anchors are on screen
+		{
+			g_clock = g_clock.load() + a_dt;
+			Womb::g_popArt = g_settings.popArt;
+			std::scoped_lock l(g_lock);
+			if (g_live.empty()) return;
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			auto root = pc ? pc->Get3D() : nullptr;
+			auto cam = RE::Main::WorldRootCamera();
+			for (auto& x : g_live) {
+				x.ax = x.ay = -1.0f;
+				RE::NiPoint3 w;
+				if (!root || !cam || !g_settings.sfxAtBody || !NodeOf(root, x.node, w)) continue;
+				float sx = 0, sy = 0, sz = 0;
+				auto& rd = Cam(cam);
+				if (RE::NiCamera::WorldPtToScreenPt3(rd.worldToCam, rd.port, w, sx, sy, sz, 1e-5f) && sz > 0.0f && sx > 0.03f && sx < 0.97f && sy > 0.05f && sy < 0.95f) {
+					x.ax = sx;
+					x.ay = 1.0f - sy;
+				}
+			}
+		}
+		void Tick()  // once a second: what is happening in her scene
+		{
+			const auto  fl = Body::g_sceneFlags.load();
+			const bool  spank = Spank::g_act[Spank::kButt].load(), grope = Spank::g_act[Spank::kGrope].load(), suck = Spank::g_act[Spank::kSuck].load();
+			const bool  milk = Spank::g_act[Spank::kMilk].load();
+			const bool  sex = (fl & (Body::kVag | Body::kAnal)) != 0;
+			if (!g_settings.sfx || (!fl && !spank && !grope && !suck)) return;
+			const float t = g_clock.load();
+			auto R = [](float a, float b) { return std::uniform_real_distribution<float>(a, b)(g_rng); };
+			auto Due = [&](int i, float a, float b) {
+				if (t < g_next[i]) return false;
+				g_next[i] = t + R(a, b);
+				return true;
+			};
+			if (spank && Due(0, 3.0f, 5.0f)) Spawn(g_rng() & 1 ? L"pashin.png" : L"pechin.png", kButt, 1);
+			if (grope && Due(1, 5.0f, 8.0f)) Spawn(g_rng() & 1 ? L"munyu.png" : L"momi.png", kBreast, 0);
+			if (suck && Due(2, 5.0f, 8.0f)) Spawn(g_rng() & 1 ? L"chupa.png" : L"chu.png", kBreast, 0);
+			if (sex && Due(3, 4.0f, 7.0f)) {
+				const int k = static_cast<int>(g_rng() % 3);
+				Spawn(k == 0 ? L"pan.png" : k == 1 ? L"guchu.png" : L"zuchu.png", (fl & Body::kAnal) ? kButt : kPelvis, k == 0 ? 1 : 0);
+			}
+			if (sex && Due(4, 9.0f, 14.0f)) Spawn(g_rng() & 1 ? L"purun.png" : L"tayun.png", kBreast, 2);
+			if (milk && Due(5, 6.0f, 10.0f)) Spawn(g_rng() & 1 ? L"toro.png" : L"pyu.png", kBreast, 3);
+		}
+		void Climax() { Spawn(L"biku.png", kPelvis, 1); }
+		void Test()
+		{
+			Spawn(L"pashin.png", kButt, 1);
+			Later(0.9f, [] { Spawn(L"purun.png", kBreast, 2); });
+			Later(1.8f, [] { Spawn(L"toro.png", kBreast, 3); });
+		}
+
+		inline void __stdcall Hud()
+		{
+			std::vector<Live> v;
+			{
+				std::scoped_lock l(g_lock);
+				const float now = g_clock.load();
+				std::erase_if(g_live, [now](const Live& x) { return now - x.born > x.life; });
+				v = g_live;
+			}
+			if (v.empty()) return;
+			auto       dl = KKMenu::ForegroundDrawList();
+			const auto vp = KKMenu::MainViewportSize();
+			if (!dl || vp.x <= 0) return;
+			const float s = vp.y / 1080.0f * std::clamp(g_settings.hudScale, 0.5f, 2.0f);
+			const float now = g_clock.load();
+			const auto  dir = Womb::SfxDir();
+			int         i = 0;
+			for (auto& x : v) {
+				const float k = now - x.born;
+				void*       tex = BodyTex::Get(dir + x.tex);
+				if (!tex) continue;
+				int iw = 1, ih = 1;
+				BodyTex::Size(dir + x.tex, iw, ih);
+				const float in = std::clamp(k / 0.16f, 0.0f, 1.0f);
+				float       sc = in < 1.0f ? 0.5f + 0.7f * in : 1.0f + 0.18f * std::exp(-8.0f * (k - 0.16f)) * std::cos(16.0f * (k - 0.16f));
+				const float a = std::clamp((x.life - k) / 0.6f, 0.0f, 1.0f) * std::clamp(k / 0.06f, 0.0f, 1.0f);
+				float       jx = 0, jy = 0;
+				if (x.style == 1 && k < 0.3f) jx = std::sin(k * 90.0f) * 6.0f * s * (1.0f - k / 0.3f);                            // shake
+				if (x.style == 2) jy = std::sin(k * 14.0f) * 7.0f * s * std::exp(-1.2f * k), sc *= 1.0f + 0.05f * std::sin(k * 14.0f);  // bounce
+				if (x.style == 3) jy = k * 10.0f * s;                                                                              // drip
+				const float h = 120.0f * s * sc, w = h * static_cast<float>(iw) / static_cast<float>(std::max(ih, 1));
+				float       cx, cy;
+				const bool  anchored = x.ax >= 0.0f;
+				if (anchored) {  // beside the spot, out to one side, never on it
+					const float axp = x.ax * vp.x, ayp = x.ay * vp.y;
+					cx = axp + x.side * (170.0f * s + w * 0.35f);
+					cy = ayp - (60.0f + 60.0f * x.lift) * s - k * 14.0f * s;
+					if (cx - w * 0.5f < 10.0f || cx + w * 0.5f > vp.x - 10.0f) cx = axp - x.side * (170.0f * s + w * 0.35f);
+					for (int d = 1; d <= 6; ++d) {
+						const float f = d / 7.0f;
+						KKMenu::AddCircleFilled(dl, KKMenu::ImVec2{ axp + (cx - axp) * f * 0.8f, ayp + (cy - ayp) * f * 0.8f }, 2.2f * s, Womb::Col(255, 225, 240, 0.75f * a), 8);
+					}
+					KKMenu::AddCircle(dl, KKMenu::ImVec2{ axp, ayp }, 7.0f * s, Womb::Col(255, 255, 255, 0.8f * a), 2.0f * s, 16);
+				} else {  // the right side, like the other pops
+					cx = vp.x * 0.78f;
+					cy = vp.y * (0.30f + 0.13f * static_cast<float>(i)) - k * 14.0f * s;
+				}
+				cx += jx;
+				cy += jy;
+				KKMenu::AddImage(dl, tex, KKMenu::ImVec2{ cx - w * 0.5f, cy - h * 0.5f }, KKMenu::ImVec2{ cx + w * 0.5f, cy + h * 0.5f }, Womb::Col(255, 255, 255, a));
+				++i;
+			}
+		}
+	}
+
 	namespace Bite
 	{
 		std::atomic<RE::FormID> g_him{ 0 };
@@ -12303,6 +12899,10 @@ namespace
 			case 14:
 				Notify(std::format("今の格好の段階：{}（0ふつう 1可愛い 2色っぽい 3ビキニ・半裸 4下着だけ 5裸）", Allure::Level()));
 				break;
+			case 16:
+				Sfx::Test();
+				Womb::Pop("孕", "！！", Womb::Col(255, 110, 170, 1.0f));
+				break;
 			case 15: {  // 0.18.42: the marks, at once, with her voice
 				auto pc = RE::PlayerCharacter::GetSingleton();
 				Spank::Hit(Spank::kButt, 0.7f);
@@ -12548,15 +13148,18 @@ namespace
 				KKMenu::RegisterHudElement(Video::Draw);
 				KKMenu::RegisterHudElement(Womb::Hud);
 				KKMenu::RegisterHudElement(Shime::Hud);
+				KKMenu::RegisterHudElement(Sfx::Hud);
 				KKMenu::AddSectionItem("BF Heredity/体の記録", Shime::Record);
 				KKMenu::AddSectionItem("BF Heredity/セレスティーヌの装い", CelLook::Menu);
 				KKMenu::AddSectionItem("BF Heredity/小瓶を隠す", Stash::Menu);
+				KKMenu::AddSectionItem("BF Heredity/種の標本棚・乳の棚", Shelf::Menu);
 				Body::Init();
+				Shelf::Init();
 			}
 			std::thread([] {
 				for (;;) {
 					std::this_thread::sleep_for(50ms);
-					SKSE::GetTaskInterface()->AddTask([] { Cutin::Poll(); FetusPose(); Shime::Tick(0.05f); });
+					SKSE::GetTaskInterface()->AddTask([] { Cutin::Poll(); FetusPose(); Shime::Tick(0.05f); Sfx::Update(0.05f); });
 				}
 			}).detach();
 			BuildSlots();
@@ -12606,6 +13209,7 @@ namespace
 				LeakStop();  // the faction lives in the save; never come back stuck in the leaking walk
 				Stash::Load();
 				Spank::Load();
+				Shelf::Load();
 				Lact::Load();
 				LoadSettings(false);
 				g_previewRef = 0;  // a try-on child in that save is removed by the pool scan (by its name)

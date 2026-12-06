@@ -514,6 +514,23 @@ namespace Womb
 		}
 	}
 
+	inline std::atomic_bool g_popArt{ true };  // 0.18.42: hand-lettered pops
+	inline std::wstring SfxDir() { return (std::filesystem::current_path() / L"Data" / L"SKSE" / L"Plugins" / L"BFHeredity" / L"sfx").wstring() + L"\\"; }
+	inline std::wstring PopPath(const std::string& a_glyph)
+	{
+		const auto* u = reinterpret_cast<const unsigned char*>(a_glyph.c_str());
+		std::uint32_t cp = 0;
+		if (u[0] >= 0xE0 && u[0] < 0xF0 && u[1] && u[2]) cp = ((u[0] & 0x0F) << 12) | ((u[1] & 0x3F) << 6) | (u[2] & 0x3F);
+		if (!cp) return {};
+		wchar_t buf[16];
+		std::swprintf(buf, 16, L"g%X.png", cp);
+		return SfxDir() + buf;
+	}
+	inline void* PopTex(const std::string& a_glyph)
+	{
+		const auto p = PopPath(a_glyph);
+		return p.empty() ? nullptr : BodyTex::Get(p);
+	}
 	inline void DrawPops(void* dl, KKMenu::ImVec2 vp, float dt)
 	{
 		std::scoped_lock l(g_lock);
@@ -538,6 +555,29 @@ namespace Womb
 			// a soft burst behind
 			KKMenu::AddCircleFilled(dl, V(cx + big * 0.45f, cy + big * 0.5f), big * (0.75f + 0.35f * in), rgb | A(0.18f * (1.0f - std::clamp(k / 0.9f, 0.0f, 1.0f)) + 0.06f), 40);
 			KKMenu::AddCircle(dl, V(cx + big * 0.45f, cy + big * 0.5f), big * (0.6f + 1.1f * std::clamp(k / 0.5f, 0.0f, 1.0f)), rgb | A(0.55f * (1.0f - std::clamp(k / 0.5f, 0.0f, 1.0f))), 3.0f * s, 40);
+			// 0.18.42: the hand-lettered sprite of the glyph (sfx/g<codepoint>.png), else the plain text as before
+			if (void* tex = g_popArt.load() ? PopTex(it->glyph) : nullptr) {
+				int iw = 1, ih = 1;
+				BodyTex::Size(PopPath(it->glyph), iw, ih);
+				const float h = big * 1.45f, w = h * static_cast<float>(iw) / static_cast<float>(std::max(ih, 1));
+				KKMenu::AddImage(dl, tex, V(cx - w * 0.12f, cy - h * 0.18f), V(cx - w * 0.12f + w, cy - h * 0.18f + h), 0x00FFFFFFu | A(1.0f));
+				if (!it->plus.empty() && k > 0.12f) {
+					const float pk = std::clamp((k - 0.12f) / 0.15f, 0.0f, 1.0f);
+					const bool  bang = it->plus.find("！") != std::string::npos;
+					const std::wstring pp = SfxDir() + (bang ? L"bang.png" : L"plus.png");
+					if (void* pt = BodyTex::Get(pp)) {
+						int n = 0;
+						for (auto c = reinterpret_cast<const unsigned char*>(it->plus.c_str()); *c; ++c) n += (*c & 0xC0) != 0x80;
+						const float ps = smallSz * 1.1f;
+						for (int j = 0; j < n; ++j) {
+							const float qx = cx - w * 0.12f + w * 0.92f + j * ps * 0.62f, qy = cy + big * 0.28f - (1.0f - pk) * 14.0f * s - (j % 2) * 6.0f * s;
+							KKMenu::AddImage(dl, pt, V(qx, qy), V(qx + ps, qy + ps), rgb | A(pk));
+						}
+					}
+				}
+				++it;
+				continue;
+			}
 			// the character: a dark outline, a glow, then the colour
 			const KKMenu::ImVec2 p = V(cx, cy);
 			for (int ox = -1; ox <= 1; ++ox) {
