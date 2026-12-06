@@ -13403,179 +13403,178 @@ namespace
 				Img(ManFace(m.id), 1498, 88, 1752, 356);  // 0.18.53: his face, once photographed
 				TC(317, 100, 34, RIB, std::format("あなたと{}との", m.name));
 				TC(317, 208, 16, SUB, std::format("— Breeding Record  No.{:02} —", g_page));
-				// 0.18.53: the tabs of his page (系譜 / ルート / 記録の年表 / 回想 / 相性), as in the 血統の書 prototype
-				{
-					static const char* kTab[] = { "系譜", "ルート", "記録の年表", "回想", "相性" };
-					for (int t = 0; t < 5; ++t) {
-						const float x0 = 640.0f + t * 226.0f, x1 = x0 + 214.0f;
-						const bool  sel = g_tab == t, hov = In(x0, 4, x1, 54);
-						KKMenu::AddRectFilled(dl, P(x0, 4), P(x1, 54), sel ? Cl(214, 62, 128, 1.0f) : hov ? Cl(90, 30, 60, 0.98f) : Cl(40, 14, 30, 0.95f));
-						KKMenu::AddRect(dl, P(x0, 4), P(x1, 54), Cl(232, 189, 106, 1.0f), 2.0f * s);
-						TC((x0 + x1) * 0.5f, 29, 22, sel ? Cl(255, 255, 255, 1.0f) : Cl(255, 215, 232, 1.0f), kTab[t]);
-						if (hov && click && g_tab != t) g_tab = t, g_memo = -1;
+				// 0.18.53: the tabs of his page, drawn from the same painted art as the 血統の書 prototype (ft/mkgame.py):
+				// a full page per tab and the pieces that change (route steps, photos, titles...) swapped by what they have lived.
+				const wchar_t* th = kTheme[m.theme];
+				auto Sp = [&](const std::wstring& name, float x, float y, float w, float h) { return Img((dir / std::format(L"{}_{}.png", name, th)).wstring(), x, y, x + w, y + h); };
+				auto Num = [&](const wchar_t* pre, float x, float y, const std::string& v, float adv, float w, float h) {
+					for (char c : v) {
+						const std::wstring k = c == '/' ? L"sl" : c == '%' ? L"pc" : std::wstring(1, static_cast<wchar_t>(c));
+						Sp(std::wstring(pre) + k, x, y, w, h);
+						x += adv;
 					}
-				}
-				const auto GOLD = Cl(232, 189, 106, 1.0f), PINK = Cl(255, 215, 232, 1.0f), WHITE = Cl(255, 255, 255, 1.0f), DEEP = Cl(214, 62, 128, 1.0f);
+				};
 				const auto* cnt = Chron::C(m.id, false);
-				auto Panel = [&]() {
-					KKMenu::AddRectFilled(dl, P(548, 70), P(1784, 1218), Cl(16, 38, 24, 0.985f));
-					KKMenu::AddRect(dl, P(548, 70), P(1784, 1218), GOLD, 3.0f * s);
-					KKMenu::AddRect(dl, P(558, 80), P(1774, 1208), Cl(255, 242, 200, 0.6f), 1.0f * s);
-				};
-				auto Heading = [&](const std::string& a, const std::string& b) {
-					TC(1166, 122, 36, Cl(255, 236, 190, 1.0f), a);
-					TC(1166, 168, 17, GOLD, b);
-					KKMenu::AddLine(dl, P(900, 192), P(1432, 192), GOLD, 1.5f * s);
-					TC(1166, 192, 14, GOLD, "◆");
-				};
+				const int   kidsN = static_cast<int>(m.kids.size());
+				const int   scenes = cnt ? cnt->scenes : 0;
+				const int   milkN = m.milk + (cnt ? cnt->milk : 0);
+				const int   concN = std::max(Chron::Count(m.id, Chron::kConceive), kidsN + (m.carrying ? 1 : 0));
+				const int   score = scenes + (cnt ? cnt->inside : 0) + concN * 3 + kidsN * 3 + std::min(milkN, 10);
+				static const int kLvAt[] = { 0, 3, 8, 15, 25 };
+				int lv = 1;
+				for (int i = 4; i >= 0; --i) if (score >= kLvAt[i]) { lv = i + 1; break; }
+				const float lvFrac = lv >= 5 ? 1.0f : static_cast<float>(score - kLvAt[lv - 1]) / static_cast<float>(kLvAt[lv] - kLvAt[lv - 1]);
+				const auto  INKC = Cl(59, 12, 34, 1.0f), SUBC = Cl(154, 107, 60, 1.0f), RIBC = Cl(122, 31, 69, 1.0f), ACCC = Cl(194, 48, 111, 1.0f), CREAM = Cl(255, 236, 190, 1.0f);
 				std::vector<const Chron::Ev*> evs;
 				for (auto& e : Chron::g_ev) if (e.man == m.id) evs.push_back(&e);
-				if (g_tab == 1) {  // ルート: the steps of their bond
-					Panel();
-					struct Step { const char* name; bool on; };
-					const auto  kn = Stud::Find(m.id, false);
-					int marks = 0;
-					if (kn) for (int b = 8; b < 16; ++b) marks += (kn->pad >> b) & 1;
-					const Step  st[] = { { "出会い", true }, { "はじめての逢瀬", Chron::Has(m.id, Chron::kMeet) },
-						{ "初めての夜", Chron::Has(m.id, Chron::kFront) || Chron::Has(m.id, Chron::kAnal) }, { "弱点を知る", kn && (kn->mask || kn->tier != 0xFF) },
-						{ "中に注がれる", Chron::Has(m.id, Chron::kInside) || Chron::Has(m.id, Chron::kPour) }, { "受精", Chron::Has(m.id, Chron::kConceive) || !m.kids.empty() || m.carrying },
-						{ "出産", !m.kids.empty() }, { "二人目の子", m.kids.size() >= 2 }, { "契りの証", marks >= 8 } };
-					int done = 0, next = -1;
-					for (int i = 0; i < 9; ++i) { if (st[i].on) ++done; else if (next < 0) next = i; }
-					Heading(std::format("ROUTE {:02} ・ {}", g_page, m.name), std::format("― 契りの道筋 ―　{} / 9", done));
-					const float px[] = { 760, 1166, 1572, 1572, 1166, 760, 760, 1166, 1572 }, py[] = { 340, 340, 340, 640, 640, 640, 940, 940, 940 };
-					for (int i = 0; i + 1 < 9; ++i) KKMenu::AddLine(dl, P(px[i], py[i]), P(px[i + 1], py[i + 1]), st[i + 1].on ? GOLD : Cl(120, 110, 90, 0.5f), 5.0f * s);
-					const float pulse = 0.5f + 0.5f * std::sin(RealSeconds() * 4.0f);
-					for (int i = 0; i < 9; ++i) {
-						const float r = i == 8 ? 80.0f : 62.0f;
-						if (st[i].on) {
-							KKMenu::AddCircleFilled(dl, P(px[i], py[i]), (r + 12) * s, Cl(255, 90, 160, 0.25f), 40);
-							KKMenu::AddCircleFilled(dl, P(px[i], py[i]), r * s, Cl(150, 24, 78, 1.0f), 40);
-							KKMenu::AddCircleFilled(dl, P(px[i], py[i] - r * 0.25f), r * 0.7f * s, Cl(214, 62, 128, 1.0f), 40);
-							KKMenu::AddCircle(dl, P(px[i], py[i]), r * s, GOLD, 4.0f * s, 40);
-							TC(px[i], py[i] - 6, i == 8 ? 52.0f : 40.0f, WHITE, "♥");
-						} else {
-							KKMenu::AddCircleFilled(dl, P(px[i], py[i]), r * s, Cl(30, 20, 28, 1.0f), 40);
-							KKMenu::AddCircle(dl, P(px[i], py[i]), r * s, i == next ? Cl(255, 150, 200, 0.5f + 0.5f * pulse) : Cl(110, 100, 105, 1.0f), (i == next ? 5.0f : 3.0f) * s, 40);
-							TC(px[i], py[i] - 4, 36, Cl(130, 120, 125, 1.0f), "？");
-							if (i == next) TC(px[i], py[i] - r - 22, 18, Cl(255, 150, 200, 0.6f + 0.4f * pulse), "NEXT");
-						}
-						TC(px[i], py[i] + r + 26, 21, st[i].on ? PINK : Cl(140, 130, 135, 1.0f), st[i].on || i == next ? st[i].name : "？？？");
+				std::stable_sort(evs.begin(), evs.end(), [](const Chron::Ev* a, const Chron::Ev* b) { return a->day < b->day; });
+				auto has = [&](std::uint8_t t) { return Chron::Has(m.id, t); };
+				static const std::uint8_t kMem[] = { Chron::kMeet, Chron::kFront, Chron::kOral, Chron::kBreast, Chron::kAnal, Chron::kInside, Chron::kConceive, Chron::kBirth, Chron::kMilk, Chron::kRaw, Chron::kPlug, Chron::kBelt };
+				bool memOn[12];
+				int  memOpen = 0;
+				for (int i = 0; i < 12; ++i) memOpen += memOn[i] = has(kMem[i]) || (kMem[i] == Chron::kBirth && kidsN) || (kMem[i] == Chron::kMilk && milkN) || (kMem[i] == Chron::kConceive && concN);
+				const bool ttl[] = { concN > 0, milkN > 0, has(Chron::kAnal), kidsN >= 1, scenes >= 10, kidsN >= 2, kidsN >= 3 };
+				int ttlN = 0;
+				for (bool b : ttl) ttlN += b;
+				auto Memo = [&](const std::string& head, const std::string& line, const std::string& date) {  // an ADV text box, typed out
+					const auto        gl = Glyphs(line);
+					const std::size_t shown = std::min<std::size_t>(gl.size(), static_cast<std::size_t>((RealSeconds() - g_memoAt) * 18.0f));
+					std::string       txt;
+					for (std::size_t i = 0; i < shown; ++i) txt += gl[i];
+					KKMenu::AddRectFilled(dl, P(60, 1060), P(1740, 1236), Cl(40, 8, 26, 0.96f));
+					KKMenu::AddRect(dl, P(60, 1060), P(1740, 1236), Cl(232, 189, 106, 1.0f), 3.0f * s);
+					KKMenu::AddRect(dl, P(68, 1068), P(1732, 1228), Cl(255, 242, 200, 0.6f), 1.0f * s);
+					KKMenu::AddRectFilled(dl, P(90, 1036), P(110 + 26.0f * Chars(head.c_str()) + 30, 1080), Cl(214, 62, 128, 1.0f));
+					KKMenu::AddRect(dl, P(90, 1036), P(110 + 26.0f * Chars(head.c_str()) + 30, 1080), Cl(255, 242, 200, 1.0f), 1.5f * s);
+					T(110, 1044, 24, Cl(255, 255, 255, 1.0f), head);
+					if (!date.empty()) T(1400, 1046, 16, Cl(232, 189, 106, 1.0f), date);
+					T(110, 1110, 30, Cl(255, 255, 255, 1.0f), txt);
+					if (shown >= gl.size()) TC(1700, 1206, 18, Cl(255, 242, 200, 0.5f + 0.5f * std::sin(RealSeconds() * 5.0f)), "▼");
+					if (In(60, 1060, 1740, 1236) && click && shown >= gl.size()) g_memo = -1;
+				};
+				auto DateFor = [&](std::uint8_t t) { for (auto* e : evs) if (e->type == t) return Chron::DateOf(e->day); return std::string(); };
+				if (g_tab == 1) {  // ルート ・ 契りの道筋
+					Img((dir / std::format(L"route_{}.jpg", th)).wstring(), 0, 0, 1800, 1300);
+					TC(328, 92, 30, RIBC, m.name + " ルート");
+					Sp(std::format(L"lv{}", lv), 700, 112, 190, 100);
+					Sp(std::format(L"lvt{}", lv), 870, 118, 520, 60);
+					if (lvFrac > 0.0f) KKMenu::AddRectGradient(dl, P(883, 181), P(883 + 814.0f * lvFrac, 197), Cl(255, 176, 206, 1.0f), Cl(224, 68, 127, 1.0f), Cl(224, 68, 127, 1.0f), Cl(255, 176, 206, 1.0f));
+					for (int i = 1; i < 5; ++i) Sp(std::format(L"hb_{}", lvFrac * 5.0f >= i || lv >= 5 ? 1 : 0), 880 + 820.0f * i / 5.0f - 26, 163, 52, 52);
+					if (lv < 5) {
+						const int left = std::max(1, kLvAt[lv] - score);
+						KKMenu::AddText(dl, 16 * s, P(1700 - 16.0f * 15, 146), Cl(255, 215, 232, 1.0f), std::format("次のレベルまで あと {}回の契り", left).c_str());
+					} else TC(1600, 154, 16, Cl(255, 215, 232, 1.0f), "これ以上ない、ふたりの仲");
+					const bool st[] = { true, has(Chron::kFront) || has(Chron::kAnal), has(Chron::kInside) || has(Chron::kPour), concN > 0, kidsN >= 1, milkN > 0 || has(Chron::kMilk),
+						concN >= 2, scenes >= 10, kidsN + (m.carrying ? 1 : 0) >= 3, lv >= 5 };
+					int next = -1;
+					for (int i = 0; i < 10; ++i) if (!st[i]) { next = i; break; }
+					static const float nx[] = { 150, 400, 650, 900, 400, 650, 900, 400, 650, 900 }, ny[] = { 420, 420, 420, 420, 640, 640, 640, 860, 860, 860 };
+					static const int   ea[] = { 0, 1, 2, 3, 2, 4, 5, 4, 6, 6, 7, 8 }, eb[] = { 1, 2, 3, 4, 5, 5, 6, 6, 7, 8, 9, 9 };
+					for (int e = 0; e < 12; ++e) {
+						const bool ok = st[eb[e]];
+						KKMenu::AddLine(dl, P(nx[ea[e]], ny[ea[e]]), P(nx[eb[e]], ny[eb[e]]), ok ? Cl(201, 160, 90, 1.0f) : Cl(217, 198, 182, 1.0f), (ok ? 6.0f : 3.0f) * s);
 					}
+					for (int k = 0; k < 10; ++k) Sp(std::format(L"rn{}_{}", k, st[k] ? 1 : k == next ? 2 : 0), nx[k] - 130, ny[k] - 120, 260, 200);
+					const bool ends[] = { lv >= 5, milkN >= 100, kidsN >= 5 };
+					for (int i = 0; i < 3; ++i) Sp(std::format(L"re{}_{}", i, ends[i] ? 1 : 0), 70.0f + i * 370.0f, 990, 372, 232);
+					static const char* kVoice[] = { "「……いい匂いがするな。お前は？」", "「力を抜け。俺に任せろ」", "「……全部、受け止めろ」", "「俺の子を、孕め」", "「甘い……もっと飲ませろ」", "「……よく頑張ったな」" };
+					static const char* kVoiceT[] = { "出会い", "初めての夜", "中に注がれて", "受精", "母乳", "出産" };
+					const bool vo[] = { st[0], st[1], st[2], st[3], st[5], st[4] };
+					for (int i = 0; i < 6; ++i) {
+						const float y = 356.0f + i * 72.0f;
+						Sp(std::format(L"rv{}_{}", i, vo[i] ? 1 : 0), 1290, y, 450, 60);
+						if (vo[i] && In(1290, y, 1740, y + 60) && click) g_memo = 100 + i, g_memoAt = RealSeconds();
+					}
+					bool face = std::filesystem::exists(ManFace(m.id));
+					const bool ex[] = { memOpen >= 4, face, lv >= 5, ends[0] || ends[1] || ends[2] };
+					for (int i = 0; i < 4; ++i) Sp(std::format(L"rx{}_{}", i, ex[i] ? 1 : 0), 1286, 926.0f + i * 76.0f, 442, 70);
+					if (g_memo >= 100 && g_memo < 106) Memo(m.name + "　" + kVoiceT[g_memo - 100], kVoice[g_memo - 100], {});
 				} else if (g_tab == 2) {  // 記録の年表
-					Panel();
-					Heading("記録の年表", std::format("― {}との日々 ―", m.name));
-					if (evs.empty()) TC(1166, 600, 24, PINK, "まだ、ふたりの記録はない");
-					std::stable_sort(evs.begin(), evs.end(), [](const Chron::Ev* a, const Chron::Ev* b) { return a->day < b->day; });
+					Img((dir / std::format(L"tl_{}.jpg", th)).wstring(), 0, 0, 1800, 1300);
+					TC(328, 92, 30, RIBC, m.name + "との日々");
+					T(700, 116, 40, CREAM, std::format("{} 件", evs.size()));
+					if (!evs.empty()) {
+						T(1030, 124, 22, CREAM, Chron::DateOf(evs.front()->day));
+						T(1360, 124, 22, CREAM, Chron::Title(evs.back()->type));
+					}
 					const std::size_t from = evs.size() > 7 ? evs.size() - 7 : 0;
-					KKMenu::AddLine(dl, P(640, 236), P(640, 1180), GOLD, 3.0f * s);
-					for (std::size_t i = from; i < evs.size(); ++i) {
-						const auto& e = *evs[i];
-						const float y = 226.0f + (i - from) * 136.0f;
-						KKMenu::AddRectFilled(dl, P(680, y), P(1740, y + 118), Cl(110, 20, 60, 0.55f));
-						KKMenu::AddRect(dl, P(680, y), P(1740, y + 118), Cl(232, 189, 106, 0.7f), 1.5f * s);
-						KKMenu::AddCircleFilled(dl, P(640, y + 59), 18 * s, DEEP, 20);
-						KKMenu::AddCircle(dl, P(640, y + 59), 18 * s, GOLD, 3.0f * s, 20);
-						TC(640, y + 58, 16, WHITE, "♥");
-						TC(750, y + 59, 44, Cl(255, 242, 200, 1.0f), std::format("{:02}", i + 1));
-						T(830, y + 14, 16, GOLD, Chron::DateOf(e.day));
-						std::string title = Chron::Title(e.type);
-						if (e.type == Chron::kBirth && e.n >= 1 && e.n <= static_cast<int>(m.kids.size())) title += "　" + m.kids[e.n - 1].name;
-						T(830, y + 40, 28, WHITE, title);
-						T(830, y + 82, 18, PINK, Chron::Line(e.type));
-						TC(1700, y + 58, 34, Cl(255, 120, 170, 1.0f), "♥");
-					}
-					if (from) TC(1166, 1196, 15, GOLD, std::format("ほかに {}件の古い記録", from));
-				} else if (g_tab == 3) {  // 回想: an album that fills as they live it
-					Panel();
-					static const std::uint8_t kCg[] = { Chron::kMeet, Chron::kFront, Chron::kOral, Chron::kBreast, Chron::kAnal, Chron::kInside,
-						Chron::kConceive, Chron::kBirth, Chron::kMilk, Chron::kRaw, Chron::kPlug, Chron::kBelt };
-					int open = 0;
-					for (auto t : kCg) open += Chron::Has(m.id, t) || (t == Chron::kBirth && !m.kids.empty());
-					Heading("回想", std::format("― 思い出のアルバム ―　{} / 12", open));
-					for (int i = 0; i < 12; ++i) {
-						const bool  on = Chron::Has(m.id, kCg[i]) || (kCg[i] == Chron::kBirth && !m.kids.empty());
-						const float x0 = 600.0f + (i % 4) * 292.0f, y0 = 230.0f + (i / 4) * 262.0f, x1 = x0 + 270.0f, y1 = y0 + 200.0f;
-						const bool  hov = on && In(x0, y0, x1, y1);
-						if (on) {
-							KKMenu::AddRectFilled(dl, P(x0, y0), P(x1, y1), Cl(110, 16, 56, 1.0f));
-							KKMenu::AddCircleFilled(dl, P(x0 + 135, y0 + 80), 72 * s, Cl(214, 62, 128, 0.55f), 40);
-							KKMenu::AddCircleFilled(dl, P(x0 + 112, y0 + 60), 30 * s, Cl(255, 170, 210, 0.45f), 30);
-							TC((x0 + x1) * 0.5f, y0 + 86, 56, Cl(255, 255, 255, hov ? 1.0f : 0.9f), "♥");
-							KKMenu::AddRectFilled(dl, P(x0, y1 - 46), P(x1, y1), Cl(0, 0, 0, 0.6f));
-							T(x0 + 14, y1 - 38, 21, WHITE, Chron::Title(kCg[i]));
-							if (hov && click) g_memo = i, g_memoAt = RealSeconds();
-						} else {
-							KKMenu::AddRectFilled(dl, P(x0, y0), P(x1, y1), Cl(26, 12, 20, 1.0f));
-							for (float d = 0; d < 470; d += 22) KKMenu::AddLine(dl, P(x0 + std::max(0.0f, d - 200.0f), y0 + std::min(200.0f, d)), P(x0 + std::min(270.0f, d), y0 + std::max(0.0f, d - 270.0f)), Cl(50, 30, 42, 1.0f), 6.0f * s);
-							TC((x0 + x1) * 0.5f, y0 + 80, 30, Cl(130, 120, 125, 1.0f), "？？？");
-							KKMenu::AddRectFilled(dl, P((x0 + x1) * 0.5f - 16, y0 + 112), P((x0 + x1) * 0.5f + 16, y0 + 136), Cl(120, 110, 118, 1.0f));
-							KKMenu::AddCircle(dl, P((x0 + x1) * 0.5f, y0 + 110), 11 * s, Cl(120, 110, 118, 1.0f), 4.0f * s, 16);
-							T(x0 + 14, y1 - 38, 21, Cl(130, 120, 125, 1.0f), "？？？");
+					for (int i = 0; i < 7; ++i) {
+						const float y = 282.0f + i * 132.0f;
+						const std::size_t k = from + i;
+						if (k >= evs.size()) {  // an empty line of the book: paper over it
+							const float t0 = (y - 256.0f) / 990.0f, t1 = (y + 120.0f - 256.0f) / 990.0f;
+							auto pc0 = Cl(255 - static_cast<int>(12 * t0), 250 - static_cast<int>(30 * t0), 243 - static_cast<int>(45 * t0), 1.0f);
+							auto pc1 = Cl(255 - static_cast<int>(12 * t1), 250 - static_cast<int>(30 * t1), 243 - static_cast<int>(45 * t1), 1.0f);
+							KKMenu::AddRectGradient(dl, P(96, y - 6), P(1712, y + 122), pc0, pc0, pc1, pc1);
+							if (i == 0 || k == evs.size()) KKMenu::AddLine(dl, P(120, y - 6), P(120, y + 122), Cl(232, 189, 106, 1.0f), 4.0f * s);
+							if (k == evs.size() && i == static_cast<int>(evs.size() - from)) TC(906, y + 56, 20, SUBC, evs.empty() ? "まだ、ふたりの記録はない" : "― ここから先は、まだ白紙 ―");
+							continue;
 						}
-						KKMenu::AddRect(dl, P(x0, y0), P(x1, y1), on ? GOLD : Cl(100, 90, 95, 1.0f), 2.0f * s);
-						T(x0 + 12, y0 + 8, 14, on ? Cl(255, 242, 200, 1.0f) : Cl(110, 100, 105, 1.0f), std::format("No.{:02}", i + 1));
+						const auto& e = *evs[k];
+						std::string title = Chron::Title(e.type);
+						if (e.type == Chron::kBirth && e.n >= 1 && e.n <= kidsN) title += "　" + m.kids[e.n - 1].name;
+						T(340, y + 14, 16, SUBC, Chron::DateOf(e.day));
+						T(340, y + 38, 28, INKC, title);
+						T(340, y + 80, 18, ACCC, Chron::Line(e.type));
 					}
-					if (g_memo >= 0 && g_memo < 12) {  // the memory, told like an ADV text box
-						const auto  t = kCg[g_memo];
-						std::string date;
-						for (auto* e : evs) if (e->type == t) { date = Chron::DateOf(e->day); break; }
-						const std::string full = std::string("「") + Chron::Line(t) + "」";
-						const auto  gl = Glyphs(full);
-						const std::size_t shown = std::min<std::size_t>(gl.size(), static_cast<std::size_t>((RealSeconds() - g_memoAt) * 18.0f));
-						std::string txt;
-						for (std::size_t i = 0; i < shown; ++i) txt += gl[i];
-						KKMenu::AddRectFilled(dl, P(600, 1020), P(1730, 1196), Cl(30, 8, 22, 0.96f));
-						KKMenu::AddRect(dl, P(600, 1020), P(1730, 1196), GOLD, 2.0f * s);
-						KKMenu::AddRectFilled(dl, P(626, 1000), P(626 + 30.0f * Chars(Chron::Title(t)) + 40, 1040), DEEP);
-						T(646, 1006, 24, WHITE, Chron::Title(t));
-						if (!date.empty()) T(1400, 1032, 16, GOLD, date);
-						T(640, 1070, 30, WHITE, txt);
-						if (shown >= gl.size()) TC(1700, 1170, 18, Cl(255, 242, 200, 0.5f + 0.5f * std::sin(RealSeconds() * 5.0f)), "▼");
-						if (In(600, 1020, 1730, 1196) && click && shown >= gl.size()) g_memo = -1;
+					if (from) TC(906, 1232, 16, Cl(255, 215, 232, 1.0f), std::format("全{}件のうち、新しい7件", evs.size()));
+				} else if (g_tab == 3) {  // 回想 ・ 思い出のアルバム (two pages of six photos)
+					Img((dir / std::format(L"gal_{}.jpg", th)).wstring(), 0, 0, 1800, 1300);
+					TC(370, 98, 34, RIBC, m.name + "との");
+					Num(L"dg_", 800, 126, std::format("{}/12", memOpen), 32, 60, 70);
+					Num(L"dg_", 1030, 126, std::to_string(memOpen), 32, 60, 70);
+					Num(L"dg_", 1260, 126, std::format("{}/7", ttlN), 32, 60, 70);
+					const int pct = (memOpen + ttlN) * 100 / 19;
+					Num(L"dg_", 1500, 124, std::format("{}%", pct), 32, 60, 70);
+					for (int i = 0; i < 5; ++i) Sp(std::format(L"hb_{}", pct >= (i + 1) * 20 ? 1 : 0), 1500.0f + i * 26.0f, 188, 26, 26);
+					static int s_gal = 0;
+					s_gal = std::clamp(s_gal, 0, 1);
+					for (int sl = 0; sl < 6; ++sl) {
+						const int   i = s_gal * 6 + sl;
+						const float gx = 60.0f + (sl % 3) * 378.0f, gy = 300.0f + (sl / 3) * 386.0f;
+						Sp(std::format(L"gc{}_{}", i, memOn[i] ? 1 : 0), gx - 20, gy - 30, 430, 396);
+						if (memOn[i] && In(gx, gy, gx + 370, gy + 326) && click) g_memo = i, g_memoAt = RealSeconds();
 					}
+					{  // the album's own page turn
+						const bool hl = In(70, 1232, 230, 1268), hr = In(980, 1232, 1170, 1268);
+						if (s_gal > 0) { TC(150, 1250, 18, Cl(255, 215, 232, hl ? 1.0f : 0.7f), "◀ 前の写真"); if (hl && click) s_gal = 0, g_memo = -1; }
+						if (s_gal < 1) { TC(1075, 1250, 18, Cl(255, 215, 232, hr ? 1.0f : 0.7f), "次の写真 ▶"); if (hr && click) s_gal = 1, g_memo = -1; }
+					}
+					for (int i = 0; i < 7; ++i) Sp(std::format(L"ga{}_{}", i, ttl[i] ? 1 : 0), 1240, 420.0f + i * 114.0f, 490, 110);
+					if (g_memo >= 0 && g_memo < 12) Memo(Chron::Title(kMem[g_memo]), std::string("「") + Chron::Line(kMem[g_memo]) + "」", DateFor(kMem[g_memo]));
 				} else if (g_tab == 4) {  // 相性
-					Panel();
-					Heading("二人の相性", m.name);
-					const int   conc = static_cast<int>(m.kids.size()) + (m.carrying ? 1 : 0);
-					const float vSex = std::min(1.0f, cnt ? (cnt->front + cnt->anal + cnt->oral) / 15.0f : 0.0f);
-					const float vConc = std::min(1.0f, conc / 3.0f);
-					const float vMilk = std::min(1.0f, (m.milk + (Chron::Has(m.id, Chron::kMilk) ? 1 : 0)) / 5.0f);
-					const float vLove = std::min(1.0f, cnt ? cnt->scenes / 10.0f : 0.0f);
-					const float vSeed = m.tier ? m.tier / 100.0f : (cnt && cnt->inside ? std::min(1.0f, 0.3f + cnt->inside / 10.0f) : 0.0f);
-					const char* lab[] = { "交わり", "受精", "母乳", "逢瀬", "種の濃さ" };
-					const float val[] = { vSex, vConc, vMilk, vLove, vSeed };
-					const float cx = 880, cy = 660, R = 300;
-					auto pt = [&](int i, float r) { const float a = i / 5.0f * 6.2831853f; return std::pair<float, float>{ cx + std::sin(a) * r, cy - std::cos(a) * r }; };
-					KKMenu::AddCircleFilled(dl, P(cx, cy), (R + 40) * s, Cl(214, 62, 128, 0.12f), 48);
-					for (float f : { 0.25f, 0.5f, 0.75f, 1.0f })
-						for (int i = 0; i < 5; ++i) { auto [ax, ay] = pt(i, R * f); auto [bx, by] = pt((i + 1) % 5, R * f); KKMenu::AddLine(dl, P(ax, ay), P(bx, by), Cl(232, 189, 106, 0.35f), 1.5f * s); }
+					Img((dir / std::format(L"aff_{}.jpg", th)).wstring(), 0, 0, 1800, 1300);
+					TC(328, 92, 30, RIBC, m.name + "と");
+					Sp(std::format(L"lv{}", lv), 700, 112, 190, 100);
+					Sp(std::format(L"lvt{}", lv), 1220, 112, 520, 60);
+					const float val[] = { std::min(1.0f, cnt ? (cnt->front + cnt->anal + cnt->oral) / 15.0f : 0.0f), std::min(1.0f, concN / 3.0f), std::min(1.0f, milkN / 5.0f),
+						std::min(1.0f, scenes / 10.0f), m.tier ? m.tier / 100.0f : (cnt && cnt->inside ? std::min(1.0f, 0.3f + cnt->inside / 10.0f) : 0.0f) };
+					const float cx = 468, cy = 740, R = 300;
+					auto pt = [&](int i, float r) { const float a = i / 5.0f * 6.2831853f; return V2{ cx + std::sin(a) * r, cy - std::cos(a) * r }; };
 					for (int i = 0; i < 5; ++i) {
-						auto [ax, ay] = pt(i, R);
-						KKMenu::AddLine(dl, P(cx, cy), P(ax, ay), Cl(232, 189, 106, 0.3f), 1.0f * s);
-						auto [lx, ly] = pt(i, R + 46);
-						TC(lx, ly, 22, PINK, lab[i]);
-						auto [p1x, p1y] = pt(i, R * std::max(0.04f, val[i]));
-						auto [p2x, p2y] = pt((i + 1) % 5, R * std::max(0.04f, val[(i + 1) % 5]));
-						KKMenu::AddTriangleFilled(dl, P(cx, cy), P(p1x, p1y), P(p2x, p2y), Cl(224, 68, 127, 0.55f));
-						KKMenu::AddLine(dl, P(p1x, p1y), P(p2x, p2y), Cl(255, 242, 200, 1.0f), 2.5f * s);
+						const V2 a = pt(i, R * std::max(0.04f, val[i])), b = pt((i + 1) % 5, R * std::max(0.04f, val[(i + 1) % 5]));
+						KKMenu::AddTriangleFilled(dl, P(cx, cy), P(a.x, a.y), P(b.x, b.y), Cl(224, 68, 127, 0.62f));
+						KKMenu::AddLine(dl, P(a.x, a.y), P(b.x, b.y), Cl(255, 242, 200, 1.0f), 2.5f * s);
 					}
-					KKMenu::AddRectFilled(dl, P(1260, 250), P(1740, 1150), Cl(255, 248, 240, 1.0f));
-					KKMenu::AddRect(dl, P(1260, 250), P(1740, 1150), GOLD, 2.0f * s);
-					TC(1500, 300, 30, Cl(59, 12, 34, 1.0f), "二人の相性");
-					TC(1500, 336, 14, Cl(201, 160, 90, 1.0f), "◆");
 					for (int i = 0; i < 5; ++i) {
-						const float y = 390.0f + i * 120.0f;
-						T(1300, y, 22, Cl(59, 12, 34, 1.0f), lab[i]);
-						TC(1690, y + 12, 22, Cl(155, 31, 82, 1.0f), std::format("{}", static_cast<int>(val[i] * 100.0f + 0.5f)));
-						KKMenu::AddRectFilled(dl, P(1300, y + 42), P(1700, y + 62), Cl(232, 210, 192, 1.0f));
-						KKMenu::AddRectFilled(dl, P(1300, y + 42), P(1300 + 400.0f * val[i], y + 62), Cl(224, 68, 127, 1.0f));
-						KKMenu::AddRectFilled(dl, P(1300, y + 42), P(1300 + 400.0f * val[i], y + 48), Cl(255, 156, 196, 1.0f));
+						const float y = 400.0f + i * 130.0f;
+						const int   v = static_cast<int>(val[i] * 100.0f + 0.5f);
+						const std::string vs = std::to_string(v);
+						Num(L"dr_", 1700.0f - 30.0f * vs.size(), y - 14, vs, 30, 48, 62);
+						if (val[i] > 0.0f) {
+							KKMenu::AddRectGradient(dl, P(1000, y + 48), P(1000 + 700.0f * val[i], y + 70), Cl(255, 156, 196, 1.0f), Cl(224, 68, 127, 1.0f), Cl(155, 31, 82, 1.0f), Cl(224, 68, 127, 1.0f));
+						}
 					}
-					int hearts = static_cast<int>((vSex + vConc + vMilk + vLove + vSeed) / 5.0f * 5.0f + 0.5f);
-					hearts = std::clamp(hearts, conc ? 2 : 1, 5);
-					for (int h = 0; h < 5; ++h) TC(1380.0f + h * 60.0f, 1060, 46, h < hearts ? Cl(224, 68, 127, 1.0f) : Cl(217, 192, 184, 1.0f), "♥");
-				} else {
+					int hearts = static_cast<int>((val[0] + val[1] + val[2] + val[3] + val[4]) + 0.5f);
+					hearts = std::clamp(hearts, concN ? 2 : 1, 5);
+					for (int h = 0; h < 5; ++h) Sp(std::format(L"hr_{}", h < hearts ? 1 : 0), 1180.0f + h * 66.0f, 1090, 60, 62);
+				}
+				for (int t = 0; t < 5; ++t) {  // the tabs, over the lace
+					const float x0 = 630.0f + t * 226.0f;
+					Sp(std::format(L"tab{}_{}", t, g_tab == t ? 1 : 0), x0, 0, 222, 56);
+					if (In(x0, 0, x0 + 222, 56) && click && g_tab != t) g_tab = t, g_memo = -1;
+				}
+				if (g_tab == 0) {
 				TC(1085, 112, 16, Cl(255, 243, 250, 1.0f), std::format("母 ・ {}", myRace));
 				TC(1085, 386, 28, Cl(255, 255, 255, 1.0f), "あなた");
 				TC(1625, 112, 16, Cl(255, 243, 250, 1.0f), std::format("父 ・ {}", m.race.empty() ? "？" : m.race));
