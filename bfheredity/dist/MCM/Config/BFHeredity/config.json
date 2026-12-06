@@ -356,6 +356,33 @@
           }
         },
         {
+          "id": "bSeductiveIdle:Scene",
+          "text": "色っぽい待機の動き",
+          "type": "toggle",
+          "help": "興奮が高いとき、または色っぽい格好（OSL Aroused で札を付けた服・ビキニ・下着だけ）のとき、立ち止まると腰に手を当てる・髪をかき上げる・火照って手であおぐなどの色っぽい待機になる（MO2 の『BFH Seductive Idles』と OAR が必要）。戦闘中・武器を構えているとき・忍び足のときは普段どおり",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "bOutfitFx:Scene",
+          "text": "格好への男の反応",
+          "type": "toggle",
+          "help": "色っぽい格好でいると、近くの男が振り返ってひと言かけてくる（大胆な格好ほど大胆に）。興奮も少し上がる。OStim の場面の始めにも、相手が服に触れるひと言を言う。服の札は OSL Aroused の MCM『Keywords』で付けられる（名前にビキニが入る鎧は札なしでも分かる）",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "bDangerCutin:Scene",
+          "text": "危険日のカットイン",
+          "type": "toggle",
+          "help": "排卵の時期に OStim の場面が始まると、『♥ 今日は危険日 ♥』の帯が入り、相手が孕ませを宣言するひと言を言う",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
           "id": "bTiredAfter:Scene",
           "text": "事後にへたり込む",
           "type": "toggle",
@@ -853,7 +880,9 @@
               "照準のNPCとの子供を見る（女の子）",
               "照準のNPCとの子供を見る（男の子）",
               "お試しの子供を消す",
-              "事後のへたり込み（SL Too Tired To Move）"
+              "事後のへたり込み（SL Too Tired To Move）",
+              "危険日のカットイン",
+              "今の格好の段階を調べる"
             ],
             "sourceType": "ModSettingInt"
           }
