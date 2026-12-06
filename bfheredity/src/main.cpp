@@ -1047,6 +1047,9 @@ namespace
 
 	void BodyToggle();
 	void QueueSnap(std::wstring a_path, float a_x0, float a_y0, float a_x1, float a_y1);  // 0.18.44: taken on the next frame
+	void PhotoStart(int a_kind);  // 0.18.46: free-angle photo of her (0 figure, 1 face, 2.. a body part)
+	bool PhotoKey(std::uint32_t a_code);
+	std::atomic_bool g_photoSeduce{ false };
 	void ShelfToggle();
 	void BookToggle();
 	void PreviewKey();
@@ -1062,6 +1065,9 @@ namespace
 					continue;
 				}
 				const auto code = b->GetIDCode();
+				if (PhotoKey(code)) {
+					continue;
+				}
 				if (g_settings.videoTestKey != 0 && code == g_settings.videoTestKey) {
 					static bool odd = false;  // each press: ovulation, conception, ovulation, ...
 					Video::Play((odd = !odd) ? L"ovulation" : L"conception");
@@ -7124,6 +7130,7 @@ namespace
 		bool g_picLoaded = false, g_picDirty = false;
 		std::atomic_bool g_reloadSnaps{ false };  // 0.18.44
 		void ShootParts();
+		void ShootOne(int a_part);
 		void Toggle();
 
 		std::string U8(const std::wstring& w)
@@ -7787,6 +7794,23 @@ namespace
 					g_pic[g_sel] = Pic{};
 					g_picDirty = true;
 				}
+				if (g_sel != kWomb) {  // 0.18.46: her own body, retaken - by the camera, or at any angle she likes
+					const int part = g_sel;
+					if (part != kBud) {
+						if (KKMenu::Button("今の体を撮り直す（自動）")) SKSE::GetTaskInterface()->AddTask([part] { ShootOne(part); });
+						KKMenu::SameLine();
+					}
+					if (KKMenu::Button("自由な角度で撮る")) SKSE::GetTaskInterface()->AddTask([part] { PhotoStart(2 + part); });
+					const auto snap = (std::filesystem::path(BodyTex::UserDir()) / (L"auto_" + W(kKey[part]) + L".png")).wstring();
+					if (BodyTex::Exists(snap)) {
+						KKMenu::SameLine();
+						if (KKMenu::Button("撮った絵を消す")) {
+							BodyTex::Forget(snap);
+							std::error_code ec;
+							std::filesystem::remove(snap, ec);
+						}
+					}
+				}
 				KKMenu::PushItemWidth(260 * s);
 				g_picDirty |= KKMenu::SliderFloat("左右", &g_pic[g_sel].x, -0.5f, 0.5f);
 				g_picDirty |= KKMenu::SliderFloat("上下", &g_pic[g_sel].y, -0.5f, 0.5f);
@@ -7814,6 +7838,29 @@ namespace
 
 		// 0.18.44: each part of her as she is now - the camera goes to her face, her chest, her hips, and each is snapped (lips,
 		// breasts, flower, thicket); a picture she chose herself still wins. The womb keeps its drawing (it is inside her).
+		void ShootOne(int a_part)  // one part, the camera framing it
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc || !pc->Is3DLoaded() || a_part == kWomb || a_part == kBud) return;
+			const bool wasOpen = g_win && g_win->load();
+			if (wasOpen) Toggle();
+			if (auto ui = RE::UI::GetSingleton()) ui->ShowMenus(false);
+			const std::uint32_t mask = a_part == kLips ? 1u << (30 - 30) : a_part == kBreasts ? 1u << (32 - 30) : 1u << (49 - 30);
+			Camera(pc, 3.2f, false, 0.0f, mask);
+			const float cy = a_part == kLips ? 0.58f : a_part == kBreasts ? 0.5f : a_part == kThicket ? 0.42f : 0.56f;
+			const float h = a_part == kLips ? 0.34f : a_part == kBreasts ? 0.62f : 0.40f;
+			const auto  path = (std::filesystem::path(BodyTex::UserDir()) / (L"auto_" + W(kKey[a_part]) + L".png")).wstring();
+			Later(2.0f, [path, cy, h] {
+				const auto  vp = KKMenu::MainViewportSize();
+				const float w = vp.x > 0 ? h * vp.y / vp.x : h * 0.5625f;
+				QueueSnap(path, 0.5f - w * 0.5f, cy - h * 0.5f, 0.5f + w * 0.5f, cy + h * 0.5f);
+			});
+			Later(3.8f, [wasOpen] {
+				if (auto ui = RE::UI::GetSingleton()) ui->ShowMenus(true);
+				g_reloadSnaps = true;
+				if (wasOpen && g_win && !g_win->load()) Toggle();
+			});
+		}
 		void ShootParts()
 		{
 			auto pc = RE::PlayerCharacter::GetSingleton();
@@ -12380,6 +12427,13 @@ namespace
 					KKMenu::AddRectFilled(dl, P(150, 1180), P(410, 1216), hov ? Cl(226, 84, 146, 0.95f) : Cl(120, 30, 70, 0.85f));
 					TC(280, 1198, 18, Cl(255, 240, 245, 1.0f), "今の姿を撮り直す");
 					if (hov && click) SKSE::GetTaskInterface()->AddTask([] { Shoot(true); });
+					for (int k = 0; k < 2; ++k) {  // 0.18.46: or pose and frame it yourself
+						const float x0 = 80.0f + k * 200.0f;
+						const bool  h2 = In(x0, 1130, x0 + 190, 1166);
+						KKMenu::AddRectFilled(dl, P(x0, 1130), P(x0 + 190, 1166), h2 ? Cl(226, 84, 146, 0.95f) : Cl(90, 24, 56, 0.85f));
+						TC(x0 + 95, 1148, 16, Cl(255, 240, 245, 1.0f), k == 0 ? "立ち絵を自由に撮る" : "顔を自由に撮る");
+						if (h2 && click) SKSE::GetTaskInterface()->AddTask([k] { PhotoStart(k); });
+					}
 				}
 			} else {
 				const auto& m = g_men[g_page - 1];
@@ -13013,6 +13067,10 @@ namespace
 			const float now = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
 			if (now - g_lastTick < 3.0f) return;
 			g_lastTick = now;
+			if (g_photoSeduce.load()) {  // 0.18.46: posing for a photo
+				Seduce(true);
+				return;
+			}
 			auto pc = RE::PlayerCharacter::GetSingleton();
 			if (!pc || !pc->Is3DLoaded()) return;
 			const int lv = Level();
@@ -13352,6 +13410,123 @@ namespace
 		}
 	}
 
+
+	// 0.18.46: a free-angle photo of her. Her menus go away and a frame shows what will be taken; she moves the camera as she
+	// likes (mouse, wheel, walking), can strike a pose, then Enter takes it. Nothing is captured but the game picture.
+	namespace Photo
+	{
+		std::atomic_bool g_on{ false };
+		int              g_kind = 0;  // 0 figure, 1 face, 2+ Body part
+		float            g_size = 0.7f;
+		int              g_pose = 0;
+		bool             g_reopen = false;
+		const char*      kPose[] = { "そのまま（ポーズMODなどで自由に）", "色っぽい待機", "へたり込み（SL Too Tired To Move）" };
+		float Aspect() { return g_kind == 0 ? 0.466f : g_kind == 1 ? 0.862f : 1.0f; }
+		std::wstring Path()
+		{
+			if (g_kind == 0 || g_kind == 1) return Book::AutoPath(g_kind == 1);
+			static const wchar_t* kKey[] = { L"womb", L"lips", L"breasts", L"flower", L"bud", L"thicket" };
+			return (std::filesystem::path(BodyTex::UserDir()) / (std::wstring(L"auto_") + kKey[std::clamp(g_kind - 2, 0, 5)] + L".png")).wstring();
+		}
+		std::array<float, 4> Rect()
+		{
+			const auto  vp = KKMenu::MainViewportSize();
+			const float h = std::clamp(g_size, 0.2f, 1.0f), w = std::min(0.98f, h * Aspect() * (vp.x > 0 ? vp.y / vp.x : 0.5625f));
+			return { 0.5f - w * 0.5f, 0.5f - h * 0.5f, 0.5f + w * 0.5f, 0.5f + h * 0.5f };
+		}
+		void Pose(int a_p)
+		{
+			g_pose = a_p;
+			g_photoSeduce = a_p == 1;
+			if (a_p == 1) Allure::Seduce(true);
+			if (a_p == 2 && Tired::Present()) CallStatic("SLTTTMCoreData", "runPose", nullptr, static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()));
+		}
+		void End(bool a_taken)
+		{
+			g_on = false;
+			g_photoSeduce = false;
+			Allure::Seduce(false);
+			if (auto ui = RE::UI::GetSingleton()) ui->ShowMenus(true);
+			Body::g_reloadSnaps = true;
+			Book::g_reload = true;
+			Notify(a_taken ? "……撮った" : "撮るのをやめた");
+			if (g_reopen) {
+				if (g_kind <= 1) Later(0.6f, [] { BookToggle(); });
+				else Later(0.6f, [] { BodyToggle(); });
+			}
+		}
+		void Start(int a_kind)
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc || !pc->Is3DLoaded() || g_on) return;
+			g_kind = a_kind;
+			g_size = a_kind == 0 ? 0.96f : a_kind == 1 ? 0.6f : 0.5f;
+			g_reopen = false;
+			if (Book::g_win && Book::g_win->load()) Book::g_win->store(false), g_reopen = true;
+			if (Body::g_win && Body::g_win->load()) Body::Toggle(), g_reopen = true;
+			if (auto ui = RE::UI::GetSingleton()) ui->ShowMenus(false);
+			if (auto cam = RE::PlayerCamera::GetSingleton(); cam && cam->IsInFirstPerson()) cam->ForceThirdPerson();
+			g_on = true;
+			Pose(0);
+		}
+		bool Key(std::uint32_t a_code)
+		{
+			if (!g_on) return false;
+			switch (a_code) {
+			case 28:  // Enter: take it
+			case 156: {
+				const auto r = Rect();
+				QueueSnap(Path(), r[0], r[1], r[2], r[3]);
+				SKSE::GetTaskInterface()->AddTask([] { Later(0.4f, [] { End(true); }); });
+				return true;
+			}
+			case 14:  // Backspace: give up
+				SKSE::GetTaskInterface()->AddTask([] { End(false); });
+				return true;
+			case 26:  // [ smaller
+				g_size = std::max(0.2f, g_size - 0.05f);
+				return true;
+			case 27:  // ] larger
+				g_size = std::min(1.0f, g_size + 0.05f);
+				return true;
+			case 199:  // Home: the next pose
+				SKSE::GetTaskInterface()->AddTask([] { Pose((g_pose + 1) % 3); });
+				return true;
+			default:
+				return false;
+			}
+		}
+		inline void __stdcall Hud()
+		{
+			if (!g_on) return;
+			auto       dl = KKMenu::ForegroundDrawList();
+			const auto vp = KKMenu::MainViewportSize();
+			if (!dl || vp.x <= 0) return;
+			const auto  r = Rect();
+			const float x0 = r[0] * vp.x, y0 = r[1] * vp.y, x1 = r[2] * vp.x, y1 = r[3] * vp.y;
+			const auto  dim = Womb::Col(0, 0, 0, 0.45f);
+			KKMenu::AddRectFilled(dl, KKMenu::ImVec2{ 0, 0 }, KKMenu::ImVec2{ vp.x, y0 }, dim);
+			KKMenu::AddRectFilled(dl, KKMenu::ImVec2{ 0, y1 }, KKMenu::ImVec2{ vp.x, vp.y }, dim);
+			KKMenu::AddRectFilled(dl, KKMenu::ImVec2{ 0, y0 }, KKMenu::ImVec2{ x0, y1 }, dim);
+			KKMenu::AddRectFilled(dl, KKMenu::ImVec2{ x1, y0 }, KKMenu::ImVec2{ vp.x, y1 }, dim);
+			KKMenu::AddRect(dl, KKMenu::ImVec2{ x0, y0 }, KKMenu::ImVec2{ x1, y1 }, Womb::Col(255, 200, 225, 0.95f), 2.0f);
+			const float s = vp.y / 1080.0f, c = 28.0f * s;
+			for (int i = 0; i < 4; ++i) {
+				const float cx = i & 1 ? x1 : x0, cy = i & 2 ? y1 : y0, dx = i & 1 ? -c : c, dy = i & 2 ? -c : c;
+				KKMenu::AddLine(dl, KKMenu::ImVec2{ cx, cy }, KKMenu::ImVec2{ cx + dx, cy }, Womb::Col(255, 255, 255, 1.0f), 4.0f * s);
+				KKMenu::AddLine(dl, KKMenu::ImVec2{ cx, cy }, KKMenu::ImVec2{ cx, cy + dy }, Womb::Col(255, 255, 255, 1.0f), 4.0f * s);
+			}
+			static const char* kWhat[] = { "立ち絵", "顔", "奥の宮", "紅の唇", "双丘", "秘め花", "秘め蕾", "茂み" };
+			const std::string l1 = std::format("♥ 撮影：{}　　ポーズ：{}", kWhat[std::clamp(g_kind, 0, 7)], kPose[g_pose]);
+			const char*       l2 = "マウス：向き　ホイール：距離　歩いて位置合わせ　［ ］：枠の大きさ　Home：ポーズを変える　Enter：撮る　Backspace：やめる";
+			KKMenu::AddRectFilled(dl, KKMenu::ImVec2{ 0, vp.y - 78 * s }, KKMenu::ImVec2{ vp.x, vp.y }, Womb::Col(20, 6, 14, 0.8f));
+			KKMenu::AddText(dl, 20 * s, KKMenu::ImVec2{ 30 * s, vp.y - 70 * s }, Womb::Col(255, 210, 230, 1.0f), l1.c_str());
+			KKMenu::AddText(dl, 16 * s, KKMenu::ImVec2{ 30 * s, vp.y - 38 * s }, Womb::Col(255, 240, 245, 0.9f), l2);
+		}
+	}
+	void PhotoStart(int a_kind) { Photo::Start(a_kind); }
+	bool PhotoKey(std::uint32_t a_code) { return Photo::Key(a_code); }
+
 	namespace Test
 	{
 		int g_seen = -1;
@@ -13662,6 +13837,7 @@ namespace
 				KKMenu::RegisterHudElement(Shime::Hud);
 				KKMenu::RegisterHudElement(Sfx::Hud);
 				KKMenu::RegisterHudElement(Book::Hud);
+				KKMenu::RegisterHudElement(Photo::Hud);
 				KKMenu::AddSectionItem("BF Heredity/体の記録", Shime::Record);
 				KKMenu::AddSectionItem("BF Heredity/セレスティーヌの装い", CelLook::Menu);
 				KKMenu::AddSectionItem("BF Heredity/小瓶を隠す", Stash::Menu);
