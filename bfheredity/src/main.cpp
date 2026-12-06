@@ -17437,6 +17437,79 @@ namespace
 		}
 	}
 
+
+	// ------------------------------------------------------------------ 0.18.54: she offers her body, a little at a time
+	// "Touch my bottom" starts with his hands, then she asks him to slap, then she wants more; "touch my breasts" goes from his
+	// hands to his mouth to her breasts around him. At the end the scene menu opens for what comes next.
+	namespace Escalate
+	{
+		std::uint32_t g_gen = 0;
+		struct Step { const char* action; float after; const char* her; const char* his; };
+		inline const Step kButt[] = {
+			{ "gropingbutt", 0.0f, "「……触っても、いいよ。……お尻」", "「……柔らかいな。手に吸い付いてくる」" },
+			{ "gropingbutt", 22.0f, "「……ん、もっと……強く、掴んで……」", "「ほう、こういうのが好きなのか」" },
+			{ "spanking", 22.0f, "「……ね、叩いて……お尻、叩いても、いいから……」", "「……叩かれたいのか。いい趣味だ」" },
+			{ "spanking", 28.0f, "「ひぁっ……！　……もっと……っ、真っ赤に、して……」", "「ほら、もう真っ赤だぞ。……まだ欲しいのか？」" },
+		};
+		inline const Step kBreast[] = {
+			{ "gropingbreast", 0.0f, "「……胸、触っても……いいよ」", "「……いいのか？　……やわらけぇ」" },
+			{ "gropingbreast", 22.0f, "「……ん、先っぽ……摘まんで……」", "「硬くなってきたな」" },
+			{ "suckingnipple", 22.0f, "「……吸って。……吸っても、いいから……」", "「……甘い匂いがする」" },
+			{ "boobjob", 28.0f, "「……挟んで、あげようか……？」", "「……っ、頼む」" },
+		};
+		void Warp(const std::vector<RE::Actor*>& a_actors, const std::string& a_action, bool a_start, RE::FormID a_him)
+		{
+			CallStatic("OLibrary", "GetRandomSceneWithAction", [a_actors, a_start, a_action](const RE::BSScript::Variable& r) {
+				const std::string sc = r.IsString() ? std::string(r.GetString()) : std::string();
+				if (sc.empty()) {
+					Notify("……「" + a_action + "」の体位が見つからない");
+					return;
+				}
+				if (a_start) CallStatic("OThread", "QuickStart", nullptr, a_actors, sc, static_cast<RE::TESObjectREFR*>(nullptr));
+				else CallStatic("OThread", "WarpTo", nullptr, static_cast<std::int32_t>(0), sc, false);
+				Log("escalate: {} -> {}", a_action, sc);
+			}, a_actors, a_action);
+			(void)a_him;
+		}
+		void Next(std::uint32_t a_gen, RE::FormID a_him, bool a_breast, int a_i)
+		{
+			const int n = a_breast ? static_cast<int>(std::size(kBreast)) : static_cast<int>(std::size(kButt));
+			if (a_gen != g_gen) return;
+			if (a_i >= n) {
+				Notify(a_breast ? "……胸が熱い。もっと、欲しくなってきた……" : "……お尻がじんじん熱い。もう、我慢できない……");
+				QuickOpen();
+				return;
+			}
+			const Step& st = a_breast ? kBreast[a_i] : kButt[a_i];
+			Later(st.after, [a_gen, a_him, a_breast, a_i] {
+				if (a_gen != g_gen) return;
+				auto him = RE::TESForm::LookupByID<RE::Actor>(a_him);
+				auto pc = RE::PlayerCharacter::GetSingleton();
+				if (!him || !pc) return;
+				if (a_i > 0 && Ladies::g_men.empty()) return;  // the scene ended
+				const Step& st = a_breast ? kBreast[a_i] : kButt[a_i];
+				const Step* prev = a_i > 0 ? (a_breast ? &kBreast[a_i - 1] : &kButt[a_i - 1]) : nullptr;
+				Notify(st.her);
+				Blush(10.0f + a_i * 8.0f);
+				Voice(pc, a_i >= 2 ? Heat::kHot : Heat::kMild);
+				const std::string name = him->GetDisplayFullName() ? him->GetDisplayFullName() : "彼";
+				Later(1.8f, [name, l = std::string(st.his)] { Notify(name + l); });
+				if (!prev || std::string_view(prev->action) != st.action) Warp({ him, pc }, st.action, a_i == 0, a_him);
+				if (!a_breast && std::string_view(st.action) == "spanking") {
+					Spank::Hit(Spank::kButt, 0.15f);
+					Body::Grow(Body::g_rec.sensHip, 1.0f);
+				}
+				if (a_breast) Body::Grow(Body::g_rec.sensBreast, 1.0f);
+				Next(a_gen, a_him, a_breast, a_i + 1);
+			});
+		}
+		void Start(RE::FormID a_him, bool a_breast)
+		{
+			if (!Ladies::g_men.empty()) return;
+			Next(++g_gen, a_him, a_breast, 0);
+		}
+	}
+
 	// ------------------------------------------------------------------ 0.18.54: she offers first
 	// Looking at a man and pressing the scene key (out of a scene): she proposes how she will take his seed into a vial.
 	// What he likes (his weak spots) makes him eager and gives more; what leaves him cold, he takes, a little put off.
@@ -17563,7 +17636,7 @@ namespace
 		{
 			const auto vp = KKMenu::MainViewportSize();
 			if (vp.x <= 0) return;
-			std::vector<int> rows;
+			std::vector<int> rows{ 100, 101 };  // 0.18.54: not for the vial - just her body, step by step
 			for (int i = 0; i < static_cast<int>(std::size(kWays)); ++i) if (Allowed(i)) rows.push_back(i);
 			rows.push_back(-1);
 			const float s = vp.y / 1080.0f, rowH = 38.0f * s, w = 420.0f * s, head = 50.0f * s;
@@ -17578,7 +17651,7 @@ namespace
 			const bool click = KKMenu::MouseClicked();
 			KKMenu::AddRectFilled(dl, pos, KKMenu::ImVec2{ pos.x + w, pos.y + h }, Womb::Col(30, 8, 22, 0.92f));
 			KKMenu::AddRect(dl, pos, KKMenu::ImVec2{ pos.x + w, pos.y + h }, Womb::Col(255, 140, 190, 0.95f), 2.0f * s);
-			SharpText(dl, KKMenu::ImVec2{ pos.x + 16.0f * s, pos.y + 12.0f * s }, 22.0f * s, Womb::Col(255, 200, 225, 1.0f), "♥ 小瓶に、どうやって貰う？");
+			SharpText(dl, KKMenu::ImVec2{ pos.x + 16.0f * s, pos.y + 12.0f * s }, 22.0f * s, Womb::Col(255, 200, 225, 1.0f), "♥ 彼に、何をしてあげる？");
 			g_sel = std::clamp(g_sel, 0, n - 1);
 			if (KKMenu::KeyPressed(516)) g_sel = (g_sel + 1) % n;
 			if (KKMenu::KeyPressed(515)) g_sel = (g_sel + n - 1) % n;
@@ -17588,7 +17661,8 @@ namespace
 				const bool  hov = mouse.x >= pos.x && mouse.x <= pos.x + w && mouse.y >= y && mouse.y < y + rowH;
 				if (hov) g_sel = r;
 				if (r == g_sel) KKMenu::AddRectFilled(dl, KKMenu::ImVec2{ pos.x + 6.0f * s, y + 2.0f * s }, KKMenu::ImVec2{ pos.x + w - 6.0f * s, y + rowH - 2.0f * s }, Womb::Col(226, 84, 146, 0.85f));
-				SharpText(dl, KKMenu::ImVec2{ pos.x + 20.0f * s, y + 7.0f * s }, 21.0f * s, rows[r] >= 0 ? Womb::Col(255, 245, 250, 1.0f) : Womb::Col(200, 180, 190, 1.0f), rows[r] >= 0 ? kWays[rows[r]].label : "やめておく");
+				const char* lbl = rows[r] == 100 ? "お尻を触らせてあげる（叩かれたい）" : rows[r] == 101 ? "胸を触らせてあげる" : rows[r] >= 0 ? kWays[rows[r]].label : "やめておく";
+				SharpText(dl, KKMenu::ImVec2{ pos.x + 20.0f * s, y + 7.0f * s }, 21.0f * s, rows[r] >= 100 ? Womb::Col(255, 200, 150, 1.0f) : rows[r] >= 0 ? Womb::Col(255, 245, 250, 1.0f) : Womb::Col(200, 180, 190, 1.0f), lbl);
 				if (hov && click) chosen = rows[r];
 			}
 			if (KKMenu::KeyPressed(525) || KKMenu::KeyPressed(615)) chosen = rows[g_sel];
@@ -17597,7 +17671,8 @@ namespace
 			if (esc) chosen = -1;
 			if (chosen != -2) {
 				Close();
-				if (chosen >= 0) SKSE::GetTaskInterface()->AddTask([chosen, who = g_him.load()] { Do(who, chosen); });
+				if (chosen >= 100) SKSE::GetTaskInterface()->AddTask([chosen, who = g_him.load()] { Escalate::Start(who, chosen == 101); });
+				else if (chosen >= 0) SKSE::GetTaskInterface()->AddTask([chosen, who = g_him.load()] { Do(who, chosen); });
 			}
 		}
 		void Init()
