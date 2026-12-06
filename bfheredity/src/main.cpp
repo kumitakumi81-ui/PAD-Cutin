@@ -16147,6 +16147,28 @@ namespace
 					CallMethod(static_cast<RE::TESObjectREFR*>(r), "ObjectReference", "SetAngle", nullptr, 0.0f, 0.0f, face);
 				}
 			});
+			Later(2.5f, [id] {  // 0.18.54: why can she not see it - what was built
+				auto r = RE::TESForm::LookupByID<RE::Actor>(id);
+				if (!r) return;
+				auto root = r->Get3D(false);
+				int geo = 0, hidden = 0;
+				std::string names;
+				if (root) {
+					RE::BSVisit::TraverseScenegraphGeometries(root, [&](RE::BSGeometry* g) {
+						++geo;
+						if (g->GetFlags().any(RE::NiAVObject::Flag::kHidden)) ++hidden;
+						if (names.size() < 300) names += std::string(g->name.c_str()) + ";";
+						return RE::BSVisit::BSVisitControl::kContinue;
+					});
+				}
+				auto race = r->GetRace();
+				auto base = r->GetActorBase();
+				auto skin = base ? base->skin : nullptr;
+				if (!skin && race) skin = race->skin;
+				const char* skel = race ? race->skeletonModels[base && base->GetSex() == RE::SEX::kFemale ? 1 : 0].GetModel() : "";
+				Log("preview 3D: loaded {} disabled {} scale {:.2f} race {} ({:08X}) skin {:08X} skeleton '{}' root {} geometries {} hidden {} [{}]", r->Is3DLoaded(), r->IsDisabled(), r->GetScale(),
+					race && race->GetFormEditorID() ? race->GetFormEditorID() : "?", race ? race->GetFormID() : 0, skin ? skin->GetFormID() : 0, skel ? skel : "", root ? root->name.c_str() : "(none)", geo, hidden, names);
+			});
 			Later(1.2f, [id] {
 				auto r = RE::TESForm::LookupByID<RE::Actor>(id);
 				if (r && r->Is3DLoaded() && g_settings.camera) {
