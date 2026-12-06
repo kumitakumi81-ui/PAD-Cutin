@@ -8419,15 +8419,7 @@ namespace
 			Chron::Inside(a_who);
 			if (!anal) Chron::How(a_who, a_who == g_rawWho.load() ? 5 : 1);  // 0.18.53: how she came to conceive
 			if (!anal && DaysNow() < g_sureUntil) SureConceive(a_who, "inside her");  // 0.18.54
-			if (!anal) {  // 0.18.54: every time he finishes bare inside her, it goes into her book (once per scene)
-				static std::uint32_t s_scene = 0;
-				static RE::FormID    s_who = 0;
-				const auto           sc = g_sceneNo.load();
-				if (s_scene != sc || s_who != a_who) {
-					s_scene = sc, s_who = a_who;
-					Chron::Add(a_who, Chron::kRaw);
-				}
-			}
+
 			Womb::Pop("精", Womb::Pluses(1 + static_cast<int>(std::rand() % 3)), Womb::Col(255, 245, 250, 1.0f));  // 0.18.18
 			g_leakOwner = a_who;
 			// the look of it on her right away (OCum's overlay, if installed)
@@ -14745,7 +14737,7 @@ namespace
 					if (const int raw = Chron::Count(m.id, Chron::kRaw); raw > 0) {  // 0.18.54: bare, how many times
 						float last = 0.0f;
 						for (auto& e : Chron::g_ev) if (e.man == m.id && e.type == Chron::kRaw) last = std::max(last, e.day);
-						rec.insert(rec.begin() + std::min<std::size_t>(rec.size(), 2), std::format("膜を隔てず、生のまま奥へ注がれたこと{}回（最後は{}）。", raw, Chron::DateOf(last)));
+						rec.insert(rec.begin() + std::min<std::size_t>(rec.size(), 2), std::format("膜を隔てず、生のまま受け入れたこと{}回（最後は{}）。", raw, Chron::DateOf(last)));
 					}
 					for (std::size_t i = 0; i < rec.size() && i < 5; ++i) T(978, 904 + i * 46.0f, 22, INK, rec[i]);
 					{  // 0.18.53: photograph him again, or the children who are near
@@ -16289,6 +16281,14 @@ namespace
 				if ((act & Stud::kAnal) && Rear::g_openUntil > RealSeconds()) m *= 1.25f;  // 0.18.53: opened by the plug, he can't hold back
 				CallStatic("OActor", "SetExcitementMultiplier", nullptr, him, m);
 				if (act & (Stud::kVag | Stud::kAnal)) Stud::Flag(him->GetFormID(), 4);  // 0.18.52: he has really been inside her
+				if ((act & (Stud::kVag | Stud::kAnal)) && !sheathed) {  // 0.18.54: he is in her bare - into her book, once per scene
+					static std::uint32_t s_gen = 0;
+					static RE::FormID    s_who = 0;
+					if (s_gen != a_gen || s_who != him->GetFormID()) {
+						s_gen = a_gen, s_who = him->GetFormID();
+						Chron::Add(him->GetFormID(), Chron::kRaw);
+					}
+				}
 				for (int k = 0; k < 6; ++k)  // 0.18.53: what they have done together, for the marks in her book
 					if (act & (1u << k)) Stud::Flag(him->GetFormID(), static_cast<std::uint16_t>(1u << (8 + k)));
 				if (sheathed && (act & (Stud::kVag | Stud::kAnal))) Stud::Flag(him->GetFormID(), static_cast<std::uint16_t>(1u << 15));
