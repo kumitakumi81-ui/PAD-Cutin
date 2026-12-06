@@ -78,7 +78,8 @@ namespace
 		float         potionVial = 0.5f;        // chance a drunk potion leaves its empty vial behind
 		float         lactHours = 24.0f;        // 0.18.24: how long one injection keeps her milk flowing (not with child)
 		std::uint32_t previewKey = 0;           // 0.18.32: optional key: aim at an NPC and press for a try-on child (0 = MCM only)
-		bool          ladiesFirst = true;       // 0.18.36: hold his climax until she has come this many times
+		float         manPace = 0.5f;           // 0.18.38: how fast the man's OStim excitement rises (1 = OStim's own)
+		bool          ladiesFirst = false;      // 0.18.36: hold his climax until she has come this many times
 		int           ladiesCount = 2;
 		bool          sweatBridge = true;       // 0.18.37: DripSim sweat beads during / after OStim scenes
 		bool          tiredAfter = true;        // 0.18.33: SL Too Tired To Move pose after a scene she climaxed in
@@ -193,6 +194,8 @@ namespace
 				g_settings.inherit = b();
 			} else if (key == "bnameonbirth") {
 				g_settings.nameOnBirth = b();
+			} else if (key == "fmanpace") {
+				g_settings.manPace = static_cast<float>(std::atof(val.c_str()));
 			} else if (key == "bladiesfirst") {
 				g_settings.ladiesFirst = b();
 			} else if (key == "iladiescount") {
@@ -8838,6 +8841,8 @@ namespace
 		inline float      s_lo = 1e9f, s_hi = -1e9f, s_flatT = 0.0f, s_synth = 0.0f;
 		inline float      s_heat = 0.0f, s_uzu = 0.0f, s_heatPrev = 0.0f;
 		inline int        s_ok = 0, s_kara = 0, s_miss = 0, s_streak = 0;
+		inline int        s_herFirst = 0;     // 0.18.38: her climaxes before his
+		inline bool       s_hisDone = false;
 		inline float      s_sync = 0.2f;
 		// 0.18.8: climax control
 		inline bool       s_brink = false;    // he is at his limit right now
@@ -8914,6 +8919,16 @@ namespace
 			Notify(s_edges ? std::format("締め：ぴったり{}・絡みつき{}・外し{}・寸止め{}（量 ×{:.2f}）", s_ok, s_kara, s_miss, s_edges, g_mul)
 			               : std::format("締め：ぴったり{}・絡みつき{}・外し{}（量 ×{:.2f}）", s_ok, s_kara, s_miss, g_mul));
 			Log("shime: done ok {} kara {} miss {} -> x{:.2f}", s_ok, s_kara, s_miss, g_mul);
+			// 0.18.38: the squeeze game's result - how well she led him (and herself) to the end
+			{
+				const float score = 1.0f * s_ok + 2.0f * s_kara - 0.5f * s_miss + 1.5f * s_edges + 3.0f * s_herFirst + (s_hisDone ? 3.0f : 0.0f);
+				const char* rank = score >= 20.0f ? "S" : score >= 13.0f ? "A" : score >= 7.0f ? "B" : "C";
+				const char* title = score >= 20.0f ? "搾り尽くす名器" : score >= 13.0f ? "締め上手" : score >= 7.0f ? "なかなかの締まり" : s_hisDone ? "まだまだ" : "逃げられた";
+				Pop1(rank, 0xFFF0C8FF, 120.0f, 0.0f, 0.36f);
+				Pop1(title, 0xFFF0E8FF, 50.0f, 0.0f, 0.52f);
+				Notify(std::format("締めの評価 {}「{}」　先にイった{}回{}", rank, title, s_herFirst, s_hisDone ? "・彼を果てさせた" : "・彼は果てなかった"));
+				Log("shime: rank {} score {:.1f} herFirst {} hisDone {}", rank, score, s_herFirst, s_hisDone);
+			}
 			Publish();
 			Womb::g_hideForGame = false;
 		}
@@ -8932,6 +8947,8 @@ namespace
 			s_hi = -1e9f;
 			s_flatT = s_synth = 0;
 			s_ok = s_kara = s_miss = s_streak = 0;
+			s_herFirst = 0;
+			s_hisDone = false;
 			s_sync = 0.2f;
 			s_heat = s_uzu = s_heatPrev = 0;
 			g_pressed = false;
@@ -9130,6 +9147,7 @@ namespace
 			CallStatic("OActor", "GetExcitement", [](const RE::BSScript::Variable& v) {
 				const float x = (v.IsFloat() ? v.GetFloat() : 0.0f) / 100.0f;
 				if (s_heatPrev > 0.85f && x < 0.3f) {  // he climaxed
+					s_hisDone = true;
 					Pop1("果て", 0xFFAA78FF, 84.0f, 0.0f, 0.34f);
 					Pop1(s_kara >= 2 || s_ok >= 6 ? "精 ＋＋＋" : s_ok >= 3 ? "精 ＋＋" : "精 ＋", 0xFFF0E8FF, 60.0f, 0.0f, 0.48f);
 					{
@@ -9189,6 +9207,9 @@ namespace
 			CallStatic("OActor", "GetExcitement", [](const RE::BSScript::Variable& v) {
 				const float u = std::clamp((v.IsFloat() ? v.GetFloat() : 0.0f) / 100.0f, 0.0f, 1.0f);
 				if (s_uzu > 0.85f && u < 0.3f) {  // 0.18.6: she came
+					if (!s_hisDone) {
+						++s_herFirst;
+					}
 					Pop1("震え", 0xFFDCAAFF, 64.0f, 0.0f, 0.40f);
 					Flash(0xC896FF, 0.32f * Fx());
 					Shake(0.18f, 0.5f);
@@ -11674,6 +11695,90 @@ namespace
 	// 0.18.33: after a scene she climaxed in enough times, SL Too Tired To Move's exhausted pose (its own animations and
 	// expressions; the sweat / cum marks of Wet Function and OCum stay on as they are). Its own trigger only listens to
 	// SexLab, so for OStim BFH calls its global SLTTTMCoreData.runPose on the player.
+	// 0.18.38: the man's pace. Every man in her scene gets a lower OStim excitement multiplier (MCM 男の高まりやすさ), so
+	// she comes first on her own and the squeeze game (締め) decides how fast he gets there. Optional hard rule: he can't
+	// climax at all (OActor.StallClimax) until she has come N times - never longer than 4 minutes.
+	namespace Ladies
+	{
+		std::vector<RE::FormID> g_men;
+		int                     g_her = 0;
+		std::uint32_t           g_gen = 0;
+		bool                    g_held = false;
+		void Free()
+		{
+			if (!g_held) {
+				return;
+			}
+			g_held = false;
+			for (auto id : g_men) {
+				if (auto a = RE::TESForm::LookupByID<RE::Actor>(id)) {
+					CallStatic("OActor", "PermitClimax", nullptr, a);
+				}
+			}
+			CallStatic("OActor", "SetExcitementMultiplier", nullptr, static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()), 1.0f);
+			Log("ladies first: released after {} climax(es)", g_her);
+		}
+		void Start()
+		{
+			LoadSettings(false);
+			g_men.clear();
+			g_her = 0;
+			g_held = g_settings.ladiesFirst;
+			const auto gen = ++g_gen;
+			for (int i = 0; i < 4; ++i) {
+				Later(0.8f + 0.2f * i, [i, gen] {
+					CallStatic("OThread", "GetActor", [gen](const RE::BSScript::Variable& v) {
+						auto f = AsForm(v);
+						auto a = f ? f->As<RE::Actor>() : nullptr;
+						if (!a || a->IsPlayerRef()) {
+							return;
+						}
+						auto base = a->GetActorBase();
+						if (!base || base->IsFemale()) {
+							return;
+						}
+						const RE::FormID id = a->GetFormID();
+						SKSE::GetTaskInterface()->AddTask([id, gen] {
+							auto him = RE::TESForm::LookupByID<RE::Actor>(id);
+							if (!him || gen != g_gen || std::find(g_men.begin(), g_men.end(), id) != g_men.end()) {
+								return;
+							}
+							g_men.push_back(id);
+							const float pace = std::clamp(g_settings.manPace, 0.1f, 1.5f);
+							CallStatic("OActor", "SetExcitementMultiplier", nullptr, him, pace);
+							if (g_held) {
+								CallStatic("OActor", "StallClimax", nullptr, him);
+								CallStatic("OActor", "SetExcitementMultiplier", nullptr, static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()), 1.35f);
+							}
+							Log("man pace {:.2f} on {:08X} (hold {})", pace, id, g_held);
+						});
+					}, static_cast<std::int32_t>(0), static_cast<std::int32_t>(i));
+				});
+			}
+			Later(240.0f, [gen] {
+				if (gen == g_gen) Free();
+			});
+		}
+		void Climax()
+		{
+			++g_her;
+			if (g_her >= std::max(1, g_settings.ladiesCount)) {
+				Free();
+			}
+		}
+		void End()
+		{
+			++g_gen;
+			Free();
+			for (auto id : g_men) {
+				if (auto a = RE::TESForm::LookupByID<RE::Actor>(id)) {
+					CallStatic("OActor", "SetExcitementMultiplier", nullptr, a, 1.0f);
+				}
+			}
+			g_men.clear();
+		}
+	}
+
 	// 0.18.37: sweat as real beads with DripSim (its soak plugin listens for the mod events DripSim_Wet / DripSim_Soak,
 	// strength 0..1). During her OStim scene the skin gets wetter step by step, each climax adds a burst of beads, and when
 	// the scene ends one more so the drops still run down her during SL Too Tired To Move's pose; DripSim dries them.
