@@ -1727,6 +1727,7 @@ namespace
 	namespace SpTitle { void Tick(); void Load(); }
 	namespace Kept { void OnRaw(RE::FormID a); void OnInside(RE::FormID a, bool a_anal); void OnSceneEnd(RE::FormID a); void Offer(RE::FormID a); bool IsHim(RE::FormID a); bool PunishNow(); void Tick(); void Load(); void Init(); std::vector<std::string> Cert(RE::FormID a_man, const std::string& a_her); std::string Title(); }
 	void SureConceive(RE::FormID a_who, const char* a_why);
+	void HipGrow(float a_by);
 	float g_virOverride = -1.0f;  // OCum's stored share for the next GiveDnaBF (-1 = ask Beeing Female)
 	bool  g_dnaToPlayer = false;  // the next GiveDnaBF puts the bottle straight into her bag (condom contents)
 
@@ -3226,7 +3227,7 @@ namespace
 		CallStatic("StorageUtil", "SetIntValue", nullptr, static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton()), std::string("BFH.SpankBred"), static_cast<std::int32_t>(n));
 		static const char* kTitle[] = { "紅桃の小娘", "打たれ咲きの孕み娘", "孕み尻の姫君" };
 		const char* t = kTitle[n >= 5 ? 2 : n >= 3 ? 1 : 0];
-		Body::Grow(Body::g_rec.sensHip, 6.0f);  // her hips learned it; like any sensitivity it settles back over days
+		HipGrow(6.0f);  // her hips learned it; like any sensitivity it settles back over days
 		Blush(60.0f);
 		Later(4.0f, [t] {
 			Womb::Push(std::format("♥ 称号「{}」 ♥", t).c_str(), "お尻を真っ赤に叩かれ、何度もイかされ、生のまま種付けされて――孕んだ", Womb::Col(255, 120, 170, 1.0f));
@@ -13356,6 +13357,7 @@ namespace
 		}
 	}
 
+	void HipGrow(float a_by) { Body::Grow(Body::g_rec.sensHip, a_by); }
 	// 0.18.24: milk. The injection (母乳分泌促進剤) makes her breasts fill and leak for a while; while she is with child (BF state 7/8)
 	// it simply flows. Sucked, she is drunk from; at her climax her nipples spurt (Lactis, if installed) and run with milk.
 	namespace Lact
