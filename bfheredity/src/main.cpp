@@ -292,7 +292,8 @@ namespace
 				g_settings.dna = b();
 			} else if (key == "icollectkey") {
 				g_settings.collectKey = static_cast<std::uint32_t>(std::strtoul(val.c_str(), nullptr, 0));
-			} else if (key == "fvirility100") {
+			}
+			if (key == "fvirility100") {
 				g_settings.virility100 = static_cast<float>(std::atof(val.c_str()));
 			} else if (key == "fvirility50") {
 				g_settings.virility50 = static_cast<float>(std::atof(val.c_str()));
@@ -373,7 +374,8 @@ namespace
 				g_settings.fhuLeak = b();
 			} else if (key == "baskgradual") {
 				g_settings.askGradual = b();
-			} else if (key == "brecordlive") {
+			}
+			if (key == "brecordlive") {
 				g_settings.recordLive = b();
 			} else if (key == "bshimeedge") {
 				g_settings.shimeEdge = b();
@@ -453,7 +455,8 @@ namespace
 				g_settings.cutinLetterbox = b();
 			} else if (key == "bcameravignette") {
 				g_settings.cutinVignette = b();
-			} else if (key == "bsounds") {
+			}
+			if (key == "bsounds") {
 				g_settings.sounds = b();
 			} else if (key == "fvoiceinterval") {
 				g_settings.voiceInterval = static_cast<float>(std::atof(val.c_str()));
@@ -3046,6 +3049,7 @@ namespace
 	inline std::atomic<std::int64_t> g_sweatHoldMs{ 0 };
 	inline std::int64_t SweatNowMs() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 	namespace Ladies { void Start(); void Climax(); void End(); }
+	namespace Rear { bool Hold(); void Fill(RE::FormID a_who); void OnEquip(RE::FormID a_item, bool a_on); }
 	namespace Allure { int Level(); void Tick(); void SceneHim(RE::Actor* him); }
 	namespace Sfx { void Climax(); void Tick(); void Update(float a_dt); }
 	namespace Lact { bool On(); float Full(); float HoursLeft(); bool Pregnant(); void Inject(); void Climax(); void Tick(); void Load(); void Reset(); bool Fan(RE::Actor* a); }
@@ -5994,6 +5998,9 @@ namespace
 			}
 			if (a_event && a_event->actor && a_event->actor->IsPlayerRef()) {
 				g_sweatHoldMs = SweatNowMs() + 4000;
+				const RE::FormID it = a_event->baseObject;
+				const bool on = a_event->equipped;
+				SKSE::GetTaskInterface()->AddTask([it, on] { Rear::OnEquip(it, on); });  // 0.18.53: the plug
 			}
 			if (!a_event || !a_event->equipped || !a_event->actor || !a_event->actor->IsPlayerRef()) {
 				return RE::BSEventNotifyControl::kContinue;
@@ -7525,7 +7532,7 @@ namespace
 			if (const int kind = g_insideKind.exchange(0); kind && g_settings.leakAfterInsert) {
 				static std::mt19937 rng{ std::random_device{}() };
 				const float wait = std::uniform_real_distribution<float>(12.0f, 40.0f)(rng);
-				LaterSave(wait, [kind] { LeakStart(kind, g_settings.leakSeconds); });
+				LaterSave(wait, [kind] { if (kind == 2 && Rear::Hold()) return; LeakStart(kind, g_settings.leakSeconds); });
 			}
 		}
 		void PartnerClimax(RE::FormID a_who)
@@ -7560,6 +7567,7 @@ namespace
 			}
 			const bool anal = (f & kAnal) && !(f & kVag);
 			g_insideKind = anal ? 2 : 1;
+			if (anal) Rear::Fill(a_who);  // 0.18.53
 			if (a_who == g_rawWho.load()) {
 				g_rawDone = true;
 			}
@@ -8148,6 +8156,261 @@ namespace
 			}
 		}
 	}
+
+	// 0.18.53: carried behind. What a man leaves in her from behind stays there; with a plug in (any worn armour named like
+	// "Butt Plug" / 栓 / プラグ - e.g. dcc-buttplug) nothing runs out, and the longer it is kept, the warmer it gets. When the
+	// plug comes out she chooses: into a vial, moved to the front (warm seed takes better), let out here, or let out in front
+	// of him. The plug itself trains nothing. The co-save keeps it ('MREA').
+	namespace Rear
+	{
+		struct Rec
+		{
+			RE::FormID owner = 0;
+			float      ml = 0.0f;
+			float      plugSince = -1.0f;  // game days, -1 = not plugged with something inside
+			float      maxHours = 0.0f;    // longest she has kept it plugged in
+			float      totalMl = 0.0f;     // all she has carried
+			std::int32_t times = 0;        // how often she let it out after keeping it
+			float      pad[4]{};
+		};
+		Rec  g_r;
+		bool g_plugNow = false;
+		float g_hours = 0.0f;  // of the plug just taken out
+		float g_ml = 0.0f;
+		RE::FormID g_owner = 0;
+		std::atomic<bool>* g_win = nullptr;
+		int  g_sel = 0;
+
+		bool IsPlug(RE::TESForm* a_f)
+		{
+			auto arm = a_f ? a_f->As<RE::TESObjectARMO>() : nullptr;
+			const char* n = arm ? arm->GetName() : nullptr;
+			if (!n) return false;
+			const std::string s = n;
+			return s.find("Butt Plug") != std::string::npos || s.find("butt plug") != std::string::npos || s.find("Buttplug") != std::string::npos ||
+			       s.find("プラグ") != std::string::npos || s.find("栓") != std::string::npos;
+		}
+		bool Plugged()
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc) return false;
+			auto inv = pc->GetInventory([](RE::TESBoundObject& o) { return o.IsArmor(); });
+			for (auto& [obj, data] : inv) {
+				if (data.second && data.second->IsWorn() && IsPlug(obj)) return true;
+			}
+			return false;
+		}
+		std::string HisName(RE::FormID a_id)
+		{
+			auto a = RE::TESForm::LookupByID<RE::Actor>(a_id);
+			return a && a->GetDisplayFullName() ? std::string(a->GetDisplayFullName()) : std::string("彼");
+		}
+		// a man finished in her from behind (bare)
+		void Fill(RE::FormID a_who)
+		{
+			static std::mt19937 rng{ std::random_device{}() };
+			const float add = std::uniform_real_distribution<float>(6.0f, 14.0f)(rng) * (Lact::Buffed(a_who) ? 1.3f : 1.0f);
+			if (g_r.ml < 0.5f || a_who != g_r.owner) g_r.owner = a_who;  // his seed: the last one is the one it is named after
+			g_r.ml = std::min(60.0f, g_r.ml + add);
+			g_r.totalMl += add;
+			if (g_r.plugSince < 0.0f && Plugged()) g_r.plugSince = GameDays();
+			Log("rear: +{:.1f} ml from {:08X} (now {:.1f})", add, a_who, g_r.ml);
+		}
+		// after the scene: kept in by the plug (no running out)
+		bool Hold()
+		{
+			if (g_r.ml < 0.5f || !Plugged()) return false;
+			if (g_r.plugSince < 0.0f) g_r.plugSince = GameDays();
+			Blush(15.0f);
+			Notify("……栓が、中のものを全部閉じ込めている");
+			return true;
+		}
+		void Open()
+		{
+			if (!g_win) return;
+			g_sel = 0;
+			g_win->store(true);
+		}
+		void Effect(float a_s, bool a_him)
+		{
+			static std::mt19937 rng{ std::random_device{}() };
+			Face(13, 70, 20);
+			Blush(20.0f + 25.0f * a_s);
+			Womb::Pop("溢", Womb::Pluses(a_s >= 1.0f ? 3 : a_s >= 0.5f ? 2 : 1), Womb::Col(255, 245, 250, 1.0f));
+			const std::string hrs = g_hours >= 1.0f ? std::format("{}時間ぶん", static_cast<int>(g_hours)) : std::string("溜めていたぶん");
+			if (a_s >= 1.0f) {
+				static const char* kT[] = { "♥ ごぽっ……とろぉ ♥", "♥ 溢れて、止まらない ♥", "♥ どろり、と ♥" };
+				Womb::Push(kT[rng() % 3], "……" + hrs + "の熱が、栓のあとから一気に溢れ出す", Womb::Col(255, 120, 180, 1.0f));
+			} else if (a_s >= 0.5f) {
+				static const char* kT[] = { "♥ とろり ♥", "♥ ぬるっ…… ♥" };
+				Womb::Push(kT[rng() % 2], "……栓を抜くと、温かいものが脚を伝っていく", Womb::Col(255, 150, 195, 1.0f));
+			} else {
+				Notify("……とろ、と少しだけ溢れた");
+			}
+			g_leakOwner = g_owner;
+			if (!a_him) LeakStart(2, g_settings.leakSeconds * (0.6f + a_s));
+		}
+		// 0 into a vial, 1 to the front, 2 let it out here, 3 let it out in front of him
+		void Do(int a_kind)
+		{
+			auto  pc = RE::PlayerCharacter::GetSingleton();
+			const bool warm = g_hours >= 3.0f;
+			const float s = std::clamp(g_ml / 30.0f + g_hours / 8.0f, 0.2f, 1.6f);
+			switch (a_kind) {
+			case 0: {
+				g_virOverride = g_ml >= 20.0f ? g_settings.virility100 + 0.01f : g_ml >= 10.0f ? g_settings.virility50 + 0.01f : 0.1f;
+				g_dnaToPlayer = true;
+				Blush(15.0f);
+				Notify("……お尻から、小瓶にとろりと移した");
+				GiveDnaBF(g_owner);
+				break;
+			}
+			case 1: {
+				auto owner = RE::TESForm::LookupByID<RE::Actor>(g_owner);
+				auto ctrl = BFController();
+				const float bonus = warm ? 1.0f + std::min(0.5f, g_hours / 12.0f) : 1.0f;
+				const float amount = std::clamp(g_ml / 20.0f, 0.3f, 1.0f) * bonus;
+				if (owner && ctrl) {
+					if (g_settings.naturalConception) {
+						CallMethod(ctrl, "FWController", "AddSperm", nullptr, static_cast<RE::Actor*>(pc), owner, amount);
+					} else if (static_cast<float>(std::random_device{}() % 100u) < 50.0f * amount) {
+						CallMethod(ctrl, "FWController", "Impregnate", nullptr, static_cast<RE::Actor*>(pc), owner, static_cast<std::int32_t>(1));
+					}
+				}
+				Blush(25.0f);
+				Face(13, 60, 20);
+				Womb::Pop("精", Womb::Pluses(amount >= 0.9f ? 3 : amount >= 0.5f ? 2 : 1), Womb::Col(255, 245, 250, 1.0f));
+				if (warm) Womb::Push("♥ 温まった種 ♥", "……" + std::to_string(static_cast<int>(g_hours)) + "時間、体の奥で温めた" + HisName(g_owner) + "の種を、前へ", Womb::Col(255, 130, 175, 1.0f));
+				else Notify("……後ろに溜めていた" + HisName(g_owner) + "の種を、前へ移した");
+				Log("rear: to the front {:.2f} (warm {})", amount, warm);
+				break;
+			}
+			case 3: {
+				static std::mt19937 rng{ std::random_device{}() };
+				auto him = RE::TESForm::LookupByID<RE::Actor>(g_owner);
+				static const char* kHe[] = { "「……全部、溜めてたのか。見せてみろ」", "「栓をしたまま歩いてたのか……俺のを」", "「出すところ、ちゃんと見ててやる」" };
+				static const char* kShe[] = { "「……み、見ないで……っ」", "「あなたのが……出ちゃう……」", "「ずっと……入れてたの……」" };
+				Notify(HisName(g_owner) + kHe[rng() % 3]);
+				Later(1.5f, [s, him] {
+					Notify(kShe[rng() % 3]);
+					Effect(std::min(1.6f, s * 1.3f), true);
+					Womb::Push("♥ 見られながら ♥", "……" + HisName(g_owner) + "の目の前で、彼の種が溢れていく", Womb::Col(255, 100, 165, 1.0f));
+					g_leakOwner = g_owner;
+					LeakStart(2, g_settings.leakSeconds * (0.8f + s));
+					if (him) Camera(RE::PlayerCharacter::GetSingleton(), 5.0f, true, 0.0f);
+				});
+				break;
+			}
+			default: Effect(s, false); break;
+			}
+		}
+		// the plug went in or came out
+		void OnEquip(RE::FormID a_item, bool a_on)
+		{
+			if (!IsPlug(RE::TESForm::LookupByID(a_item))) return;
+			if (a_on) {
+				if (g_r.ml >= 0.5f) {
+					if (g_leak.on && g_leak.kind == 2) LeakStop();
+					if (g_r.plugSince < 0.0f) g_r.plugSince = GameDays();
+					Blush(12.0f);
+					Notify("栓をした。……中のものが、閉じ込められた");
+				}
+				return;
+			}
+			if (g_r.ml < 0.5f || Plugged()) return;
+			g_hours = g_r.plugSince >= 0.0f ? std::max(0.0f, (GameDays() - g_r.plugSince) * 24.0f) : 0.0f;
+			g_ml = g_r.ml;
+			g_owner = g_r.owner;
+			g_r.maxHours = std::max(g_r.maxHours, g_hours);
+			if (g_hours >= 0.5f) ++g_r.times;
+			g_r.ml = 0.0f;
+			g_r.plugSince = -1.0f;
+			Log("rear: plug out after {:.1f} h, {:.1f} ml", g_hours, g_ml);
+			if (g_win) Open(); else Do(2);
+		}
+		// unplugged, it runs out with the leak; when the leak is over, nothing is left
+		void Tick()
+		{
+			if (g_r.ml < 0.5f) return;
+			if (Plugged()) {
+				if (g_r.plugSince < 0.0f) g_r.plugSince = GameDays();
+				return;
+			}
+			if (g_leak.on) return;
+			static float s_dry = 0.0f;
+			const float now = RealSeconds();
+			if (s_dry <= 0.0f) s_dry = now + 90.0f;  // the scene's own leak has a while to start
+			if (now >= s_dry) {
+				g_r.ml = 0.0f;
+				g_r.plugSince = -1.0f;
+				s_dry = 0.0f;
+			}
+		}
+		void __stdcall Render()
+		{
+			const auto vp = KKMenu::MainViewportSize();
+			if (vp.x <= 0) return;
+			const float s = vp.y / 1080.0f;
+			struct Row { std::string t; int kind; };
+			std::vector<Row> rows;
+			if (!g_settings.needVial || FindEmptyVial()) rows.push_back({ "小瓶に移す", 0 });
+			rows.push_back({ g_hours >= 3.0f ? "前に移す（温まった種）" : "前に移す", 1 });
+			rows.push_back({ "ここで出す", 2 });
+			if (auto him = RE::TESForm::LookupByID<RE::Actor>(g_owner); him && !him->IsDead() && him->Is3DLoaded()) {
+				if (auto pc = RE::PlayerCharacter::GetSingleton(); pc && pc->GetPosition().GetDistance(him->GetPosition()) < 1200.0f) {
+					rows.push_back({ HisName(g_owner) + "に見せながら出す", 3 });
+				}
+			}
+			const float rowH = 38.0f * s, w = 380.0f * s, head = 70.0f * s;
+			const float h = head + rowH * static_cast<float>(rows.size()) + 14.0f * s;
+			const KKMenu::ImVec2 pos{ vp.x * 0.5f - w * 0.5f, vp.y * 0.62f - h * 0.5f };
+			KKMenu::SetNextWindowPos(pos);
+			KKMenu::SetNextWindowSize(KKMenu::ImVec2{ w, h });
+			if (!KKMenu::BeginFlags("##BFH_Rear", 431)) {
+				KKMenu::End();
+				return;
+			}
+			auto       dl = KKMenu::WindowDrawList();
+			const auto mouse = KKMenu::MousePos();
+			const bool click = KKMenu::MouseClicked();
+			KKMenu::AddRectFilled(dl, pos, KKMenu::ImVec2{ pos.x + w, pos.y + h }, Womb::Col(30, 8, 22, 0.9f));
+			KKMenu::AddRect(dl, pos, KKMenu::ImVec2{ pos.x + w, pos.y + h }, Womb::Col(255, 140, 190, 0.95f), 2.0f * s);
+			KKMenu::AddText(dl, 21.0f * s, KKMenu::ImVec2{ pos.x + 16.0f * s, pos.y + 10.0f * s }, Womb::Col(255, 200, 225, 1.0f), "♥ 栓を抜いた。中のものを……");
+			const std::string sub = std::format("{}の種　{}ml　{}", HisName(g_owner), static_cast<int>(g_ml), g_hours >= 1.0f ? std::format("{}時間", static_cast<int>(g_hours)) : std::string("少しのあいだ"));
+			KKMenu::AddText(dl, 17.0f * s, KKMenu::ImVec2{ pos.x + 18.0f * s, pos.y + 40.0f * s }, Womb::Col(255, 215, 150, 1.0f), sub.c_str());
+			const int n = static_cast<int>(rows.size());
+			g_sel = std::clamp(g_sel, 0, n - 1);
+			if (KKMenu::KeyPressed(516)) g_sel = (g_sel + 1) % n;
+			if (KKMenu::KeyPressed(515)) g_sel = (g_sel + n - 1) % n;
+			int chosen = -1;
+			for (int r = 0; r < n; ++r) {
+				const float y = pos.y + head + rowH * static_cast<float>(r);
+				const bool  hov = mouse.x >= pos.x && mouse.x <= pos.x + w && mouse.y >= y && mouse.y < y + rowH;
+				if (hov) g_sel = r;
+				if (r == g_sel) KKMenu::AddRectFilled(dl, KKMenu::ImVec2{ pos.x + 6.0f * s, y + 2.0f * s }, KKMenu::ImVec2{ pos.x + w - 6.0f * s, y + rowH - 2.0f * s }, Womb::Col(226, 84, 146, 0.85f));
+				KKMenu::AddText(dl, 22.0f * s, KKMenu::ImVec2{ pos.x + 20.0f * s, y + 7.0f * s }, Womb::Col(255, 245, 250, 1.0f), rows[r].t.c_str());
+				if (hov && click) chosen = r;
+			}
+			if (KKMenu::KeyPressed(525) || KKMenu::KeyPressed(615)) chosen = g_sel;
+			const bool esc = KKMenu::KeyPressed(526);
+			KKMenu::End();
+			if (esc) chosen = -2;
+			if (chosen != -1) {
+				const int kind = chosen >= 0 ? rows[chosen].kind : 2;  // Esc: it just runs out here
+				g_win->store(false);
+				SKSE::GetTaskInterface()->AddTask([kind] { Do(kind); });
+			}
+		}
+		void Init()
+		{
+			if (KKMenu::Installed()) {
+				g_win = KKMenu::AddWindow(Render);
+				if (g_win) g_win->store(false);
+			}
+		}
+		void Reset() { g_r = Rec{}; }
+	}
+
 
 	// ------------------------------------------------------------------ 0.18: after an OStim scene the controls sometimes stay off
 	namespace Unstick
@@ -8854,6 +9117,7 @@ namespace
 			Sfx::Tick();
 			Guard::Tick();
 			Body::Tick();
+			Rear::Tick();
 			Unstick::Tick();
 			Markers::Tick();
 			FhuCondom::Tick();
@@ -9029,6 +9293,9 @@ namespace
 		if (a_ser->OpenRecord('MKNW', 1)) {
 			a_ser->WriteRecordData(Stud::g_know);
 		}
+		if (a_ser->OpenRecord('MREA', 1)) {
+			a_ser->WriteRecordData(Rear::g_r);
+		}
 		if (!a_ser->OpenRecord(kSerDna, 1)) {
 			return;
 		}
@@ -9055,6 +9322,7 @@ namespace
 	void ResetAll()
 	{
 		Stud::g_know = {};
+		Rear::Reset();
 		Stash::Reset();
 		Spank::Reset();
 		Lact::Reset();
@@ -9122,6 +9390,11 @@ namespace
 			}
 			if (type == kSerBal) {
 				a_ser->ReadRecordData(g_bal);
+				continue;
+			}
+			if (type == 'MREA') {
+				Rear::g_r = Rear::Rec{};
+				a_ser->ReadRecordData(&Rear::g_r, std::min<std::uint32_t>(length, sizeof(Rear::Rec)));
 				continue;
 			}
 			if (type == 'MKNW') {
@@ -12764,6 +13037,7 @@ namespace
 				if (kids >= 6 && men >= 4) return V({ "種を選ぶ", "血を集める", "子種に目の肥えた" }, 62) + body + noun;
 				if (kids >= 3) return V({ "孕み癖のついた", "よく孕む", "子だくさんの" }, 63) + body + noun;
 				if (kids >= 1) return V({ "産み落とした", "子持ちの", "一児をもうけた" }, 64) + body + noun;
+				if (Rear::g_r.maxHours >= 6.0f && V({ "a", "b" }, 66) == "a") return V({ "栓をした", "種を抱えた", "栓の外せない", "中に溜めた", "後ろに種を抱いた" }, 67) + body + noun;  // 0.18.53
 				if (r.conceive >= 1) return V({ "孕まされた", "種を宿した", "仕込まれた", "腹に子を抱えた" }, 65) + body + noun;
 				if (Body::Virgin()) return xp >= 20 ? V({ "唇だけ知った", "口づけを覚えた" }, 71) + "小娘" : V({ "生意気な", "お堅い", "身持ちの固い", "気位の高い", "うぶな", "男を知らない" }, 72) + "小娘";
 				if (xp < 60) return V({ "背伸びした", "味を覚えたての", "知ったかぶりの", "浮ついた" }, 73) + "小娘";
@@ -12793,6 +13067,7 @@ namespace
 				if (g_men.size() >= 5) herTags.push_back("子種の蒐集家");
 				if (Shelf::g_made >= 10) herTags.push_back("乳を捧げし者");
 				if (Body::g_rec.conceive >= 3) herTags.push_back("孕み上手");
+				if (Rear::g_r.maxHours >= 6.0f) herTags.push_back("栓をしたまま過ごす女");
 			}
 			if (g_page == 0) {
 				Img((dir / L"cover.jpg").wstring(), 0, 0, 1800, 1300);
@@ -12837,6 +13112,7 @@ namespace
 						if (Lact::On()) now += "・母乳";
 						if (!now.empty()) prof.push_back("いま：" + now);
 						prof.push_back(std::format("搾った乳 {}本", Shelf::g_made));
+						if (Rear::g_r.maxHours >= 0.5f) prof.push_back(std::format("栓をしたまま 最長{}時間（運んだ種 {}ml）", static_cast<int>(Rear::g_r.maxHours), static_cast<int>(Rear::g_r.totalMl)));
 					}
 					for (std::size_t i = 0; i < prof.size(); ++i) T(582, y + i * 30.0f, 19, SUB, prof[i]);
 				}
@@ -14823,6 +15099,7 @@ namespace
 				Body::Init();
 				Shelf::Init();
 				Quick::Init();
+				Rear::Init();
 				Book::Init();
 			}
 			std::thread([] {
