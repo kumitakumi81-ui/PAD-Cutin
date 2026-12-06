@@ -290,6 +290,28 @@
           }
         },
         {
+          "id": "bLadiesFirst:Scene",
+          "text": "彼女が先にイく（男は待つ）",
+          "type": "toggle",
+          "help": "OStim の場面で、あなたが下の回数イくまで、相手の男は果てられない。待っている間、あなたの方が少し高まりやすくなる。4分たっても届かないときは、場面が止まらないよう男も果てられるようになる",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "iLadiesCount:Scene",
+          "text": "男が果てる前にイく回数",
+          "type": "slider",
+          "help": "この回数あなたがイくと、相手の男も果てられるようになる。事後にへたり込みたいなら、下の『へたり込むのに必要なイった回数』と同じにするとよい",
+          "valueOptions": {
+            "min": 1,
+            "max": 6,
+            "step": 1,
+            "formatString": "{0}回",
+            "sourceType": "ModSettingInt"
+          }
+        },
+        {
           "id": "bSweatBridge:Scene",
           "text": "OStim でも汗をかく（Wet Function Redux）",
           "type": "toggle",
