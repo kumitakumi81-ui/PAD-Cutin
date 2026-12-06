@@ -7573,6 +7573,7 @@ namespace
 			if (a_who == g_rawWho.load()) {
 				g_rawDone = true;
 			}
+			Stud::Flag(a_who, static_cast<std::uint16_t>(1u << 14));  // 0.18.53: he finished inside her
 			Womb::Pop("精", Womb::Pluses(1 + static_cast<int>(std::rand() % 3)), Womb::Col(255, 245, 250, 1.0f));  // 0.18.18
 			g_leakOwner = a_who;
 			// the look of it on her right away (OCum's overlay, if installed)
@@ -13265,6 +13266,89 @@ namespace
 					T(582 + 28.0f * Chars(m.name.c_str()) + 14, 630, 17, SUB, m.race);
 					for (std::size_t i = 0; i < lines.size() && i < 3; ++i) T(582, 686 + i * 29.0f, 19, INK, lines[i]);
 					Tags(578, 696 + std::min<std::size_t>(3, lines.size()) * 29.0f + 10, std::vector<std::string>(tags.begin(), tags.begin() + std::min<std::size_t>(4, tags.size())), Cl(160, 80, 200, 1.0f));
+
+					// 0.18.53: the marks of what they did together: ♂♀ joined for the real thing, and a sign for each other way
+					if (auto k = Stud::Find(m.id, false)) {
+						T(582, 884, 22, HOT, "交わりの印");
+						struct Mark { int bit; const char* label; int kind; };
+						static const Mark kMarks[] = { { 8 + 4, "本番", 0 }, { 8 + 5, "お尻", 1 }, { 8 + 1, "口", 2 }, { 8 + 2, "胸", 3 },
+							{ 8 + 0, "手", 4 }, { 8 + 3, "太もも", 5 }, { 14, "中に注がれた", 6 }, { 15, "ゴム越し", 7 } };
+						const auto pink = Cl(226, 70, 140, 1.0f), blue = Cl(70, 110, 210, 1.0f), dim = Cl(150, 120, 135, 0.28f);
+						auto mars = [&](float x, float y, float r, std::uint32_t c, float th) {
+							KKMenu::AddCircle(dl, P(x, y), r * s, c, th * s, 24);
+							const float d = r * 0.7071f;
+							KKMenu::AddLine(dl, P(x + d, y - d), P(x + d + r * 0.85f, y - d - r * 0.85f), c, th * s);
+							KKMenu::AddLine(dl, P(x + d + r * 0.85f, y - d - r * 0.85f), P(x + d + r * 0.2f, y - d - r * 0.85f), c, th * s);
+							KKMenu::AddLine(dl, P(x + d + r * 0.85f, y - d - r * 0.85f), P(x + d + r * 0.85f, y - d - r * 0.2f), c, th * s);
+						};
+						auto venus = [&](float x, float y, float r, std::uint32_t c, float th) {
+							KKMenu::AddCircle(dl, P(x, y), r * s, c, th * s, 24);
+							KKMenu::AddLine(dl, P(x, y + r), P(x, y + r * 2.1f), c, th * s);
+							KKMenu::AddLine(dl, P(x - r * 0.55f, y + r * 1.55f), P(x + r * 0.55f, y + r * 1.55f), c, th * s);
+						};
+						for (int i = 0; i < 8; ++i) {
+							const auto& mk = kMarks[i];
+							const bool  on = (k->pad >> mk.bit) & 1u;
+							const float cx = 625.0f + (i % 4) * 92.0f, cy = 958.0f + (i / 4) * 112.0f;
+							KKMenu::AddCircleFilled(dl, P(cx, cy), 38 * s, on ? Cl(255, 236, 244, 1.0f) : Cl(240, 230, 235, 0.35f), 32);
+							KKMenu::AddCircle(dl, P(cx, cy), 38 * s, on ? pink : dim, 2.5f * s, 32);
+							const auto cp = on ? pink : dim, cb = on ? blue : dim;
+							switch (mk.kind) {
+							case 0:  // ♂ and ♀ joined
+								mars(cx - 8, cy - 5, 11, cb, 3.0f);
+								venus(cx + 7, cy - 4, 11, cp, 3.0f);
+								break;
+							case 1:  // a peach, his arrow at it
+								KKMenu::AddCircleFilled(dl, P(cx - 8, cy + 6), 11 * s, cp, 20);
+								KKMenu::AddCircleFilled(dl, P(cx + 8, cy + 6), 11 * s, cp, 20);
+								KKMenu::AddLine(dl, P(cx, cy - 2), P(cx, cy + 14), Cl(255, 236, 244, 1.0f), 2.0f * s);
+								mars(cx + 8, cy - 14, 6, cb, 2.2f);
+								break;
+							case 2:  // lips
+								KKMenu::AddCircleFilled(dl, P(cx - 7, cy + 2), 9 * s, cp, 20);
+								KKMenu::AddCircleFilled(dl, P(cx + 7, cy + 2), 9 * s, cp, 20);
+								KKMenu::AddCircleFilled(dl, P(cx, cy + 6), 9 * s, cp, 20);
+								KKMenu::AddLine(dl, P(cx - 14, cy + 3), P(cx + 14, cy + 3), Cl(255, 236, 244, 1.0f), 2.0f * s);
+								mars(cx + 14, cy - 14, 5, cb, 2.0f);
+								break;
+							case 3:  // breasts
+								KKMenu::AddCircle(dl, P(cx - 10, cy + 2), 11 * s, cp, 3.0f * s, 20);
+								KKMenu::AddCircle(dl, P(cx + 10, cy + 2), 11 * s, cp, 3.0f * s, 20);
+								KKMenu::AddCircleFilled(dl, P(cx - 10, cy + 4), 2.5f * s, cp, 8);
+								KKMenu::AddCircleFilled(dl, P(cx + 10, cy + 4), 2.5f * s, cp, 8);
+								break;
+							case 4:  // a hand
+								KKMenu::AddCircleFilled(dl, P(cx, cy + 6), 10 * s, cp, 20);
+								for (int f = -2; f <= 1; ++f) KKMenu::AddLine(dl, P(cx + f * 5.0f + 2.5f, cy), P(cx + f * 5.5f + 2.5f, cy - 16), cp, 3.5f * s);
+								KKMenu::AddLine(dl, P(cx - 9, cy + 6), P(cx - 17, cy - 2), cp, 3.5f * s);
+								break;
+							case 5:  // thighs
+								KKMenu::AddLine(dl, P(cx - 9, cy - 16), P(cx - 4, cy + 18), cp, 9.0f * s);
+								KKMenu::AddLine(dl, P(cx + 9, cy - 16), P(cx + 4, cy + 18), cp, 9.0f * s);
+								mars(cx - 2, cy - 4, 4, cb, 1.8f);
+								break;
+							case 6:  // ♀ with a white drop in her
+								venus(cx, cy - 8, 12, cp, 3.0f);
+								KKMenu::AddCircleFilled(dl, P(cx, cy - 6), 5 * s, on ? Cl(255, 255, 255, 1.0f) : dim, 12);
+								KKMenu::AddLine(dl, P(cx - 4, cy - 8), P(cx, cy - 15), on ? Cl(255, 255, 255, 1.0f) : dim, 3.0f * s);
+								KKMenu::AddLine(dl, P(cx + 4, cy - 8), P(cx, cy - 15), on ? Cl(255, 255, 255, 1.0f) : dim, 3.0f * s);
+								KKMenu::AddCircle(dl, P(cx, cy - 6), 5 * s, cp, 1.2f * s, 12);
+								break;
+							default:  // ♂ in a thin skin
+								mars(cx - 3, cy + 3, 10, cb, 3.0f);
+								KKMenu::AddCircle(dl, P(cx - 3, cy + 3), 16 * s, on ? Cl(150, 190, 240, 0.9f) : dim, 1.5f * s, 24);
+								break;
+							}
+							TC(cx, cy + 52, 15, on ? INK : SUB, mk.label);
+						}
+						if (!m.kids.empty() || m.carrying) {  // and the one that took
+							const float cx = 760.0f, cy = 892.0f;
+							KKMenu::AddCircleFilled(dl, P(cx, cy), 20 * s, Cl(255, 225, 236, 1.0f), 32);
+							venus(cx, cy - 6, 7, pink, 2.4f);
+							TC(cx, cy - 7, 10, pink, "♥");
+							T(cx + 26, cy - 12, 17, HOT, "受精");
+						}
+					}
 					// her murmur, top to bottom, right to left
 					std::vector<std::string> mur;
 					if (m.carrying && m.theme == 1) mur = { "こんな……逞しい人の", "子を……孕むなんて", "わたし……もう", "戻れない……" };
@@ -14189,6 +14273,9 @@ namespace
 				if ((act & Stud::kAnal) && Rear::g_openUntil > RealSeconds()) m *= 1.25f;  // 0.18.53: opened by the plug, he can't hold back
 				CallStatic("OActor", "SetExcitementMultiplier", nullptr, him, m);
 				if (act & (Stud::kVag | Stud::kAnal)) Stud::Flag(him->GetFormID(), 4);  // 0.18.52: he has really been inside her
+				for (int k = 0; k < 6; ++k)  // 0.18.53: what they have done together, for the marks in her book
+					if (act & (1u << k)) Stud::Flag(him->GetFormID(), static_cast<std::uint16_t>(1u << (8 + k)));
+				if (sheathed && (act & (Stud::kVag | Stud::kAnal))) Stud::Flag(him->GetFormID(), static_cast<std::uint16_t>(1u << 15));
 				if (g_settings.autoCondom && !g_condomTried && !sheathed && !g_raw && (act & (Stud::kVag | Stud::kAnal)) && Body::g_rawWho.load() != him->GetFormID() && BestCondom()) {
 					g_condomTried = true;
 					PutOn(him);
