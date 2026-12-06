@@ -6797,6 +6797,7 @@ namespace
 	// The waters break first (a gush down her legs, strings of fluid, a spreading pool), then the child comes out onto
 	// the floor between her legs, wet, still joined to her by the cord; the cord hangs and sways by our own rope
 	// physics, both of its ends held. The afterbirth follows with blood, the cord is cut, and the scene clears.
+	namespace Labor { void Tick(float dt); }
 	namespace Birth
 	{
 		using P3 = RE::NiPoint3;
@@ -6997,6 +6998,28 @@ namespace
 				Place(r.seg[i].get(), r.p[i], Look(d), sc);
 			}
 		}
+		// what stays: the cord and the afterbirth become things on the floor that can be picked up
+		void Leave()
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc) return;
+			auto put = [&](std::uint32_t a_local, const P3& a_at) {
+				auto obj = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(a_local));
+				if (!obj) return;
+				if (auto ref = pc->PlaceObjectAtMe(obj, false)) ref->SetPosition(P3{ a_at.x, a_at.y, g.floorZ + 4.0f });
+			};
+			if (!g.cord.p.empty()) {
+				put(0xF2A, g.cord.p[g.cord.p.size() / 2]);
+				for (auto& s : g.cord.seg) Drop(s);
+				g.cord = Rope{};
+			}
+			for (auto& r : g.strands) if (r.kind == 9) for (auto& s : r.seg) Drop(s);
+			std::erase_if(g.strands, [](const Rope& r) { return r.kind == 9; });
+			if (g.placenta) {
+				put(0xF2B, g.placentaPos);
+				Drop(g.placenta);
+			}
+		}
 		void Clear()
 		{
 			for (auto& d : g.drops) Drop(d.node);
@@ -7138,6 +7161,7 @@ namespace
 			const float  now = RealSeconds();
 			float        dt = s_last > 0.0f ? now - s_last : 0.05f;
 			s_last = now;
+			Labor::Tick(std::clamp(dt, 0.001f, 0.1f));
 			if (!g.phase) return;
 			if (auto ui = RE::UI::GetSingleton(); ui && ui->GameIsPaused()) return;
 			dt = std::clamp(dt, 0.001f, 0.05f);
@@ -7166,9 +7190,9 @@ namespace
 				if ((g.drip -= dt) <= 0) g.drip = Rnd(0.3f, 0.9f), Spill(2, 1, 10.0f);
 				if (g.t > 14.0f) Cut();
 			} else if (g.phase == 4) {
-				if (g.t > 30.0f) g.phase = 5, g.t = 0;
+				if (g.t > 30.0f) g.phase = 5, g.t = 0, Leave();
 			} else if (g.phase == 5) {
-				g.fade = 1.0f - std::clamp(g.t / 6.0f, 0.0f, 1.0f);
+				g.fade = 1.0f - std::clamp((g.t - 60.0f) / 20.0f, 0.0f, 1.0f);  // the pools stay a minute, then dry
 				if (g.fade <= 0.0f) { Clear(); return; }
 			}
 			// the cord
@@ -7230,7 +7254,10 @@ namespace
 				m.entry[0][0] = std::cos(p.yaw), m.entry[0][1] = -std::sin(p.yaw), m.entry[1][0] = std::sin(p.yaw), m.entry[1][1] = std::cos(p.yaw), m.entry[2][2] = 1;
 				Place(p.node.get(), p.pos, m, p.r * (g.phase == 5 ? g.fade : 1.0f));
 			}
-			if (g.baby) Place(g.baby.get(), g.babyPos, g.babyRot, g.phase == 5 ? std::max(0.01f, g.fade) : 1.0f);
+			if (g.baby) {
+				if (g.phase == 5 && g.t > 4.0f) Drop(g.baby);  // the child is taken up (Beeing Female's own child from here)
+				else Place(g.baby.get(), g.babyPos, g.babyRot, 1.0f);
+			}
 			if (g.phase == 5) {
 				for (auto& s : g.cord.seg) if (s) s->local.scale *= g.fade;
 				if (g.placenta) g.placenta->local.scale *= g.fade;
@@ -7251,6 +7278,144 @@ namespace
 		}
 	}
 
+
+	// ------------------------------------------------------------------ 0.18.53: labour, pushing with the waves
+	// Before Beeing Female lets the child come, she labours: the pains come in waves; push (Space or a click) while a
+	// wave is high and the child moves down; push between waves and she only tires. Beeing Female's birth is held back
+	// (the DHLP suspend it honours) until the child crowns, then let go. Voices from Data\Sound\fx\BFHeredity\Labor.
+	namespace Labor
+	{
+		std::atomic<bool>* g_win = nullptr;
+		bool  g_on = false, g_done = false, g_started = false;
+		float g_t = 0, g_prog = 0, g_stamina = 1, g_lastPush = -10, g_msgAt = -10, g_crowned = -1;
+		int   g_good = 0, g_bad = 0;
+		std::string g_msg;
+		void Say(const char* a_kind)  // a random voice line of that kind
+		{
+			static std::mt19937 rng{ std::random_device{}() };
+			static const std::map<std::string, int> kCount = { { "mild", 15 }, { "medium", 15 }, { "hot", 15 }, { "scream", 3 }, { "cry", 4 } };
+			auto it = kCount.find(a_kind);
+			if (it == kCount.end()) return;
+			const int  n = 1 + static_cast<int>(rng() % it->second);
+			const auto path = std::filesystem::current_path() / L"Data" / L"Sound" / L"fx" / L"BFHeredity" / L"Labor" / std::format(L"{}{}.wav", std::wstring(it->first.begin(), it->first.end()), n);
+			Video::Wav(path.wstring());
+		}
+		float Wave() { const float c = std::fmod(g_t, 10.0f); return c < 6.0f ? std::sin(c / 6.0f * 3.1416f) : 0.0f; }  // a pain every 10 s, 6 s long
+		void Start()
+		{
+			if (g_started) return;
+			g_started = true;
+			g_on = true;
+			g_t = 0, g_prog = 0, g_stamina = 1, g_good = 0, g_bad = 0, g_crowned = -1;
+			RunModEvent("dhlp-Suspend", {});  // Beeing Female waits for us before the child comes
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			HoldPlayer(true);
+			CallStatic("Debug", "SendAnimationEvent", nullptr, static_cast<RE::TESObjectREFR*>(pc), std::string("Birth_S1"));
+			Womb::Push("陣痛", "波が来たら、力んで。波のあいだは息を整えて", Womb::Col(255, 160, 190, 1.0f));
+			if (g_win) g_win->store(true);
+			Log("labour: started");
+		}
+		void Finish(bool a_crowned)
+		{
+			if (!g_on) return;
+			g_on = false;
+			g_done = true;
+			if (g_win) g_win->store(false);
+			RunModEvent("dhlp-Resume", {});
+			HoldPlayer(false);
+			if (a_crowned) {
+				Say("scream");
+				Womb::Push("♥ 頭が出た ♥", g_bad > g_good ? "長い長い陣痛の末に……" : "最後のひと押しで、するりと", Womb::Col(255, 200, 225, 1.0f));
+			}
+			Log("labour: done ({} good pushes, {} wasted, {:.0f}s)", g_good, g_bad, g_t);
+		}
+		void Push()
+		{
+			if (!g_on || g_t - g_lastPush < 0.35f) return;
+			g_lastPush = g_t;
+			const float w = Wave();
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (w > 0.55f && g_stamina > 0.05f) {  // with the wave: the child moves down
+				const float k = (0.05f + 0.07f * w) * (0.5f + 0.5f * g_stamina);
+				g_prog = std::min(1.0f, g_prog + k);
+				g_stamina = std::max(0.0f, g_stamina - 0.07f);
+				++g_good;
+				Say(g_prog > 0.7f ? "hot" : "medium");
+				Face(9, 85, 90);
+				CallStatic("Game", "ShakeCamera", nullptr, static_cast<RE::TESObjectREFR*>(nullptr), 0.12f + 0.15f * w, 0.4f);
+				g_msg = g_prog > 0.85f ? "もう少し……！" : g_prog > 0.5f ? "降りてきてる……" : "んっ……！";
+			} else {  // against nothing: only tired
+				g_stamina = std::max(0.0f, g_stamina - 0.12f);
+				++g_bad;
+				Say("mild");
+				g_msg = "まだ……波を待って";
+			}
+			g_msgAt = g_t;
+			(void)pc;
+		}
+		void Tick(float dt)
+		{
+			if (!g_on) return;
+			g_t += dt;
+			g_stamina = std::min(1.0f, g_stamina + dt * (Wave() < 0.1f ? 0.09f : 0.02f));  // breath between the pains
+			static float s_cry = 0;
+			if ((s_cry -= dt) <= 0 && Wave() > 0.8f) s_cry = 10.0f, Say(g_stamina < 0.3f ? "cry" : "mild");
+			if (g_prog >= 1.0f && g_crowned < 0) g_crowned = g_t;
+			if (g_crowned >= 0 && g_t - g_crowned > 1.0f) Finish(true);
+			if (g_t > 150.0f) Finish(true);  // she gets there in the end
+		}
+		void __stdcall Render()
+		{
+			const auto vp = KKMenu::MainViewportSize();
+			if (vp.x <= 0 || !g_on) return;
+			const float s = vp.y / 1080.0f, w = 560 * s, h = 150 * s;
+			const KKMenu::ImVec2 pos{ vp.x * 0.5f - w * 0.5f, vp.y * 0.74f };
+			KKMenu::SetNextWindowPos(pos);
+			KKMenu::SetNextWindowSize(KKMenu::ImVec2{ w, h });
+			if (!KKMenu::BeginFlags("##BFH_Labor", 431)) { KKMenu::End(); return; }
+			auto dl = KKMenu::WindowDrawList();
+			auto V = [&](float x, float y) { return KKMenu::ImVec2{ pos.x + x * s, pos.y + y * s }; };
+			KKMenu::AddRectFilled(dl, pos, KKMenu::ImVec2{ pos.x + w, pos.y + h }, Womb::Col(28, 6, 18, 0.82f));
+			KKMenu::AddRect(dl, pos, KKMenu::ImVec2{ pos.x + w, pos.y + h }, Womb::Col(255, 140, 190, 0.9f), 2 * s);
+			KKMenu::AddText(dl, 20 * s, V(16, 8), Womb::Col(255, 205, 225, 1), "陣痛　― 波が高いときに［Space］かクリックで力む ―");
+			// the wave
+			const float wv = Wave();
+			for (int i = 0; i < 100; ++i) {
+				const float t0 = g_t - 5.0f + i * 0.1f, c = std::fmod(std::max(0.0f, t0), 10.0f);
+				const float hv = t0 < 0 ? 0 : (c < 6.0f ? std::sin(c / 6.0f * 3.1416f) : 0.0f);
+				KKMenu::AddRectFilled(dl, V(16 + i * 5.2f, 92 - hv * 44), V(16 + i * 5.2f + 4.2f, 92), hv > 0.55f ? Womb::Col(255, 90, 150, 0.95f) : Womb::Col(200, 140, 170, 0.6f));
+			}
+			KKMenu::AddLine(dl, V(16 + 50 * 5.2f, 40), V(16 + 50 * 5.2f, 96), Womb::Col(255, 255, 255, 0.9f), 2 * s);
+			KKMenu::AddLine(dl, V(16, 92 - 0.55f * 44), V(536, 92 - 0.55f * 44), Womb::Col(255, 220, 140, 0.35f), 1 * s);
+			// the child coming down, and her breath
+			KKMenu::AddRectFilled(dl, V(16, 104), V(536, 116), Womb::Col(70, 30, 50, 1));
+			KKMenu::AddRectFilled(dl, V(16, 104), V(16 + 520 * g_prog, 116), Womb::Col(255, 150, 200, 1));
+			KKMenu::AddText(dl, 15 * s, V(18, 118), Womb::Col(255, 220, 235, 1), std::format("赤ちゃん {}%", static_cast<int>(g_prog * 100)).c_str());
+			KKMenu::AddRectFilled(dl, V(330, 122), V(536, 132), Womb::Col(40, 40, 60, 1));
+			KKMenu::AddRectFilled(dl, V(330, 122), V(330 + 206 * g_stamina, 132), g_stamina > 0.3f ? Womb::Col(150, 200, 255, 1) : Womb::Col(255, 120, 120, 1));
+			KKMenu::AddText(dl, 14 * s, V(270, 119), Womb::Col(200, 220, 255, 1), "息");
+			if (g_t - g_msgAt < 1.6f) KKMenu::AddText(dl, 22 * s, V(380, 40), Womb::Col(255, 240, 200, 1), g_msg.c_str());
+			else if (wv < 0.1f) KKMenu::AddText(dl, 18 * s, V(370, 44), Womb::Col(200, 220, 255, 0.9f), "ひっ、ひっ、ふー……");
+			const bool push = KKMenu::KeyPressed(524) || KKMenu::MouseClicked();
+			KKMenu::End();
+			if (push) SKSE::GetTaskInterface()->AddTask([] { Push(); });
+		}
+		void Init()
+		{
+			if (KKMenu::Installed()) {
+				g_win = KKMenu::AddWindow(Render);
+				if (g_win) g_win->store(false);
+			}
+		}
+		// from the womb: the labour starts in her last half hour; a new pregnancy resets it
+		void OnWomb(int a_st, float a_daysIn)
+		{
+			if (a_st == 7 && !g_started && a_daysIn > Womb::Length(7) - 0.02f) SKSE::GetTaskInterface()->AddTask([] { Start(); });
+			if (a_st < 5) g_started = false, g_done = false;
+			if (a_st == 8 && g_on) SKSE::GetTaskInterface()->AddTask([] { Finish(false); });
+		}
+	}
+
 	void UpdateFetus()
 	{
 		auto pc = RE::PlayerCharacter::GetSingleton();
@@ -7267,6 +7432,7 @@ namespace
 		}
 		std::string want;
 		Birth::OnWomb(st, daysIn, st >= 5 && st <= 7 ? FetusVariant(look, dadId, dadRace, pc) : std::string());
+		Labor::OnWomb(st, daysIn);
 		if (g_settings.fetusModel && st >= 5 && st <= 7) {
 			const int step = st == 5 ? (daysIn < Womb::Length(5) * 0.5f ? 1 : 2) : 3;
 			{
@@ -7360,7 +7526,9 @@ namespace
 				if (!belly) return RE::BSVisit::BSVisitControl::kContinue;  // only the body that carries the belly
 				auto desc = part.vertexDesc;
 				if (!desc.HasFlag(RE::BSGraphics::Vertex::VF_SKINNED)) return RE::BSVisit::BSVisitControl::kContinue;
-				const std::uint32_t stride = static_cast<std::uint32_t>(desc.desc & 0xF) * 4;
+				std::uint64_t rawDesc = 0;
+				std::memcpy(&rawDesc, &desc, sizeof(rawDesc));
+				const std::uint32_t stride = static_cast<std::uint32_t>(rawDesc & 0xF) * 4;
 				const bool          full = desc.HasFlag(RE::BSGraphics::Vertex::VF_FULLPREC);
 				const std::uint32_t skinOff = desc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_SKINNING);
 				if (stride < 16 || nb > 256) return RE::BSVisit::BSVisitControl::kContinue;
@@ -17040,6 +17208,7 @@ namespace
 				Quick::Init();
 				Rear::Init();
 				Kin::Init();
+				Labor::Init();
 				Book::Init();
 			}
 			std::thread([] {

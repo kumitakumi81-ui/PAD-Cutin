@@ -20,5 +20,6 @@ namespace Video
 	bool Exists(const std::wstring& a_name);
 	void Veil(float a_to, float a_seconds);  // a white veil over the whole screen (0 = none, 1 = white), eased over a_seconds
 	void Stop();
+	void Wav(const std::wstring& a_path);  // 0.18.53: one short sound file, async (a new one cuts the last)
 	void __stdcall Draw();  // SKSE Menu Framework HUD callback
 }

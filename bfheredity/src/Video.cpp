@@ -334,3 +334,11 @@ namespace Video
 		KKMenu::AddRect(list, KKMenu::ImVec2{ a.x - 3, a.y - 3 }, KKMenu::ImVec2{ b.x + 3, b.y + 3 }, (A << 24) | 0x00D8C8B0, 1.5f);
 	}
 }
+
+namespace Video
+{
+	void Wav(const std::wstring& a_path)
+	{
+		if (!Playing()) PlaySoundW(a_path.c_str(), nullptr, SND_FILENAME | SND_ASYNC | SND_NODEFAULT);
+	}
+}
