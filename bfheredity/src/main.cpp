@@ -128,6 +128,9 @@ namespace
 		float         eggKillChance = 0.10f;    // a chaurus the player kills carries one
 		float         eggDays = 5.0f;           // days she carries them (without Estrus Unified)
 		std::int32_t  eggCount = 3;             // eggs she lays         // "collect" plays a SexLab / OStim solo scene (OStrands etc. draw it) instead of Soulgem Oven's animation
+		bool          assistUndress = true;     // 0.18.51: in a collection scene he takes his top off (SOS shows)
+		int           herAge = 22;              // 0.18.51: her age when the story began (18 and up)
+		bool          manTraits = true;         // 0.18.51: every man has his own stamina and weak spots
 		int           assistFramework = 0;      // "help him" collection: 0 = OStim if loaded else SexLab, 1 = SexLab, 2 = OStim
 		bool          naturalConception = true;  // the DNA goes in as Beeing Female sperm: a child only when she ovulates (BF's own rules)
 		float         testMinDays = 1.0f;        // a pregnancy test shows positive this many days after conception
@@ -213,6 +216,12 @@ namespace
 				g_settings.ladiesFirst = b();
 			} else if (key == "iladiescount") {
 				g_settings.ladiesCount = std::atoi(val.c_str());
+			} else if (key == "bassistundress") {
+				g_settings.assistUndress = b();
+			} else if (key == "iherage") {
+				g_settings.herAge = std::max(18, std::atoi(val.c_str()));
+			} else if (key == "bmantraits") {
+				g_settings.manTraits = b();
 			} else if (key == "bsweatlife") {
 				g_settings.sweatLife = b();
 			} else if (key == "fsweatamount") {
@@ -1395,6 +1404,55 @@ namespace
 		CollectFrom(ref ? ref->As<RE::Actor>() : nullptr);
 	}
 
+	// 0.18.51: every man has his own stamina and weak spots (stable, from his id, race and level); what she has found out
+	// about him is kept in the co-save ('MKNW'). The kinds of touch: hand, mouth, breasts, thighs, the real thing, behind.
+	namespace Stud
+	{
+		enum Act : std::uint32_t { kHand = 1, kMouth = 2, kBreast = 4, kThigh = 8, kVag = 16, kAnal = 32 };
+		inline const char* kActName[] = { "手", "口", "胸", "太もも", "本番", "お尻" };
+		inline std::atomic<std::uint32_t> g_act{ 0 };    // what her scene does to him right now
+		inline float                      g_conquer = 1.0f;  // the next bottle's bonus for how she won him
+		struct Know { RE::FormID id = 0; std::uint8_t mask = 0; std::uint8_t tier = 0xFF; std::uint16_t pad = 0; };
+		inline std::array<Know, 96> g_know{};
+		struct Prof { int tier; float endure; int weak; int weak2; int strong; };
+		inline Prof Of(RE::Actor* a)
+		{
+			Prof p{ 1, 1.0f, 0, -1, 1 };
+			if (!a) return p;
+			std::uint32_t h = a->GetFormID() * 2654435761u;
+			h ^= h >> 15;
+			h *= 2246822519u;
+			h ^= h >> 13;
+			p.weak = static_cast<int>(h % 6);
+			p.strong = static_cast<int>((h / 6) % 5);
+			if (p.strong >= p.weak) ++p.strong;
+			p.weak2 = ((h >> 20) & 3) == 0 ? static_cast<int>((h >> 22) % 6) : -1;
+			if (p.weak2 == p.weak || p.weak2 == p.strong) p.weak2 = -1;
+			float score = static_cast<float>((h >> 8) % 100);
+			if (auto r = a->GetRace(); r && r->GetFormID() == 0x13747) score += 25.0f;  // orc
+			if (auto r = a->GetRace(); r && r->GetFormID() == 0x13746) score += 10.0f;  // nord
+			score += std::min(30.0f, static_cast<float>(a->GetLevel()) * 0.6f);
+			p.tier = score < 45.0f ? 0 : score < 85.0f ? 1 : score < 115.0f ? 2 : 3;
+			static constexpr float kEndure[] = { 1.35f, 1.0f, 0.6f, 0.38f };
+			p.endure = kEndure[p.tier];
+			return p;
+		}
+		inline const char* TierName(int t) { return t == 0 ? "イきやすい" : t == 1 ? "ふつう" : t == 2 ? "手強い" : "難攻不落"; }
+		inline Know* Find(RE::FormID a_id, bool a_make)
+		{
+			for (auto& k : g_know) if (k.id == a_id) return &k;
+			if (!a_make) return nullptr;
+			for (auto& k : g_know) if (!k.id) { k = Know{ a_id, 0, 0xFF }; return &k; }
+			return &g_know[a_id % g_know.size()];
+		}
+		inline void Learn(RE::FormID a_id, int a_kind, int a_tier)
+		{
+			auto k = Find(a_id, true);
+			k->id = a_id;
+			if (a_kind >= 0) k->mask |= static_cast<std::uint8_t>(1u << a_kind);
+			if (a_tier >= 0) k->tier = static_cast<std::uint8_t>(a_tier);
+		}
+	}
 	float  g_amountMul = 1.0f;  // how the sample was asked for changes how much comes out (strip dance > panties > plain ask)
 	namespace Lact { bool Buffed(RE::FormID a_him); }
 	void CollectFrom(RE::Actor* a)
@@ -1481,6 +1539,7 @@ namespace
 				if (Lact::Buffed(id)) {
 					mul *= 1.35f;  // 0.18.26: fed on her milk, his seed is richer
 				}
+				mul *= std::exchange(Stud::g_conquer, 1.0f);  // 0.18.51: a hard man won gives richer seed
 				vir *= mul;
 				if (g_settings.needVial && !TakeEmptyVial()) {
 					Notify("空の小瓶がなく、受け止められなかった");
@@ -3118,6 +3177,8 @@ namespace
 	}
 
 	RE::FormID g_assistCondom = 0;  // the condom she gave him for this scene (0 = none)
+	std::int32_t CountOf(RE::TESObjectREFR* a_ref, RE::TESBoundObject* a_obj);
+	std::pair<RE::FormID, RE::FormID> g_assistCloth{ 0, 0 };  // 0.18.51: the man and the top he took off for the scene
 	bool       IsCondom(RE::TESForm* a_form);
 	void       GiveUsedCondom(RE::FormID a_him, bool a_found);
 	bool       HasUsedCondom(RE::FormID a_him);
@@ -3133,6 +3194,13 @@ namespace
 			Later(1.0f, [on] { Notify(on == 1 ? "……お尻に、熱いものが伝っていく。指で掬って、小瓶に落とした" : "……胸元を、白いものが伝う。指で掬って、小瓶に落とした"); });
 		}
 		Log("assist: scene over, collecting from {:08X}", a_npc);
+		if (const auto cl = std::exchange(g_assistCloth, { 0, 0 }); cl.first) {  // 0.18.51: he dresses again
+			Later(6.0f, [cl] {
+				auto him = RE::TESForm::LookupByID<RE::Actor>(cl.first);
+				auto arm = RE::TESForm::LookupByID(cl.second);
+				if (him && arm && CountOf(him, arm->As<RE::TESBoundObject>()) > 0) CallMethod(him, "Actor", "EquipItem", nullptr, arm, false, true);
+			});
+		}
 		const float mul = std::exchange(g_amountMul, 1.0f);
 		const RE::FormID condom = std::exchange(g_assistCondom, 0);
 		// wait a moment after the scene: the bottle appears once it is really over (and other mods have finished with the climax)
@@ -3204,6 +3272,17 @@ namespace
 							Notify("OStim のシーンを始められませんでした");
 							g_dnaBusy = false;
 							return;
+						}
+						if (g_settings.assistUndress) {  // 0.18.51: his top comes off, so SOS shows; it goes back on afterwards
+							Later(1.5f, [id] {
+								auto him = RE::TESForm::LookupByID<RE::Actor>(id);
+								auto arm = him ? him->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kBody) : nullptr;
+								if (arm && !IsCondom(arm)) {
+									g_assistCloth = { id, arm->GetFormID() };
+									CallMethod(him, "Actor", "UnequipItem", nullptr, static_cast<RE::TESForm*>(arm), false, true);
+									Log("assist: {:08X} took off {:08X}", id, arm->GetFormID());
+								}
+							});
 						}
 						WaitWhile([tid](std::function<void(bool)> a_answer) {
 							CallStatic("OThread", "IsRunning", [a_answer](const RE::BSScript::Variable& r) { a_answer(r.IsBool() && r.GetBool()); }, static_cast<std::int32_t>(tid));
@@ -7268,7 +7347,7 @@ namespace
 			CallStatic(
 				"OMetadata", "GetActionTypes",
 				[](const RE::BSScript::Variable& v) {
-					std::uint32_t fl = 0;
+					std::uint32_t fl = 0, ma = 0;
 					bool spank = false, grope = false, suck = false;  // 0.18.19/21
 					if (v.IsArray()) {
 						if (auto arr = v.GetArray()) {
@@ -7278,6 +7357,12 @@ namespace
 								else if (t == "vaginalsex") fl |= kVag;
 								else if (t == "analsex") fl |= kAnal;
 								else if (t == "thighjob") fl |= kThigh;
+								if (t == "handjob" || t == "malemasturbation") ma |= Stud::kHand;
+								else if (t == "blowjob" || t == "deepthroat" || t == "lickingpenis" || t == "suckingpenis") ma |= Stud::kMouth;
+								else if (t == "boobjob") ma |= Stud::kBreast;
+								else if (t == "thighjob") ma |= Stud::kThigh;
+								else if (t == "vaginalsex") ma |= Stud::kVag;
+								else if (t == "analsex") ma |= Stud::kAnal;
 								if (t == "spanking") spank = true;
 								if (t == "gropingbreast" || t == "breastslapping") grope = true;
 								if (t == "suckingnipple" || t == "lickingnipple") suck = true;
@@ -7285,6 +7370,7 @@ namespace
 						}
 					}
 					g_sceneFlags = fl;
+					Stud::g_act = ma;
 					g_threadFlags |= fl;
 					Spank::SetActive(Spank::kButt, spank);
 					Spank::SetActive(Spank::kGrope, grope);
@@ -8858,6 +8944,9 @@ namespace
 		if (a_ser->OpenRecord('BREC', 1)) {
 			a_ser->WriteRecordData(Body::g_rec);
 		}
+		if (a_ser->OpenRecord('MKNW', 1)) {
+			a_ser->WriteRecordData(Stud::g_know);
+		}
 		if (!a_ser->OpenRecord(kSerDna, 1)) {
 			return;
 		}
@@ -8883,6 +8972,7 @@ namespace
 
 	void ResetAll()
 	{
+		Stud::g_know = {};
 		Stash::Reset();
 		Spank::Reset();
 		Lact::Reset();
@@ -8950,6 +9040,11 @@ namespace
 			}
 			if (type == kSerBal) {
 				a_ser->ReadRecordData(g_bal);
+				continue;
+			}
+			if (type == 'MKNW') {
+				Stud::g_know = {};
+				a_ser->ReadRecordData(&Stud::g_know, std::min<std::uint32_t>(length, sizeof(Stud::g_know)));
 				continue;
 			}
 			if (type == 'BREC') {
@@ -12623,10 +12718,42 @@ namespace
 				Tags(578, 346 + herLines.size() * 29.0f + 10, herTags, Cl(214, 70, 130, 1.0f));
 				{
 					const float y = 346 + herLines.size() * 29.0f + 10 + ((herTags.size() + 1) / 2) * 40.0f + 30;
-					T(582, y, 19, SUB, std::format("交わり（前） {}回", Body::g_rec.frontRecv + Body::g_rec.front));
-					T(582, y + 30, 19, SUB, std::format("受精 {}回　子 {}人", Body::g_rec.conceive, g_kidsTotal));
-					T(582, y + 60, 19, SUB, std::format("絶頂 {}回", Body::g_rec.climax));
-					T(582, y + 90, 19, SUB, std::format("搾った乳 {}本", Shelf::g_made));
+					// 0.18.51: her profile, as an eroge heroine's sheet: age, height, measurements, what she has lived, her body now
+					std::vector<std::string> prof;
+					{
+						auto        base = pc ? pc->GetActorBase() : nullptr;
+						const float weight = base ? base->weight : 50.0f;
+						float       hgt = base ? base->height : 1.0f;
+						if (auto rc = pc ? pc->GetRace() : nullptr) hgt *= rc->data.height[1];
+						int st = -1;
+						float days = 0.0f;
+						{
+							std::scoped_lock l(Womb::g_lock);
+							st = Womb::g_data.state;
+							days = Womb::g_data.daysIn;
+						}
+						const int   years = RE::Calendar::GetSingleton() ? static_cast<int>(RE::Calendar::GetSingleton()->GetDaysPassed() / 365.0f) : 0;
+						const int   age = std::max(18, g_settings.herAge) + years;
+						const float belly = st == 4 ? 3.0f : st == 5 ? 12.0f : st == 6 || st == 7 ? 24.0f : 0.0f;
+						const int   B = static_cast<int>(78.0f + weight * 0.18f + (Lact::On() ? 4.0f : 0.0f) + (st >= 4 && st <= 7 ? 3.0f : 0.0f));
+						const int   Wst = static_cast<int>(56.0f + weight * 0.10f + belly);
+						const int   H = static_cast<int>(82.0f + weight * 0.16f + (g_kidsTotal > 0 ? 2.0f : 0.0f));
+						const int   under = static_cast<int>(64.0f + weight * 0.08f);
+						const int   cupI = std::clamp(static_cast<int>((B - under - 7) / 2.5f), 0, 9);
+						static const char* kCup[] = { "A", "B", "C", "D", "E", "F", "G", "H", "I", "J" };
+						prof.push_back(std::format("{}歳　身長 {}cm", age, static_cast<int>(165.0f * hgt)));
+						prof.push_back(std::format("B{}({})　W{}　H{}", B, kCup[cupI], Wst, H));
+						prof.push_back(std::format("経験人数 {}人　{}", static_cast<int>(g_men.size()), Body::FirstLine()));
+						prof.push_back(std::format("交わり {}回　絶頂 {}回", Body::g_rec.frontRecv + Body::g_rec.front + Body::g_rec.rear, Body::g_rec.climax));
+						prof.push_back(std::format("受精 {}回　出産 {}人", Body::g_rec.conceive, g_kidsTotal));
+						std::string now = Womb::Name(st);
+						if (st >= 4 && st <= 7) now += std::format("（{}日目）", static_cast<int>(days) + 1);
+						if (st == 1) now += "・危険日";
+						if (Lact::On()) now += "・母乳";
+						if (!now.empty()) prof.push_back("いま：" + now);
+						prof.push_back(std::format("搾った乳 {}本", Shelf::g_made));
+					}
+					for (std::size_t i = 0; i < prof.size(); ++i) T(582, y + i * 30.0f, 19, SUB, prof[i]);
 				}
 				for (std::size_t i = 0; i < g_men.size() && i < 8; ++i) {
 					const auto& m = g_men[i];
@@ -12711,6 +12838,11 @@ namespace
 					if (m.bottles) tags.push_back(std::format("種の瓶 {}本", m.bottles));
 					if (m.milk) tags.push_back("乳を飲んだ");
 					if (m.tier >= 100) tags.push_back("種が濃い");
+					if (auto k = Stud::Find(m.id, false)) {  // 0.18.51: what she has found out about him
+						if (k->tier != 0xFF) tags.push_back(Stud::TierName(k->tier));
+						for (int w = 0; w < 6; ++w)
+							if (k->mask & (1u << w)) tags.push_back(std::string("弱点：") + Stud::kActName[w]);
+					}
 					const int love = std::clamp(1 + conc + (m.poured > 2 ? 1 : 0) + (m.milk ? 1 : 0) + (m.first ? 1 : 0), 1, 4);
 					std::string hearts = "相性 ";
 					for (int h = 0; h < 4; ++h) hearts += h < love ? "♥" : "♡";
@@ -13460,6 +13592,70 @@ namespace
 		int                     g_her = 0;
 		std::uint32_t           g_gen = 0;
 		bool                    g_held = false;
+		// 0.18.51: his own stamina and weak spots. Every 2 s his OStim excitement multiplier follows what she is doing to him:
+		// a weak spot makes it race, his strong one barely moves it, nothing at all lets it sink. Holding him at the edge
+		// (excitement 85+ while she gives him nothing) stores up: the longer, the richer his seed when he finally comes.
+		std::uint32_t g_lastAct = 0xFFFFFFFFu;
+		float         g_edge = 0.0f;
+		bool          g_edgeTold = false, g_tierTold = false;
+		float         g_watched = 0.0f;
+		void Watch(std::uint32_t a_gen)
+		{
+			Later(2.0f, [a_gen] {
+				if (a_gen != g_gen) return;
+				Watch(a_gen);
+				if (!g_settings.manTraits || g_men.empty()) return;
+				auto him = RE::TESForm::LookupByID<RE::Actor>(g_men.front());
+				if (!him) return;
+				const auto p = Stud::Of(him);
+				const std::uint32_t act = Stud::g_act.load();
+				bool weak = false, strong = false;
+				int  hit = -1;
+				for (int k = 0; k < 6; ++k) {
+					if (!(act & (1u << k))) continue;
+					if (k == p.weak || k == p.weak2) weak = true, hit = k;
+					else if (k == p.strong) strong = true;
+				}
+				const float pace = std::clamp(g_settings.manPace, 0.1f, 1.5f) * p.endure;
+				const float m = act == 0 ? pace * 0.25f : weak ? pace * 1.9f : strong ? pace * 0.45f : pace;
+				CallStatic("OActor", "SetExcitementMultiplier", nullptr, him, m);
+				g_watched += 2.0f;
+				const std::string name = him->GetDisplayFullName() ? him->GetDisplayFullName() : "彼";
+				if (act != g_lastAct) {
+					g_lastAct = act;
+					static std::mt19937 rng{ std::random_device{}() };
+					if (weak) {
+						static const char* kW[] = { "「……っ、そこは……！」", "「くっ……それは、まずい……」", "「待て、そこは……っ」" };
+						Notify(name + kW[rng() % 3]);
+						const bool fresh = !(Stud::Find(him->GetFormID(), false) && (Stud::Find(him->GetFormID(), false)->mask & (1u << hit)));
+						Stud::Learn(him->GetFormID(), hit, -1);
+						if (fresh) Notify(std::format("……彼は「{}」が弱いみたい", Stud::kActName[hit]));
+						Blush(8.0f);
+					} else if (strong) {
+						static const char* kS[] = { "……まだ、余裕そうだ", "……彼は涼しい顔をしている", "……これは、効いていない" };
+						Notify(kS[rng() % 3]);
+					}
+				}
+				if (!g_tierTold && g_watched >= 30.0f) {
+					g_tierTold = true;
+					Stud::Learn(him->GetFormID(), -1, p.tier);
+					if (p.tier >= 2) Notify(p.tier == 3 ? "……この人、まったく果てる気配がない" : "……この人、なかなか果てない");
+					else if (p.tier == 0) Notify("……この人、もう息が荒い");
+				}
+				// the edge: is he close while she gives him nothing?
+				const RE::FormID id = him->GetFormID();
+				CallStatic("OActor", "GetExcitement", [id, act](const RE::BSScript::Variable& v) {
+					const float ex = v.IsFloat() ? v.GetFloat() : (v.IsInt() ? static_cast<float>(v.GetSInt()) : 0.0f);
+					if (ex >= 85.0f && act == 0) {
+						g_edge += 2.0f;
+						if (!g_edgeTold) {
+							g_edgeTold = true;
+							Notify("……寸前で、手を止めた。彼の息が荒い");
+						}
+					}
+				}, him);
+			});
+		}
 		void Free()
 		{
 			if (!g_held) {
@@ -13481,6 +13677,12 @@ namespace
 			g_her = 0;
 			g_held = g_settings.ladiesFirst;
 			const auto gen = ++g_gen;
+			g_lastAct = 0xFFFFFFFFu;
+			g_edge = 0.0f;
+			g_edgeTold = g_tierTold = false;
+			g_watched = 0.0f;
+			Watch(gen);
+			Stud::g_conquer = 1.0f;
 			for (int i = 0; i < 4; ++i) {
 				Later(0.8f + 0.2f * i, [i, gen] {
 					CallStatic("OThread", "GetActor", [gen](const RE::BSScript::Variable& v) {
@@ -13527,6 +13729,20 @@ namespace
 		}
 		void End()
 		{
+			if (g_settings.manTraits && !g_men.empty()) {  // 0.18.51: how she won him decides how rich his seed is
+				if (auto him = RE::TESForm::LookupByID<RE::Actor>(g_men.front())) {
+					const auto  p = Stud::Of(him);
+					static constexpr float kBonus[] = { 1.0f, 1.1f, 1.3f, 1.6f };
+					const float c = kBonus[p.tier] + std::min(0.5f, g_edge / 120.0f);
+					Stud::g_conquer = c;
+					if (c >= 1.05f) Notify(std::format("……{}を果てさせた（{}{}）。種が濃くなる", him->GetDisplayFullName() ? him->GetDisplayFullName() : "彼", Stud::TierName(p.tier), g_edge >= 4.0f ? std::format("・焦らし {:.0f}秒", g_edge) : std::string()));
+					Log("man: {:08X} tier {} edge {:.0f}s -> x{:.2f}", him->GetFormID(), p.tier, g_edge, c);
+				}
+			}
+			g_lastAct = 0xFFFFFFFFu;
+			g_edge = 0.0f;
+			g_edgeTold = g_tierTold = false;
+			g_watched = 0.0f;
 			++g_gen;
 			Free();
 			for (auto id : g_men) {
