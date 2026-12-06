@@ -3220,7 +3220,7 @@ namespace
 	{
 		const int n = ++g_spankBred;
 		CallStatic("StorageUtil", "SetIntValue", nullptr, static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton()), std::string("BFH.SpankBred"), static_cast<std::int32_t>(n));
-		static const char* kTitle[] = { "叩かれて濡れる小娘", "尻を差し出す孕み娘", "叩かれ孕みの淫ら娘" };
+		static const char* kTitle[] = { "紅桃の小娘", "打たれ咲きの孕み娘", "孕み尻の姫君" };
 		const char* t = kTitle[n >= 5 ? 2 : n >= 3 ? 1 : 0];
 		Body::Grow(Body::g_rec.sensHip, 6.0f);  // her hips learned it; like any sensitivity it settles back over days
 		Blush(60.0f);
@@ -14525,7 +14525,7 @@ namespace
 				T(582, 270, 28, INK, me);
 				T(582 + 28.0f * Chars(me.c_str()) + 14, 280, 17, SUB, myRace);
 				if (const int sb = g_spankBred.load(); sb > 0) {  // 0.18.54: her special title, in gold
-					static const char* kSp[] = { "叩かれて濡れる小娘", "尻を差し出す孕み娘", "叩かれ孕みの淫ら娘" };
+					static const char* kSp[] = { "紅桃の小娘", "打たれ咲きの孕み娘", "孕み尻の姫君" };
 					PillG(582, 222, std::string("★ ") + kSp[sb >= 5 ? 2 : sb >= 3 ? 1 : 0], 214, 160, 48);
 				}
 				for (std::size_t i = 0; i < herLines.size(); ++i) T(582, 336 + i * 29.0f, 19, INK, herLines[i]);
@@ -14820,7 +14820,7 @@ namespace
 				T(582, 270, 28, INK, me);
 				T(582 + 28.0f * 3 + 14, 280, 17, SUB, myRace);
 				if (const int sb = g_spankBred.load(); sb > 0) {  // 0.18.54: her special title, in gold
-					static const char* kSp[] = { "叩かれて濡れる小娘", "尻を差し出す孕み娘", "叩かれ孕みの淫ら娘" };
+					static const char* kSp[] = { "紅桃の小娘", "打たれ咲きの孕み娘", "孕み尻の姫君" };
 					PillG(582, 222, std::string("★ ") + kSp[sb >= 5 ? 2 : sb >= 3 ? 1 : 0], 214, 160, 48);
 				}
 				for (std::size_t i = 0; i < herLines.size() && i < 3; ++i) T(582, 336 + i * 29.0f, 19, INK, herLines[i]);
