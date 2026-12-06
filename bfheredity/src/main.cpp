@@ -99,7 +99,7 @@ namespace
 		int           tiredClimax = 2;          // climaxes in one scene needed for it
 		int           testFilm = 0;             // 0.18.30: MCM テスト page - which scene to play once the menu closes
 		bool          shimeGame = true;         // 締めるミニゲーム in OStim scenes with penetration
-		std::uint32_t shimeKey = 0x2A;          // 0.18.6: the squeeze key (SkyUI key code: keyboard scan code, mouse 256+, pad 266+). Left Shift
+		std::uint32_t shimeKey = 260;           // 0.18.52: the squeeze key (SkyUI key code: keyboard scan code, mouse 256+, pad 266+). Mouse button 5 (was Left Shift)
 		bool          shimeFx = true;           // 0.18.6: heartbeat, flashes, rumble, voice, slow motion at his climax
 		bool          fhuCondom = true;         // 0.18.9: Fill Her Up - nothing stays inside when he wore a condom
 		bool          fhuLeak = true;           // 0.18.9: Fill Her Up - running out after a scene also empties her belly a little
@@ -130,7 +130,8 @@ namespace
 		std::int32_t  eggCount = 3;             // eggs she lays         // "collect" plays a SexLab / OStim solo scene (OStrands etc. draw it) instead of Soulgem Oven's animation
 		bool          autoCondom = true;        // 0.18.52: before he goes inside, she has him put on her best condom
 		bool          condomAsk = true;         // 0.18.52: a hard man who can't finish asks to take it off
-		std::uint32_t rawKey = 0x15;            // 0.18.52: she lets him / tells him to take it off (Y)
+		std::uint32_t rawKey = 0;               // 0.18.52: optional direct key to have it off (the scene menu has it too)
+		std::uint32_t actKey = 259;             // 0.18.52: the scene menu (mouse button 4)
 		bool          assistUndress = true;     // 0.18.51: in a collection scene he takes his top off (SOS shows)
 		int           herAge = 22;              // 0.18.51: her age when the story began (18 and up)
 		bool          manTraits = true;         // 0.18.51: every man has his own stamina and weak spots
@@ -223,6 +224,8 @@ namespace
 				g_settings.autoCondom = b();
 			} else if (key == "bcondomask") {
 				g_settings.condomAsk = b();
+			} else if (key == "iactkey") {
+				g_settings.actKey = static_cast<std::uint32_t>(std::atoi(val.c_str()));
 			} else if (key == "irawkey") {
 				g_settings.rawKey = static_cast<std::uint32_t>(std::atoi(val.c_str()));
 			} else if (key == "bassistundress") {
@@ -1082,6 +1085,8 @@ namespace
 	void PhotoStart(int a_kind);  // 0.18.46: free-angle photo of her (0 figure, 1 face, 2.. a body part)
 	bool PhotoKey(std::uint32_t a_code);
 	bool RawKeyHit();
+	void QuickOpen();
+	bool QuickKey(std::uint32_t a_code);
 	std::atomic_bool g_photoSeduce{ false };
 	void ShelfToggle();
 	void BookToggle();
@@ -1097,11 +1102,17 @@ namespace
 				if (b && b->IsDown() && b->GetDevice() == RE::INPUT_DEVICE::kMouse && PhotoKey(256 + b->GetIDCode())) {  // 0.18.46: mouse buttons too (MCM numbers them 256+)
 					continue;
 				}
+				if (b && b->IsDown() && b->GetDevice() == RE::INPUT_DEVICE::kMouse && QuickKey(256 + b->GetIDCode())) {  // 0.18.52
+					continue;
+				}
 				if (!b || b->GetDevice() != RE::INPUT_DEVICE::kKeyboard || !b->IsDown()) {
 					continue;
 				}
 				const auto code = b->GetIDCode();
 				if (PhotoKey(code)) {
+					continue;
+				}
+				if (QuickKey(code)) {  // 0.18.52
 					continue;
 				}
 				if (g_settings.rawKey != 0 && code == g_settings.rawKey && RawKeyHit()) {  // 0.18.52
@@ -9471,6 +9482,9 @@ namespace
 		inline void Excite(RE::Actor* a, float a_v)
 		{
 			if (a) {
+				// 0.18.52: her squeeze works best in front; from behind it is the next best thing (and nothing can come of it)
+				const auto fl = Body::g_sceneFlags.load();
+				if (!a->IsPlayerRef() && (fl & Body::kAnal) && !(fl & Body::kVag)) a_v *= 0.75f;
 				CallStatic("OActor", "ModifyExcitement", nullptr, a, a_v, false);
 			}
 		}
@@ -13676,6 +13690,8 @@ namespace
 		// hands for a few seconds while he puts it on (the camera on them), then goes back to where it was. Taking it off
 		// is the same pause the other way. A hard man who can't finish asks for it; she answers with the key (or not).
 		RE::FormID    g_autoCid = 0;
+		std::atomic<bool> g_sheathedNow{ false }, g_askingNow{ false };  // for the menu (render thread)
+		bool          g_stuckTold = false;
 		bool          g_condomTried = false, g_raw = false, g_asked = false, g_busyPause = false;
 		float         g_askUntil = -1.0f;
 		void Pause(RE::Actor* a_him, float a_secs, std::function<void()> a_mid)
@@ -13745,7 +13761,7 @@ namespace
 				});
 			});
 		}
-		void TakeOff(RE::Actor* a_him, bool a_heAsked)
+		void TakeOff(RE::Actor* a_him, int a_how)  // 0 he asked and she let him, 1 she tells him to, 2 she takes it off herself
 		{
 			auto c = WornCondom(a_him);
 			if (!a_him || !c || g_raw) return;
@@ -13753,9 +13769,10 @@ namespace
 			const std::string name = a_him->GetDisplayFullName() ? a_him->GetDisplayFullName() : "彼";
 			g_raw = true;
 			g_askUntil = -1.0f;
-			Notify(a_heAsked ? "「……いいよ。外して」" : "「……外して。そのままで、いいから」");
-			Blush(20.0f);
-			Pause(a_him, 3.5f, [id, cid, name] {
+			g_askingNow = false;
+			Notify(a_how == 0 ? "「……いいよ。外して」" : a_how == 1 ? "「……外して。そのままで、いいから」" : "「……もう。私が、外してあげる」");
+			Blush(a_how == 2 ? 28.0f : 20.0f);
+			Pause(a_him, 3.5f, [id, cid, name, how = a_how] {
 				auto him = RE::TESForm::LookupByID<RE::Actor>(id);
 				auto c = RE::TESForm::LookupByID(cid);
 				if (g_assistCondom == cid) g_assistCondom = 0;  // KeepCondomOn lets go of it
@@ -13764,15 +13781,18 @@ namespace
 				CallMethod(him, "Actor", "UnequipItem", nullptr, c, false, true);
 				CallMethod(static_cast<RE::TESObjectREFR*>(him), "ObjectReference", "RemoveItem", nullptr, c, static_cast<std::int32_t>(1), true, static_cast<RE::TESObjectREFR*>(nullptr));
 				Stud::Flag(id, 1);
-				Notify(name + "は避妊具を外した。……ここからは、生で");
+				Notify(how == 2 ? std::string("彼女はそっと手を伸ばし、") + name + "の避妊具を外した。……ここからは、生で" : name + "は避妊具を外した。……ここからは、生で");
 				int st = -1;
 				{
 					std::scoped_lock l(Womb::g_lock);
 					st = Womb::g_data.state;
 				}
-				if (st == 1 || g_lastCycle.load() == 1) {
+				const bool front = (Body::g_sceneFlags.load() & Body::kVag) != 0;
+				if (front && (st == 1 || g_lastCycle.load() == 1)) {
 					Womb::Pop("危", "！！", Womb::Col(255, 90, 150, 1.0f));
 					Womb::Push("♥ 今日は危険日 ♥", "……今日は、危ない日なのに", Womb::Col(255, 110, 170, 1.0f));
+				} else if (!front) {
+					Notify("……後ろなら、孕む心配はない");
 				}
 				Log("condom: {:08X} took it off, raw from here", id);
 			});
@@ -13782,7 +13802,25 @@ namespace
 			if (g_men.empty()) return;
 			auto him = RE::TESForm::LookupByID<RE::Actor>(g_men.front());
 			if (!him || !WornCondom(him)) return;
-			TakeOff(him, g_askUntil > 0.0f && g_watched <= g_askUntil);
+			TakeOff(him, g_askUntil > 0.0f && g_watched <= g_askUntil ? 0 : 1);
+		}
+		void Answer(bool a_yes)  // her answer to his asking
+		{
+			g_askingNow = false;
+			if (g_men.empty()) return;
+			auto him = RE::TESForm::LookupByID<RE::Actor>(g_men.front());
+			if (!him) return;
+			if (a_yes) {
+				TakeOff(him, 0);
+				return;
+			}
+			g_askUntil = -1.0f;
+			Notify(std::string(him->GetDisplayFullName() ? him->GetDisplayFullName() : "彼") + "「……わかった。このままでいい」");
+		}
+		void SelfOff()
+		{
+			if (g_men.empty()) return;
+			if (auto him = RE::TESForm::LookupByID<RE::Actor>(g_men.front())) TakeOff(him, 2);
 		}
 		void Watch(std::uint32_t a_gen)
 		{
@@ -13806,14 +13844,17 @@ namespace
 				const bool sheathed = WearsCondom(him);
 				if (sheathed) m *= 0.85f;  // through the rubber he feels a little less
 				else if (g_raw) m *= 1.3f;  // and bare, after it, much more
+				if ((act & Stud::kAnal) && !(act & Stud::kVag)) m *= 1.15f;  // behind, she is tight
 				CallStatic("OActor", "SetExcitementMultiplier", nullptr, him, m);
 				if (act & (Stud::kVag | Stud::kAnal)) Stud::Flag(him->GetFormID(), 4);  // 0.18.52: he has really been inside her
 				if (g_settings.autoCondom && !g_condomTried && !sheathed && !g_raw && (act & (Stud::kVag | Stud::kAnal)) && Body::g_rawWho.load() != him->GetFormID() && BestCondom()) {
 					g_condomTried = true;
 					PutOn(him);
 				}
+				g_sheathedNow = sheathed;
 				if (g_askUntil > 0.0f && g_watched > g_askUntil && !g_raw) {
 					g_askUntil = -1.0f;
+					g_askingNow = false;
 					Notify(std::string(him->GetDisplayFullName() ? him->GetDisplayFullName() : "彼") + "「……わかった。このままでいい」");
 				}
 				g_watched += 2.0f;
@@ -13842,15 +13883,22 @@ namespace
 				// the edge: is he close while she gives him nothing?
 				const RE::FormID id = him->GetFormID();
 				const bool askable = g_settings.condomAsk && sheathed && !g_asked && !g_raw && p.tier >= 2 && g_watched >= 150.0f;
-				CallStatic("OActor", "GetExcitement", [id, act, askable](const RE::BSScript::Variable& v) {
+				CallStatic("OActor", "GetExcitement", [id, act, askable, sheathedNow = sheathed](const RE::BSScript::Variable& v) {
 					const float ex = v.IsFloat() ? v.GetFloat() : (v.IsInt() ? static_cast<float>(v.GetSInt()) : 0.0f);
 					if (askable && ex < 60.0f && !g_asked) {
 						g_asked = true;
 						g_askUntil = g_watched + 12.0f;
+						g_askingNow = true;
 						auto him = RE::TESForm::LookupByID<RE::Actor>(id);
 						const std::string name = him && him->GetDisplayFullName() ? him->GetDisplayFullName() : "彼";
 						Notify(name + "「……なあ。これ、外してもいいか？」");
-						Notify(std::format("（{}で外させる／何もしなければ、このまま）", Shime::KeyName(g_settings.rawKey)));
+						QuickOpen();
+					}
+					// 0.18.52: he won't come through the rubber however long it goes on: the thought crosses her mind
+					if (sheathedNow && !g_raw && !g_stuckTold && !g_askingNow.load() && g_watched >= 200.0f && ex < 55.0f) {
+						g_stuckTold = true;
+						Notify("……なかなか果てない。いっそ、自分で外してしまえば……");
+						QuickOpen();
 					}
 					if (ex >= 85.0f && act == 0) {
 						g_edge += 2.0f;
@@ -13890,7 +13938,9 @@ namespace
 			Watch(gen);
 			Stud::g_conquer = 1.0f;
 			g_autoCid = 0;
-			g_condomTried = g_raw = g_asked = g_busyPause = false;
+			g_condomTried = g_raw = g_asked = g_busyPause = g_stuckTold = false;
+			g_askingNow = false;
+			g_sheathedNow = false;
 			g_askUntil = -1.0f;
 			for (int i = 0; i < 4; ++i) {
 				Later(0.8f + 0.2f * i, [i, gen] {
@@ -13957,7 +14007,9 @@ namespace
 					if (him && c && WearsCondom(him)) CallMethod(him, "Actor", "UnequipItem", nullptr, c, false, true);
 				});
 			}
-			g_condomTried = g_raw = g_asked = g_busyPause = false;
+			g_condomTried = g_raw = g_asked = g_busyPause = g_stuckTold = false;
+			g_askingNow = false;
+			g_sheathedNow = false;
 			g_askUntil = -1.0f;
 			g_lastAct = 0xFFFFFFFFu;
 			g_edge = 0.0f;
@@ -13971,6 +14023,130 @@ namespace
 				}
 			}
 			g_men.clear();
+		}
+	}
+
+	// 0.18.52: a quick menu in her OStim scene: one key opens it, a number picks what she does to him next, and the scene
+	// jumps there with the same two (no hunting through OStim's menus). Going in front still stops for the condom.
+	// 0.18.52: a menu in her OStim scene. One key (mouse button 4 by default) opens a small panel at the right: what she does
+	// to him next (the scene jumps there with the same two, no hunting through OStim's menus), and while he wears a condom,
+	// having it off. Mouse, or ↑↓ Enter, Esc closes. While it is open it has the input, so nothing reaches the game. It
+	// opens by itself when he asks to take the condom off, or when he won't finish through it.
+	namespace Quick
+	{
+		struct Item { const char* label; const char* action; };
+		inline const Item kItems[] = { { "胸を触らせる", "gropingbreast" }, { "胸を吸わせる", "suckingnipple" }, { "お尻を叩かせる", "spanking" },
+			{ "手で", "handjob" }, { "口で", "blowjob" }, { "胸で挟む", "boobjob" }, { "太ももで（素股）", "thighjob" }, { "本番", "vaginalsex" },
+			{ "お尻に", "analsex" } };
+		std::atomic<bool>* g_win = nullptr;
+		int                g_sel = 0;
+		void Pick(int a_i)
+		{
+			if (a_i < 0 || a_i >= static_cast<int>(std::size(kItems)) || Ladies::g_men.empty()) return;
+			auto him = RE::TESForm::LookupByID<RE::Actor>(Ladies::g_men.front());
+			if (!him) return;
+			const std::string label = kItems[a_i].label;
+			std::vector<RE::Actor*> actors{ him, RE::PlayerCharacter::GetSingleton() };
+			CallStatic("OLibrary", "GetRandomSceneWithAction", [label](const RE::BSScript::Variable& r) {
+				const std::string sc = r.IsString() ? std::string(r.GetString()) : std::string();
+				if (sc.empty()) {
+					Notify("……「" + label + "」の体位が見つからない");
+					return;
+				}
+				CallStatic("OThread", "WarpTo", nullptr, static_cast<std::int32_t>(0), sc, false);
+				Log("quick: {} -> {}", label, sc);
+			}, actors, std::string(kItems[a_i].action));
+		}
+		void Close() { if (g_win) g_win->store(false); }
+		void Open()
+		{
+			if (g_win && !Ladies::g_men.empty()) {
+				g_sel = 0;
+				g_win->store(true);
+			}
+		}
+		// input thread: the one key that opens or closes it (keyboard code, or mouse 256+)
+		bool Key(std::uint32_t a_code)
+		{
+			if (g_settings.actKey == 0 || a_code != g_settings.actKey || !g_win) return false;
+			if (g_win->load()) {
+				Close();
+				return true;
+			}
+			if (Ladies::g_men.empty()) return false;
+			SKSE::GetTaskInterface()->AddTask([] { Open(); });
+			return true;
+		}
+		void __stdcall Render()
+		{
+			const auto vp = KKMenu::MainViewportSize();
+			if (vp.x <= 0) return;
+			const float s = vp.y / 1080.0f;
+			const bool  asking = Ladies::g_askingNow.load(), sheathed = Ladies::g_sheathedNow.load();
+			struct Row { std::string t; int kind; int i; };  // kind 0 act, 1 she has him take it off, 2 she takes it off, 3 yes, 4 no
+			std::vector<Row> rows;
+			if (asking) {
+				rows.push_back({ "「外していい」", 3, 0 });
+				rows.push_back({ "「だめ。このまま」", 4, 0 });
+			}
+			for (int i = 0; i < static_cast<int>(std::size(kItems)); ++i) rows.push_back({ kItems[i].label, 0, i });
+			if (sheathed && !asking) {
+				rows.push_back({ "避妊具を外させる", 1, 0 });
+				rows.push_back({ "自分で避妊具を外す", 2, 0 });
+			}
+			const float rowH = 38.0f * s, w = 330.0f * s, head = 46.0f * s;
+			const float h = head + rowH * static_cast<float>(rows.size()) + 14.0f * s;
+			const KKMenu::ImVec2 pos{ vp.x - w - 24.0f * s, std::max(10.0f, vp.y * 0.5f - h * 0.5f) };
+			KKMenu::SetNextWindowPos(pos);
+			KKMenu::SetNextWindowSize(KKMenu::ImVec2{ w, h });
+			if (!KKMenu::BeginFlags("##BFH_Act", 431)) {
+				KKMenu::End();
+				return;
+			}
+			auto       dl = KKMenu::WindowDrawList();
+			const auto mouse = KKMenu::MousePos();
+			const bool click = KKMenu::MouseClicked();
+			KKMenu::AddRectFilled(dl, pos, KKMenu::ImVec2{ pos.x + w, pos.y + h }, Womb::Col(30, 8, 22, 0.9f));
+			KKMenu::AddRect(dl, pos, KKMenu::ImVec2{ pos.x + w, pos.y + h }, Womb::Col(255, 140, 190, 0.95f), 2.0f * s);
+			KKMenu::AddText(dl, 21.0f * s, KKMenu::ImVec2{ pos.x + 16.0f * s, pos.y + 12.0f * s }, Womb::Col(255, 200, 225, 1.0f), asking ? "♥ 外していいか、と聞かれた" : "♥ 次は……");
+			const int n = static_cast<int>(rows.size());
+			g_sel = std::clamp(g_sel, 0, n - 1);
+			if (KKMenu::KeyPressed(516)) g_sel = (g_sel + 1) % n;      // ↓
+			if (KKMenu::KeyPressed(515)) g_sel = (g_sel + n - 1) % n;  // ↑
+			int chosen = -1;
+			for (int r = 0; r < n; ++r) {
+				const float y = pos.y + head + rowH * static_cast<float>(r);
+				const bool  hov = mouse.x >= pos.x && mouse.x <= pos.x + w && mouse.y >= y && mouse.y < y + rowH;
+				if (hov) g_sel = r;
+				if (r == g_sel) KKMenu::AddRectFilled(dl, KKMenu::ImVec2{ pos.x + 6.0f * s, y + 2.0f * s }, KKMenu::ImVec2{ pos.x + w - 6.0f * s, y + rowH - 2.0f * s }, Womb::Col(226, 84, 146, 0.85f));
+				KKMenu::AddText(dl, 22.0f * s, KKMenu::ImVec2{ pos.x + 20.0f * s, y + 7.0f * s }, rows[r].kind != 0 ? Womb::Col(255, 215, 150, 1.0f) : Womb::Col(255, 245, 250, 1.0f), rows[r].t.c_str());
+				if (hov && click) chosen = r;
+			}
+			if (KKMenu::KeyPressed(525) || KKMenu::KeyPressed(615)) chosen = g_sel;  // Enter / keypad Enter
+			const bool esc = KKMenu::KeyPressed(526);
+			KKMenu::End();
+			if (esc) Close();
+			if (chosen >= 0) {
+				const Row row = rows[chosen];
+				Close();
+				SKSE::GetTaskInterface()->AddTask([row] {
+					switch (row.kind) {
+					case 0: Pick(row.i); break;
+					case 1: Ladies::RawKey(); break;
+					case 2: Ladies::SelfOff(); break;
+					case 3: Ladies::Answer(true); break;
+					case 4: Ladies::Answer(false); break;
+					default: break;
+					}
+				});
+			}
+		}
+		void Init()
+		{
+			if (KKMenu::Installed()) {
+				g_win = KKMenu::AddWindow(Render);
+				if (g_win) g_win->store(false);
+			}
 		}
 	}
 
@@ -14319,6 +14495,8 @@ namespace
 	}
 	void PhotoStart(int a_kind) { Photo::Start(a_kind); }
 	bool PhotoKey(std::uint32_t a_code) { return Photo::Key(a_code); }
+	bool QuickKey(std::uint32_t a_code) { return Quick::Key(a_code); }
+	void QuickOpen() { Quick::Open(); }
 	bool RawKeyHit()
 	{
 		if (Ladies::g_men.empty()) return false;
@@ -14644,6 +14822,7 @@ namespace
 				KKMenu::AddSectionItem("BF Heredity/血統の書", Book::Menu);
 				Body::Init();
 				Shelf::Init();
+				Quick::Init();
 				Book::Init();
 			}
 			std::thread([] {
