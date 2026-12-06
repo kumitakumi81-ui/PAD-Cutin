@@ -303,6 +303,37 @@
           }
         },
         {
+          "id": "bManTraits:Scene",
+          "text": "男ごとのイかせにくさと弱点",
+          "type": "toggle",
+          "help": "男ひとりひとりに、イかせにくさ（イきやすい・ふつう・手強い・難攻不落）と弱いところ（手・口・胸・太もも・本番・お尻）がある。弱いところを攻めるとゲージが一気に進み、効かないところは涼しい顔。何もしないで寸前に止めると『焦らし』が溜まる。手強い男ほど、焦らすほど、採れる種が濃くなる。見つけた弱点は血統の書に載る",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "bAssistUndress:Scene",
+          "text": "採取の場面で男の上を脱がす",
+          "type": "toggle",
+          "help": "種を採る（手伝う）場面で、男の胴の服を脱がせる（SOS が見える）。場面のあと着直す",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "iHerAge:Scene",
+          "text": "彼女の年齢（物語の始まり）",
+          "type": "slider",
+          "help": "血統の書のプロフィールに出る年齢。ゲーム内で1年たつごとに1つ増える（18歳以上）",
+          "valueOptions": {
+            "min": 18,
+            "max": 60,
+            "step": 1,
+            "formatString": "{0}歳",
+            "sourceType": "ModSettingInt"
+          }
+        },
+        {
           "id": "bLadiesFirst:Scene",
           "text": "彼女が先にイくまで男は果てない（強制）",
           "type": "toggle",
