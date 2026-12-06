@@ -12523,10 +12523,10 @@ namespace
 				}
 				std::string place;
 				switch (where) {
-				case 0: place = V({ "村娘", "田舎娘", "粉ひき娘", "羊飼い娘" }, 31); break;
-				case 1: place = V({ "町娘", "都の娘", "看板娘", "下町娘" }, 32); break;
-				case 2: place = V({ "酒場娘", "給仕娘", "宿屋の娘", "酌婦" }, 33); break;
-				case 3: place = V({ "箱入り娘", "お屋敷の娘", "深窓の娘" }, 34); break;
+				case 0: place = V({ "村娘", "田舎娘", "粉ひき娘", "羊飼い娘", "田舎のお嬢" }, 31); break;
+				case 1: place = V({ "町娘", "都の娘", "看板娘", "下町娘", "花売り嬢", "町のお嬢" }, 32); break;
+				case 2: place = V({ "酒場娘", "給仕娘", "宿屋の娘", "酌婦", "酒場嬢", "看板嬢" }, 33); break;
+				case 3: place = V({ "箱入り娘", "お屋敷の娘", "深窓の令嬢", "お嬢様" }, 34); break;
 				default: place = V({ "旅の娘", "流れ者", "渡り鳥", "根なし草" }, 35); break;
 				}
 				// what she is by trade, once she has grown into it (her best skill, 40 and above)
@@ -12545,11 +12545,11 @@ namespace
 						if (v >= 40.0f && v > top) top = v, g = k.g;
 					}
 					switch (g) {
-					case 0: trade = V({ "女傭兵", "女剣士", "女戦士", "女騎士" }, 41); break;
-					case 1: trade = V({ "魔女", "女魔術師", "見習い魔女", "呪い師" }, 42); break;
+					case 0: trade = V({ "女傭兵", "女剣士", "女戦士", "女騎士", "剣の令嬢" }, 41); break;
+					case 1: trade = V({ "魔女", "女魔術師", "見習い魔女", "呪い師", "魔術師の令嬢" }, 42); break;
 					case 2: trade = V({ "女盗賊", "女スリ", "盗賊娘", "闇の女" }, 43); break;
 					case 3: trade = V({ "女狩人", "弓使い", "森の女" }, 44); break;
-					case 4: trade = V({ "女商人", "口達者な娘", "商家の娘" }, 45); break;
+					case 4: trade = V({ "女商人", "口達者な娘", "商家の娘", "商家の令嬢" }, 45); break;
 					case 5: trade = V({ "鍛冶屋の娘", "鉄打ち娘" }, 46); break;
 					case 6: trade = V({ "薬師の娘", "薬草娘", "錬金娘" }, 47); break;
 					default: break;
@@ -12559,9 +12559,9 @@ namespace
 				const std::string noun = Body::Virgin() || xp < 60 ? std::string("小娘")
 				                       : xp < 260 ? place
 				                       : (xp < 420 || men < 4) ? (trade.empty() ? place : trade)
-				                       : (xp < 650 || men < 7) ? V({ "蝶", "夜の花", "遊び女", "浮かれ女" }, 51)
+				                       : (xp < 650 || men < 7) ? V({ "蝶", "夜の花", "遊び女", "浮かれ女", "夜のお嬢" }, 51)
 				                       : (xp < 1000 || men < 12) ? V({ "女狐", "女郎蜘蛛", "毒婦", "泥棒猫" }, 52)
-				                       : (xp < 1400 || men < 15) ? V({ "娼婦", "高級娼婦", "情婦", "傾城" }, 53)
+				                       : (xp < 1400 || men < 15) ? V({ "娼婦", "高級娼婦", "情婦", "傾城", "娼館の嬢", "夜の令嬢" }, 53)
 				                                                 : V({ "妖婦", "魔性の女", "女王蜂", "淫婦" }, 54);
 				const std::string body = noun == "小娘" ? std::string() : ripe;
 				auto with = [&](const std::string& fallback) { return (pre.empty() ? fallback : pre) + body + noun; };
@@ -12571,7 +12571,7 @@ namespace
 				if (kids >= 3) return V({ "孕み癖のついた", "よく孕む", "子だくさんの" }, 63) + body + noun;
 				if (kids >= 1) return V({ "産み落とした", "子持ちの", "一児をもうけた" }, 64) + body + noun;
 				if (r.conceive >= 1) return V({ "孕まされた", "種を宿した", "仕込まれた", "腹に子を抱えた" }, 65) + body + noun;
-				if (Body::Virgin()) return xp >= 20 ? V({ "唇だけ知った", "口づけを覚えた" }, 71) + "小娘" : V({ "生意気な", "強がりな", "世間知らずの", "すまし顔の", "跳ねた" }, 72) + "小娘";
+				if (Body::Virgin()) return xp >= 20 ? V({ "唇だけ知った", "口づけを覚えた" }, 71) + "小娘" : V({ "生意気な", "お堅い", "身持ちの固い", "気位の高い", "うぶな", "男を知らない" }, 72) + "小娘";
 				if (xp < 60) return V({ "背伸びした", "味を覚えたての", "知ったかぶりの", "浮ついた" }, 73) + "小娘";
 				if (xp < 140) return with(V({ "火遊びを覚えた", "味をしめた", "夜更かしの" }, 74));
 				if (xp < 260) return with(V({ "夜を知った", "噂の", "男好きのする", "目の離せない" }, 75));
