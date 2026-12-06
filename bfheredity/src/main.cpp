@@ -12478,14 +12478,31 @@ namespace
 					pick(static_cast<int>(r.sensHip), 85, "腰の弱い");
 					pick(r.climax, 120, "果てやすい");
 				}
-				// her body: a full figure, or one ripened by children (a grown woman's body)
+				// her body (a grown woman's): what she carries now first, then what her figure and her life have made of it
 				std::string ripe;
 				{
-					float weight = 50.0f;
-					if (auto b = pc ? pc->GetActorBase() : nullptr) weight = b->weight;
-					if (kids >= 3 && weight >= 50.0f) ripe = "熟れた";
-					else if (weight >= 75.0f) ripe = "豊満な";
+					float weight = 50.0f, height = 1.0f;
+					if (auto b = pc ? pc->GetActorBase() : nullptr) weight = b->weight, height = b->height;
+					float arousal = 0.0f;
+					{
+						std::scoped_lock l(Womb::g_lock);
+						arousal = Womb::g_data.arousal;
+					}
+					auto av = pc ? pc->AsActorValueOwner() : nullptr;
+					const float fit = av ? std::max({ av->GetBaseActorValue(RE::ActorValue::kHeavyArmor), av->GetBaseActorValue(RE::ActorValue::kTwoHanded), av->GetBaseActorValue(RE::ActorValue::kOneHanded) }) : 0.0f;
+					const bool  milk = Lact::On() && Lact::Full() >= 0.6f;
+					if (Lact::Pregnant()) ripe = "身重の";
+					else if (arousal >= 85.0f) ripe = "火照った";
+					else if (milk && weight >= 60.0f) ripe = "乳の重い";
+					else if (kids >= 6) ripe = "産み熟れた";
 					else if (kids >= 3) ripe = "熟れた";
+					else if (weight >= 88.0f) ripe = "肉感的な";
+					else if (weight >= 72.0f) ripe = "豊満な";
+					else if (weight >= 55.0f && fit >= 60.0f) ripe = "肉付きのいい";
+					else if (fit >= 60.0f) ripe = "引き締まった";
+					else if (height >= 1.04f) ripe = "すらりとした";
+					else if (weight <= 15.0f) ripe = "華奢な";
+					else if (milk) ripe = "乳の重い";
 				}
 				// where she has spent her nights most: village, city, inn, her own house, the road
 				const char* place = "旅の娘";
