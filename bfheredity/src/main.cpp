@@ -77,6 +77,7 @@ namespace
 		float         condomFreshDays = 0.5f;   // a used condom kept without a vial dries out after this many days
 		float         potionVial = 0.5f;        // chance a drunk potion leaves its empty vial behind
 		float         lactHours = 24.0f;        // 0.18.24: how long one injection keeps her milk flowing (not with child)
+		std::uint32_t bookKey = 0;              // 0.18.43: 血統の書
 		std::uint32_t shelfKey = 0;             // 0.18.42: 種の標本棚・乳の棚
 		std::uint32_t previewKey = 0;           // 0.18.32: optional key: aim at an NPC and press for a try-on child (0 = MCM only)
 		float         manPace = 0.5f;           // 0.18.38: how fast the man's OStim excitement rises (1 = OStim's own)
@@ -217,6 +218,8 @@ namespace
 				g_settings.sweatAmount = static_cast<float>(std::atof(val.c_str()));
 			} else if (key == "bsweatbridge") {
 				g_settings.sweatBridge = b();
+			} else if (key == "ibookkey") {
+				g_settings.bookKey = static_cast<std::uint32_t>(std::strtoul(val.c_str(), nullptr, 0));
 			} else if (key == "ishelfkey") {
 				g_settings.shelfKey = static_cast<std::uint32_t>(std::strtoul(val.c_str(), nullptr, 0));
 			} else if (key == "bsfx") {
@@ -1044,6 +1047,7 @@ namespace
 
 	void BodyToggle();
 	void ShelfToggle();
+	void BookToggle();
 	void PreviewKey();
 	void PreviewTest(int a_sex);
 	class InputSink : public RE::BSTEventSink<RE::InputEvent*>
@@ -1066,6 +1070,13 @@ namespace
 					auto ui = RE::UI::GetSingleton();
 					if (!(ui && (ui->GameIsPaused() || ui->IsMenuOpen(RE::Console::MENU_NAME) || ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME)))) {
 						SKSE::GetTaskInterface()->AddTask([] { PreviewKey(); });
+					}
+					continue;
+				}
+				if (g_settings.bookKey != 0 && code == g_settings.bookKey) {
+					auto ui = RE::UI::GetSingleton();
+					if (!(ui && (ui->IsMenuOpen(RE::Console::MENU_NAME) || ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME)))) {
+						SKSE::GetTaskInterface()->AddTask([] { BookToggle(); });
 					}
 					continue;
 				}
@@ -9580,6 +9591,10 @@ namespace
 			if (KKMenu::Button("体の記録の画面を開く")) {
 				BodyToggle();
 			}
+			KKMenu::SameLine();
+			if (KKMenu::Button("血統の書を開く")) {
+				BookToggle();
+			}
 			KKMenu::SeparatorText("体の記録（簡易）");
 			KKMenu::Text(std::format("周期：{}（{:.1f}日目）", d.state >= 0 && d.state <= 8 ? kState[d.state] : "?", d.daysIn).c_str());
 			int bottles = 0;
@@ -12035,6 +12050,377 @@ namespace
 
 	// 0.18.42: hand-lettered onomatopoeia at the place on her body where the sound happens (bottom, breasts, hips), joined to it
 	// by a dotted line, never over the bodies. Positions are worked out on the game thread (every 50 ms) and only drawn by the HUD.
+	// 0.18.43: 血統の書 - the painted book of her bloodline. A cover (her, her titles, the men she bound herself to) and one
+	// page per man in his race's colours: their portraits, the children, his card, her murmur and the record of their union.
+	namespace Book
+	{
+		using V2 = KKMenu::ImVec2;
+		inline std::uint32_t Cl(int r, int g, int b, float a) { return Womb::Col(r, g, b, a); }
+		std::atomic<bool>* g_win = nullptr;
+		int                g_page = 0;
+		struct Kid
+		{
+			std::string name;
+			bool        girl = false;
+			int         order = 0;
+		};
+		struct Man
+		{
+			RE::FormID       id = 0;
+			std::string      name, race;
+			int              theme = 0;  // 0 pink, 1 orc, 2 copper, 3 nord
+			std::vector<Kid> kids;
+			int              bottles = 0, poured = 0, milk = 0, tier = 0;
+			bool             first = false, carrying = false;
+		};
+		std::vector<Man> g_men;
+		int              g_kidsTotal = 0;
+
+		int Theme(const std::string& r)
+		{
+			if (r == "オーク") return 1;
+			if (r == "レッドガード" || r == "インペリアル" || r == "カジート" || r == "アルゴニアン" || r == "ボズマー") return 2;
+			if (r == "ノルド" || r == "ブレトン" || r == "アルトマー" || r == "ダンマー") return 3;
+			return 0;
+		}
+		void Refresh()
+		{
+			g_men.clear();
+			g_kidsTotal = 0;
+			std::unordered_map<RE::FormID, std::size_t> at;
+			auto get = [&](RE::FormID id) -> Man& {
+				if (auto it = at.find(id); it != at.end()) return g_men[it->second];
+				at[id] = g_men.size();
+				Man m;
+				m.id = id;
+				m.name = Shelf::ManName(id);
+				if (auto a = RE::TESForm::LookupByID<RE::Actor>(id); a && a->GetRace()) m.race = RaceName(a->GetRace());
+				g_men.push_back(m);
+				return g_men.back();
+			};
+			std::string carrier;
+			{
+				std::scoped_lock l(Womb::g_lock);
+				if (Womb::g_data.state >= 4 && Womb::g_data.state <= 7) carrier = Womb::g_data.father;
+			}
+			int order = 0;
+			for (auto& sl : g_slots) {
+				if (sl.state == State::kFree || !sl.father || sl.actor == g_previewRef) continue;
+				++order;
+				++g_kidsTotal;
+				Kid k;
+				k.order = order;
+				auto a = RE::TESForm::LookupByID<RE::Actor>(sl.actor);
+				k.name = a && a->GetDisplayFullName() && *a->GetDisplayFullName() ? a->GetDisplayFullName() : "名無しの子";
+				if (auto npc = RE::TESForm::LookupByID<RE::TESNPC>(sl.base)) k.girl = npc->GetSex() == RE::SEX::kFemale;
+				get(sl.father).kids.push_back(k);
+			}
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			for (auto& d : g_dna) {
+				if (!d.tier || !d.owner) continue;
+				auto& m = get(d.owner);
+				auto  obj = RE::TESForm::LookupByID<RE::TESBoundObject>(d.item);
+				m.bottles += obj && pc ? CountOf(pc, obj) : 0;
+				m.tier = std::max<int>(m.tier, d.tier);
+				if (m.race.empty()) m.race = RaceName(RE::TESForm::LookupByID<RE::TESRace>(d.race));
+				if (m.name.empty()) m.name = Shelf::ManName(d.owner, d.name);
+			}
+			for (auto& [k, v] : Shelf::g_poured) get(k).poured = v;
+			for (auto& [k, v] : Shelf::g_got) get(k).milk = v;
+			if (Body::g_rec.firstWho && Body::g_rec.firstWho != 0x14) get(Body::g_rec.firstWho).first = true;
+			for (auto& m : g_men) {
+				if (m.race == "?") m.race.clear();
+				m.theme = Theme(m.race);
+				m.carrying = !carrier.empty() && carrier == m.name;
+			}
+			std::stable_sort(g_men.begin(), g_men.end(), [](const Man& a, const Man& b) {
+				const int sa = static_cast<int>(a.kids.size()) * 10 + a.poured * 2 + a.milk + (a.first ? 5 : 0) + (a.carrying ? 8 : 0);
+				const int sb = static_cast<int>(b.kids.size()) * 10 + b.poured * 2 + b.milk + (b.first ? 5 : 0) + (b.carrying ? 8 : 0);
+				return sa > sb;
+			});
+			if (g_page > static_cast<int>(g_men.size())) g_page = 0;
+		}
+		std::size_t Chars(const char* t)
+		{
+			std::size_t n = 0;
+			for (auto p = reinterpret_cast<const unsigned char*>(t); *p; ++p) n += (*p & 0xC0) != 0x80;
+			return n;
+		}
+		std::vector<std::string> Glyphs(const std::string& t)
+		{
+			std::vector<std::string> out;
+			for (std::size_t i = 0; i < t.size();) {
+				const unsigned char c = static_cast<unsigned char>(t[i]);
+				const std::size_t   n = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+				out.push_back(t.substr(i, n));
+				i += n;
+			}
+			return out;
+		}
+		std::string DateText()
+		{
+			static const char* kMonth[] = { "暁星の月", "薄明の月", "真央の月", "恵雨の月", "栽培の月", "真央の月", "南中の月", "収穫の月", "薪木の月", "降霜の月", "黄昏の月", "星霜の月" };
+			auto cal = RE::Calendar::GetSingleton();
+			if (!cal) return {};
+			const int m = std::clamp(static_cast<int>(cal->GetMonth()), 0, 11);
+			return std::format("第4紀{}年 {}{}日", static_cast<int>(cal->GetYear()), kMonth[m], static_cast<int>(cal->GetDay()));
+		}
+
+		void __stdcall Render()
+		{
+			const auto vp = KKMenu::MainViewportSize();
+			if (vp.x <= 0) return;
+			KKMenu::SetNextWindowPos(V2{ 0, 0 });
+			KKMenu::SetNextWindowSize(vp);
+			if (!KKMenu::BeginFlags("##BFH_Book", 431)) {
+				KKMenu::End();
+				return;
+			}
+			auto        dl = KKMenu::WindowDrawList();
+			const float s = std::min(vp.x / 1800.0f, vp.y / 1300.0f);
+			const float ox = (vp.x - 1800.0f * s) * 0.5f, oy = (vp.y - 1300.0f * s) * 0.5f;
+			auto        P = [&](float x, float y) { return V2{ ox + x * s, oy + y * s }; };
+			const V2    mouse = KKMenu::MousePos();
+			const bool  click = KKMenu::MouseClicked();
+			auto        In = [&](float x0, float y0, float x1, float y1) {
+                const V2 a = P(x0, y0), b = P(x1, y1);
+                return mouse.x >= a.x && mouse.x <= b.x && mouse.y >= a.y && mouse.y <= b.y;
+			};
+			auto T = [&](float x, float y, float size, std::uint32_t col, const std::string& t) { KKMenu::AddText(dl, size * s, P(x, y), col, t.c_str()); };
+			auto TC = [&](float x, float y, float size, std::uint32_t col, const std::string& t) {
+				const float w = size * 0.98f * static_cast<float>(Chars(t.c_str()));
+				KKMenu::AddText(dl, size * s, P(x - w * 0.5f, y - size * 0.55f), col, t.c_str());
+			};
+			auto Pill = [&](float x, float y, const std::string& t, std::uint32_t col) {
+				const float w = 17.0f * Chars(t.c_str()) + 30.0f, h = 32.0f;
+				KKMenu::AddRectFilled(dl, P(x + h * 0.5f, y), P(x + w - h * 0.5f, y + h), col);
+				KKMenu::AddCircleFilled(dl, P(x + h * 0.5f, y + h * 0.5f), h * 0.5f * s, col, 20);
+				KKMenu::AddCircleFilled(dl, P(x + w - h * 0.5f, y + h * 0.5f), h * 0.5f * s, col, 20);
+				TC(x + w * 0.5f, y + 16, 17, Cl(255, 255, 255, 1.0f), t);
+				return w;
+			};
+			auto Tags = [&](float x0, float y, const std::vector<std::string>& tags, std::uint32_t col) {
+				for (std::size_t i = 0; i < tags.size() && i < 6; ++i) Pill(x0 + (i % 2) * 170.0f, y + (i / 2) * 40.0f, tags[i], col);
+			};
+			auto Img = [&](const std::wstring& path, float x0, float y0, float x1, float y1) {
+				if (auto t = BodyTex::Get(path)) {
+					KKMenu::AddImage(dl, t, P(x0, y0), P(x1, y1), 0xFFFFFFFF);
+					return true;
+				}
+				return false;
+			};
+			const auto dir = std::filesystem::current_path() / L"Data" / L"SKSE" / L"Plugins" / L"BFHeredity" / L"book";
+			const auto user = std::filesystem::path(BodyTex::UserDir());
+			const auto INK = Cl(59, 12, 34, 1.0f), SUB = Cl(154, 107, 60, 1.0f), HOT = Cl(194, 48, 111, 1.0f), RIB = Cl(122, 31, 69, 1.0f);
+			KKMenu::AddRectFilled(dl, V2{ 0, 0 }, vp, Cl(6, 4, 8, 0.92f));
+			const int pages = 1 + static_cast<int>(g_men.size());
+			g_page = std::clamp(g_page, 0, pages - 1);
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			const std::string me = pc && pc->GetName() ? pc->GetName() : "あなた";
+			const std::string myRace = pc && pc->GetRace() ? RaceName(pc->GetRace()) : std::string();
+			// her card (both kinds of page)
+			std::vector<std::string> herLines, herTags;
+			{
+				const int kids = g_kidsTotal;
+				if (kids >= 3) herLines.push_back(std::format("{}人の子を産んだ、熟れた母体。", kids));
+				else if (kids > 0) herLines.push_back(std::format("{}人の子の母。", kids));
+				else herLines.push_back("まだ、子を産んだことのない体。");
+				if (Lact::On()) herLines.push_back("乳はいまも甘く張っている。");
+				if (Body::g_rec.sensBreast > 60.0f) herLines.push_back("胸を吸われると、すぐに蕩ける。");
+				else if (Body::g_rec.sensHip > 60.0f) herLines.push_back("腰を抱かれると、すぐに力が抜ける。");
+				if (Body::Virgin()) herTags.push_back("純潔");
+				if (kids > 0) herTags.push_back("経産婦"), herTags.push_back(std::format("{}児の母", kids));
+				if (Lact::On() || Body::g_rec.milked > 0) herTags.push_back("母乳体質");
+				if (Body::g_rec.sensBreast > 60.0f) herTags.push_back("胸が敏感");
+				if (g_men.size() >= 5) herTags.push_back("子種の蒐集家");
+				if (Shelf::g_made >= 10) herTags.push_back("乳を捧げし者");
+				if (Body::g_rec.conceive >= 3) herTags.push_back("孕み上手");
+			}
+			if (g_page == 0) {
+				Img((dir / L"cover.jpg").wstring(), 0, 0, 1800, 1300);
+				Img((user / L"standing.png").wstring(), 60, 290, 496, 1226);
+				T(582, 270, 28, INK, me);
+				T(582 + 28.0f * Chars(me.c_str()) + 14, 280, 17, SUB, myRace);
+				for (std::size_t i = 0; i < herLines.size(); ++i) T(582, 336 + i * 29.0f, 19, INK, herLines[i]);
+				Tags(578, 346 + herLines.size() * 29.0f + 10, herTags, Cl(214, 70, 130, 1.0f));
+				{
+					const float y = 346 + herLines.size() * 29.0f + 10 + ((herTags.size() + 1) / 2) * 40.0f + 30;
+					T(582, y, 19, SUB, std::format("交わり（前） {}回", Body::g_rec.frontRecv + Body::g_rec.front));
+					T(582, y + 30, 19, SUB, std::format("受精 {}回　子 {}人", Body::g_rec.conceive, g_kidsTotal));
+					T(582, y + 60, 19, SUB, std::format("絶頂 {}回", Body::g_rec.climax));
+					T(582, y + 90, 19, SUB, std::format("搾った乳 {}本", Shelf::g_made));
+				}
+				for (std::size_t i = 0; i < g_men.size() && i < 8; ++i) {
+					const auto& m = g_men[i];
+					const float y = 176 + i * 136.0f;
+					const bool  hov = In(966, y, 1734, y + 120);
+					if (hov) KKMenu::AddRectFilled(dl, P(970, y + 4), P(1730, y + 116), Cl(255, 170, 200, 0.25f));
+					static const std::uint32_t kTheme[] = { Cl(224, 68, 127, 1.0f), Cl(63, 143, 85, 1.0f), Cl(192, 97, 44, 1.0f), Cl(79, 127, 196, 1.0f) };
+					KKMenu::AddCircleFilled(dl, P(1020, y + 60), 40 * s, kTheme[m.theme], 32);
+					TC(1020, y + 60, 30, Cl(255, 255, 255, 1.0f), Glyphs(m.name.empty() ? "？" : m.name)[0]);
+					T(1080, y + 18, 28, INK, m.name);
+					T(1080 + 28.0f * Chars(m.name.c_str()) + 14, y + 28, 17, SUB, m.race);
+					std::string facts;
+					if (!m.kids.empty()) facts += std::format("子 {}人　", m.kids.size());
+					if (m.carrying) facts += "いま身ごもっている　";
+					if (m.poured) facts += std::format("注いだ種 {}本　", m.poured);
+					if (m.bottles) facts += std::format("瓶 {}本　", m.bottles);
+					if (m.milk) facts += std::format("乳を飲んだ {}本　", m.milk);
+					if (m.first) facts += "はじめての人";
+					T(1080, y + 70, 19, HOT, facts.empty() ? std::string("まだ何も実っていない") : facts);
+					if (hov && click) g_page = static_cast<int>(i) + 1;
+				}
+				if (g_men.empty()) TC(1350, 600, 22, SUB, "まだ、誰とも契りを結んでいない");
+			} else {
+				const auto& m = g_men[g_page - 1];
+				static const wchar_t* kTheme[] = { L"pink", L"orc", L"cu", L"nord" };
+				const int   nk = std::min<int>(2, static_cast<int>(m.kids.size()));
+				Img((dir / std::format(L"page_{}_{}.jpg", kTheme[m.theme], nk)).wstring(), 0, 0, 1800, 1300);
+				Img((user / L"standing.png").wstring(), 60, 290, 496, 1226);
+				Img((user / L"face.png").wstring(), 960, 90, 1210, 380);
+				TC(317, 100, 34, RIB, std::format("あなたと{}との", m.name));
+				TC(317, 208, 16, SUB, std::format("— Breeding Record  No.{:02} —", g_page));
+				TC(1085, 112, 16, Cl(255, 243, 250, 1.0f), std::format("母 ・ {}", myRace));
+				TC(1085, 386, 28, Cl(255, 255, 255, 1.0f), "あなた");
+				TC(1625, 112, 16, Cl(255, 243, 250, 1.0f), std::format("父 ・ {}", m.race.empty() ? "？" : m.race));
+				TC(1625, 386, 28, Cl(255, 255, 255, 1.0f), m.name);
+				// the children (the two newest)
+				{
+					const float xs1[] = { 1085.0f }, xs2[] = { 1010.0f, 1290.0f };
+					const float* xs = nk == 1 ? xs1 : xs2;
+					for (int k = 0; k < nk; ++k) {
+						const auto& kid = m.kids[m.kids.size() - nk + k];
+						static const char* kNum[] = { "第一子", "第二子", "第三子", "第四子", "第五子", "第六子", "第七子", "第八子", "第九子", "第十子" };
+						TC(xs[k], 502, 15, Cl(255, 243, 250, 1.0f), std::format("{} ・ {}", kid.order >= 1 && kid.order <= 10 ? kNum[kid.order - 1] : "子", kid.girl ? "女の子" : "男の子"));
+						TC(xs[k], 686, 22, Cl(255, 255, 255, 1.0f), kid.name);
+						TC(xs[k], 722, 17, Cl(255, 215, 232, 1.0f), kid.girl ? "母に似た面差し" : "父に似た眼差し");
+					}
+					if (m.kids.size() > 2) TC(1150, 760, 17, Cl(255, 215, 232, 1.0f), std::format("ほかに {}人の子", m.kids.size() - 2));
+				}
+				// her card and his
+				T(582, 270, 28, INK, "あなた");
+				T(582 + 28.0f * 3 + 14, 280, 17, SUB, myRace);
+				for (std::size_t i = 0; i < herLines.size() && i < 3; ++i) T(582, 336 + i * 29.0f, 19, INK, herLines[i]);
+				Tags(578, 346 + std::min<std::size_t>(3, herLines.size()) * 29.0f + 10, std::vector<std::string>(herTags.begin(), herTags.begin() + std::min<std::size_t>(4, herTags.size())), Cl(214, 70, 130, 1.0f));
+				{
+					static const std::pair<const char*, const char*> kRaceLine[] = { { "ノルド", "雪国の逞しい男。" }, { "オーク", "鉄の腕をもつ、オークの戦士。" }, { "レッドガード", "褐色の肌の、腕の立つ男。" },
+						{ "インペリアル", "都会育ちの、抜け目ない男。" }, { "ブレトン", "魔力を帯びた、品のある男。" }, { "ダンマー", "灰の地から来た、影のある男。" }, { "アルトマー", "背の高い、誇り高きエルフ。" },
+						{ "ボズマー", "森の匂いのする、身軽な男。" }, { "カジート", "しなやかな、砂漠の男。" }, { "アルゴニアン", "鱗に覆われた、沼地の男。" } };
+					std::vector<std::string> lines, tags;
+					std::string rl = "名もなき旅の男。";
+					for (auto& [r, l] : kRaceLine) if (m.race == r) rl = l;
+					lines.push_back(rl);
+					if (m.first) lines.push_back("あなたの、はじめての人。");
+					if (m.milk) lines.push_back("あなたの乳の味を覚えてしまった男。");
+					else if (m.tier >= 100) lines.push_back("種の濃さを誇る、荒々しい男。");
+					else if (!m.kids.empty()) lines.push_back("あなたに子を産ませた男。");
+					const int conc = static_cast<int>(m.kids.size()) + (m.carrying ? 1 : 0);
+					if (conc) tags.push_back(std::format("受精 {}回", conc));
+					if (m.poured) tags.push_back(std::format("注いだ種 {}本", m.poured));
+					if (m.bottles) tags.push_back(std::format("種の瓶 {}本", m.bottles));
+					if (m.milk) tags.push_back("乳を飲んだ");
+					if (m.tier >= 100) tags.push_back("種が濃い");
+					const int love = std::clamp(1 + conc + (m.poured > 2 ? 1 : 0) + (m.milk ? 1 : 0) + (m.first ? 1 : 0), 1, 4);
+					std::string hearts = "相性 ";
+					for (int h = 0; h < 4; ++h) hearts += h < love ? "♥" : "♡";
+					tags.push_back(hearts);
+					T(582, 620, 28, INK, m.name);
+					T(582 + 28.0f * Chars(m.name.c_str()) + 14, 630, 17, SUB, m.race);
+					for (std::size_t i = 0; i < lines.size() && i < 3; ++i) T(582, 686 + i * 29.0f, 19, INK, lines[i]);
+					Tags(578, 696 + std::min<std::size_t>(3, lines.size()) * 29.0f + 10, std::vector<std::string>(tags.begin(), tags.begin() + std::min<std::size_t>(4, tags.size())), Cl(160, 80, 200, 1.0f));
+					// her murmur, top to bottom, right to left
+					std::vector<std::string> mur;
+					if (m.carrying && m.theme == 1) mur = { "こんな……逞しい人の", "子を……孕むなんて", "わたし……もう", "戻れない……" };
+					else if (m.carrying && !m.kids.empty()) mur = { "また……あなたの子を", "宿したのね……", "今度は、どちらに", "似るのかしら……" };
+					else if (m.carrying) mur = { "あなたの子を……", "宿してしまった……" };
+					else if (!m.kids.empty()) mur = { "あの子の目は……", "あなたに", "そっくり……" };
+					else mur = { "いつか……", "あなたの子を……" };
+					for (std::size_t c = 0; c < mur.size(); ++c) {
+						std::string line = mur[c];
+						for (std::size_t p; (p = line.find("……")) != std::string::npos;) line.replace(p, std::string("……").size(), "・・・");
+						auto g = Glyphs(line);
+						for (std::size_t i = 0; i < g.size(); ++i) {
+							const float x = 1735.0f - c * 58.0f, y = 438.0f + i * 34.0f;
+							KKMenu::AddCircleFilled(dl, P(x, y), 17 * s, Cl(180, 30, 90, 0.25f), 12);
+							for (int dx = -1; dx <= 1; ++dx)
+								for (int dy = -1; dy <= 1; ++dy)
+									if (dx || dy) KKMenu::AddText(dl, 32 * s, P(x - 16 + dx * 2.5f, y - 18 + dy * 2.5f), Cl(255, 255, 255, 1.0f), g[i].c_str());
+							KKMenu::AddText(dl, 32 * s, P(x - 16, y - 18), Cl(42, 10, 28, 1.0f), g[i].c_str());
+						}
+					}
+					// the record
+					T(978, 820, 34, HOT, std::format("交配記録 No.{}", g_page));
+					T(1270, 834, 18, SUB, DateText());
+					std::vector<std::string> rec;
+					if (conc) {
+						rec.push_back(std::format("{}との交わりにて、胎の奥で受精を確認。", m.name));
+						static const char* kTimes[] = { "一", "二", "三", "四", "五", "六", "七", "八", "九", "十" };
+						rec.push_back(std::format("これが{}度目の受精となる。", conc <= 10 ? kTimes[conc - 1] : "幾"));
+						if (!m.kids.empty()) rec.push_back(std::format("前回の子{}は、{}の血を色濃く受け継いだ。", m.kids.back().name, m.kids.back().girl ? "母" : "父"));
+						if (m.carrying) {
+							rec.push_back("次の子にどちらの血が濃く出るかは、生まれるまで分からない。");
+							rec.push_back("胎の奥では、今も新しい命が静かに育っている。");
+						}
+					} else {
+						rec.push_back(std::format("{}の種は、まだ実を結んでいない。", m.name));
+						if (m.poured) rec.push_back(std::format("瓶の種を、{}度その胎に注いだ。", m.poured));
+						if (m.milk) rec.push_back(std::format("あなたの乳を、{}本受け取った。", m.milk));
+						rec.push_back("次に結ばれる夜を、胎は覚えている。");
+					}
+					for (std::size_t i = 0; i < rec.size() && i < 5; ++i) T(978, 904 + i * 46.0f, 22, INK, rec[i]);
+					if (conc) {  // the seal
+						KKMenu::AddCircle(dl, P(1660, 1134), 64 * s, Cl(200, 30, 70, 0.85f), 6 * s, 48);
+						KKMenu::AddCircle(dl, P(1660, 1134), 52 * s, Cl(200, 30, 70, 0.85f), 2 * s, 48);
+						TC(1660, 1124, 38, Cl(200, 30, 70, 0.9f), "受精");
+						TC(1660, 1166, 18, Cl(200, 30, 70, 0.9f), "確 認");
+					}
+				}
+			}
+			// paging and closing
+			{
+				const bool l = g_page > 0, r = g_page < pages - 1;
+				if (l && (KKMenu::KeyPressed(513) || (In(1380, 1226, 1440, 1262) && click))) --g_page;
+				if (r && (KKMenu::KeyPressed(514) || (In(1560, 1226, 1620, 1262) && click))) ++g_page;
+				TC(1410, 1244, 20, Cl(243, 214, 228, l ? 1.0f : 0.3f), "◀");
+				TC(1500, 1244, 18, Cl(243, 214, 228, 1.0f), std::format("{} / {}", g_page + 1, pages));
+				TC(1590, 1244, 20, Cl(243, 214, 228, r ? 1.0f : 0.3f), "▶");
+				if (g_page > 0) {
+					TC(1200, 1244, 18, Cl(243, 214, 228, In(1140, 1226, 1260, 1262) ? 1.0f : 0.75f), "表紙へ");
+					if (In(1140, 1226, 1260, 1262) && click) g_page = 0;
+				}
+				TC(1700, 1244, 18, Cl(243, 214, 228, In(1650, 1226, 1760, 1262) ? 1.0f : 0.75f), "閉じる");
+				if ((In(1650, 1226, 1760, 1262) && click) || KKMenu::KeyPressed(526)) {
+					if (g_win) g_win->store(false);
+				}
+			}
+			KKMenu::End();
+		}
+		void Toggle()
+		{
+			if (!g_win) return;
+			const bool open = !g_win->load();
+			if (open) {
+				g_page = 0;
+				Refresh();
+			}
+			g_win->store(open);
+		}
+		void Init()
+		{
+			if (KKMenu::Installed()) {
+				g_win = KKMenu::AddWindow(Render);
+				if (g_win) g_win->store(false);
+			}
+		}
+		void __stdcall Menu()
+		{
+			if (KKMenu::Button("血統の書を開く")) Toggle();
+			KKMenu::TextWrapped("契りを結んだ男たちと、生まれた子どもたちの記録。表紙の名前を押すと、その人のページへ。← → でめくれる。");
+			KKMenu::TextWrapped("自分の立ち絵と顔は、ダウンロードの「BFH_体の画像」フォルダに standing.png / face.png を置くと表示される。");
+		}
+	}
+	void BookToggle() { Book::Toggle(); }
+
 	namespace Sfx
 	{
 		enum Node : int { kButt, kBreast, kPelvis };
@@ -12054,6 +12440,11 @@ namespace
 		auto& Cam(C* c)
 		{
 			if constexpr (requires { c->GetRuntimeData(); }) return c->GetRuntimeData(); else return *c;
+		}
+		template <class C>
+		const RE::NiRect<float>& Port(C* c)
+		{
+			if constexpr (requires { c->GetRuntimeData2(); }) return c->GetRuntimeData2().port; else return c->port;
 		}
 		RE::NiAVObject* NodeOf(RE::NiAVObject* root, int a_node, RE::NiPoint3& a_out)
 		{
@@ -12101,7 +12492,7 @@ namespace
 				if (!root || !cam || !g_settings.sfxAtBody || !NodeOf(root, x.node, w)) continue;
 				float sx = 0, sy = 0, sz = 0;
 				auto& rd = Cam(cam);
-				if (RE::NiCamera::WorldPtToScreenPt3(rd.worldToCam, rd.port, w, sx, sy, sz, 1e-5f) && sz > 0.0f && sx > 0.03f && sx < 0.97f && sy > 0.05f && sy < 0.95f) {
+				if (RE::NiCamera::WorldPtToScreenPt3(rd.worldToCam, Port(cam), w, sx, sy, sz, 1e-5f) && sz > 0.0f && sx > 0.03f && sx < 0.97f && sy > 0.05f && sy < 0.95f) {
 					x.ax = sx;
 					x.ay = 1.0f - sy;
 				}
@@ -13153,8 +13544,10 @@ namespace
 				KKMenu::AddSectionItem("BF Heredity/セレスティーヌの装い", CelLook::Menu);
 				KKMenu::AddSectionItem("BF Heredity/小瓶を隠す", Stash::Menu);
 				KKMenu::AddSectionItem("BF Heredity/種の標本棚・乳の棚", Shelf::Menu);
+				KKMenu::AddSectionItem("BF Heredity/血統の書", Book::Menu);
 				Body::Init();
 				Shelf::Init();
+				Book::Init();
 			}
 			std::thread([] {
 				for (;;) {
