@@ -78,6 +78,8 @@ namespace
 		float         potionVial = 0.5f;        // chance a drunk potion leaves its empty vial behind
 		float         lactHours = 24.0f;        // 0.18.24: how long one injection keeps her milk flowing (not with child)
 		std::uint32_t previewKey = 0;           // 0.18.32: optional key: aim at an NPC and press for a try-on child (0 = MCM only)
+		bool          ladiesFirst = true;       // 0.18.36: hold his climax until she has come this many times
+		int           ladiesCount = 2;
 		bool          sweatBridge = true;       // 0.18.35: Wet Function Redux sweat during / after OStim scenes
 		bool          tiredAfter = true;        // 0.18.33: SL Too Tired To Move pose after a scene she climaxed in
 		int           tiredClimax = 2;          // climaxes in one scene needed for it
@@ -191,6 +193,10 @@ namespace
 				g_settings.inherit = b();
 			} else if (key == "bnameonbirth") {
 				g_settings.nameOnBirth = b();
+			} else if (key == "bladiesfirst") {
+				g_settings.ladiesFirst = b();
+			} else if (key == "iladiescount") {
+				g_settings.ladiesCount = std::atoi(val.c_str());
 			} else if (key == "bsweatbridge") {
 				g_settings.sweatBridge = b();
 			} else if (key == "btiredafter") {
@@ -2864,6 +2870,7 @@ namespace
 	namespace Bite { void Tick(); }
 	namespace Tired { void Start(); void Climax(); void End(); void Play(bool a_test); }
 	namespace Sweat { void Start(); void Climax(RE::Actor* a); void End(); }
+	namespace Ladies { void Start(); void Climax(); void End(); }
 	namespace Lact { bool On(); float Full(); float HoursLeft(); bool Pregnant(); void Inject(); void Climax(); void Tick(); void Load(); void Reset(); bool Fan(RE::Actor* a); }
 	bool UsePregnancyItem(RE::FormID a_item)
 	{
@@ -9933,7 +9940,7 @@ namespace
 				}
 				if (a_ev->eventName == "ostim_thread_start") {
 					Body::g_threadFlags = 0;
-					SKSE::GetTaskInterface()->AddTask([] { Tired::Start(); Sweat::Start(); });
+					SKSE::GetTaskInterface()->AddTask([] { Tired::Start(); Sweat::Start(); Ladies::Start(); });
 					SKSE::GetTaskInterface()->AddTask([] { UndiesOff(); });
 					SKSE::GetTaskInterface()->AddTask([] {
 						CallStatic("OThread", "GetScene", [](const RE::BSScript::Variable& v) {
@@ -9946,7 +9953,7 @@ namespace
 					return RE::BSEventNotifyControl::kContinue;
 				}
 				if (a_ev->eventName == "ostim_thread_end") {
-					SKSE::GetTaskInterface()->AddTask([] { Body::ThreadEnd(); Unstick::Ended(); UndiesOn(); Tired::End(); Sweat::End(); });
+					SKSE::GetTaskInterface()->AddTask([] { Body::ThreadEnd(); Unstick::Ended(); UndiesOn(); Tired::End(); Sweat::End(); Ladies::End(); });
 					return RE::BSEventNotifyControl::kContinue;
 				}
 			}
@@ -9963,6 +9970,7 @@ namespace
 						Lact::Climax();
 						Tired::Climax();
 						Sweat::Climax(RE::PlayerCharacter::GetSingleton());
+						Ladies::Climax();
 					});
 				} else {
 					SKSE::GetTaskInterface()->AddTask([id = a->GetFormID()] { Body::PartnerClimax(id); Sweat::Climax(RE::TESForm::LookupByID<RE::Actor>(id)); });
@@ -11669,6 +11677,79 @@ namespace
 	// 0.18.35: Wet Function Redux makes skin sweat only in SexLab scenes. For OStim, BFH feeds it the same way SexLab does:
 	// its ability on the actors, its per-actor "sexLabRate" while the scene runs, a bump at each climax. The sweat then
 	// stays after the scene and dries by Wet Function's own rules (and with SL Too Tired To Move's pose on top).
+	// 0.18.36: ladies first. The men in her scene can't climax (OActor.StallClimax) until she has come the set number of
+	// times; she gets a little more excitement meanwhile. Never longer than 4 minutes, so a scene can't get stuck.
+	namespace Ladies
+	{
+		std::vector<RE::FormID> g_men;
+		int                     g_her = 0;
+		std::uint32_t           g_gen = 0;
+		void Free()
+		{
+			for (auto id : g_men) {
+				if (auto a = RE::TESForm::LookupByID<RE::Actor>(id)) {
+					CallStatic("OActor", "PermitClimax", nullptr, a);
+				}
+			}
+			if (!g_men.empty()) {
+				CallStatic("OActor", "SetExcitementMultiplier", nullptr, static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()), 1.0f);
+				Log("ladies first: released {} man/men after {} climax(es)", g_men.size(), g_her);
+			}
+			g_men.clear();
+		}
+		void Start()
+		{
+			LoadSettings(false);
+			g_men.clear();
+			g_her = 0;
+			const auto gen = ++g_gen;
+			if (!g_settings.ladiesFirst) {
+				return;
+			}
+			for (int i = 0; i < 4; ++i) {
+				Later(0.8f + 0.2f * i, [i, gen] {
+					CallStatic("OThread", "GetActor", [gen](const RE::BSScript::Variable& v) {
+						auto f = AsForm(v);
+						auto a = f ? f->As<RE::Actor>() : nullptr;
+						if (!a || a->IsPlayerRef()) {
+							return;
+						}
+						auto base = a->GetActorBase();
+						if (!base || base->IsFemale()) {
+							return;
+						}
+						const RE::FormID id = a->GetFormID();
+						SKSE::GetTaskInterface()->AddTask([id, gen] {
+							auto him = RE::TESForm::LookupByID<RE::Actor>(id);
+							if (!him || gen != g_gen || std::find(g_men.begin(), g_men.end(), id) != g_men.end()) {
+								return;
+							}
+							g_men.push_back(id);
+							CallStatic("OActor", "StallClimax", nullptr, him);
+							CallStatic("OActor", "SetExcitementMultiplier", nullptr, static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()), 1.35f);
+							Log("ladies first: holding {:08X}", id);
+						});
+					}, static_cast<std::int32_t>(0), static_cast<std::int32_t>(i));
+				});
+			}
+			Later(240.0f, [gen] {
+				if (gen == g_gen) Free();
+			});
+		}
+		void Climax()
+		{
+			++g_her;
+			if (!g_men.empty() && g_her >= std::max(1, g_settings.ladiesCount)) {
+				Free();
+			}
+		}
+		void End()
+		{
+			++g_gen;
+			Free();
+		}
+	}
+
 	namespace Sweat
 	{
 		std::vector<RE::FormID> g_on;
