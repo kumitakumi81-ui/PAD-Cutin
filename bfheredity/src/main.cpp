@@ -18082,6 +18082,7 @@ namespace
 	{
 		std::uint32_t g_gen = 0;
 		int           g_k = 0;
+		int           g_climaxes = 0;
 		bool Present() { return std::filesystem::exists("Data/SKSE/Plugins/DripSimSoak.dll"); }
 		bool g_scene = false;
 		void Send(const char* a_ev, float a_strength)
@@ -18108,26 +18109,33 @@ namespace
 				return;
 			}
 			++g_k;
-			Send("DripSim_Wet", std::min(0.4f, 0.08f + 0.04f * static_cast<float>(g_k)));  // 0.18.48: gentler, capped
-			Later(35.0f, [a_gen] { Tick(a_gen); });
+			// 0.18.55: no sudden drench - a faint sheen first, slowly building; after 8 steps no more bursts (DripSim keeps what is on her)
+			if (g_k <= 8) Send("DripSim_Wet", std::min(0.25f, 0.03f + 0.03f * static_cast<float>(g_k)));
+			Later(60.0f, [a_gen] { Tick(a_gen); });
 		}
 		void Start()
 		{
 			LoadSettings(false);
 			const auto gen = ++g_gen;
 			g_k = 0;
+			g_climaxes = 0;
 			g_scene = true;
 			if (!g_settings.sweatBridge || !Present()) {
 				return;
 			}
-			Later(20.0f, [gen] { Tick(gen); });
+			Later(60.0f, [gen] { Tick(gen); });
 		}
 		void Climax(RE::Actor* a)
 		{
 			if (!a || !a->IsPlayerRef() || !g_settings.sweatBridge || !Present()) {
 				return;
 			}
-			Send("DripSim_Soak", std::min(0.4f, 0.15f + 0.04f * static_cast<float>(g_k)));  // 0.18.48: less
+			++g_climaxes;
+			if (g_climaxes == 1 && g_k < 3) {  // 0.18.55: the first one early in the scene only flushes her a little
+				Send("DripSim_Wet", 0.08f);
+				return;
+			}
+			Send("DripSim_Soak", std::min(0.3f, 0.06f + 0.03f * static_cast<float>(g_k) + 0.03f * static_cast<float>(g_climaxes)));
 		}
 		// 0.18.39: everyday sweat. 0.18.48: made natural. The level 0..1 rises slowly with sustained effort (about 4 minutes of
 		// hard fighting or sprinting to glisten, 12 or more to be drenched; 0.18.49), with spent stamina, heavy armour and late pregnancy, and
