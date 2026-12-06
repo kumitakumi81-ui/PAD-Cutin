@@ -468,6 +468,15 @@
           }
         },
         {
+          "id": "iBookKey:Scene",
+          "text": "血統の書を開くキー",
+          "type": "keymap",
+          "help": "契りを結んだ男たちと、生まれた子どもたちの記録（血統の書）を開く。F1 メニューの BF Heredity からも開ける",
+          "valueOptions": {
+            "sourceType": "ModSettingInt"
+          }
+        },
+        {
           "id": "bHairGrowth:Scene",
           "text": "下の毛が伸びる",
           "type": "toggle",
