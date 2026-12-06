@@ -105,6 +105,20 @@ namespace BodyTex
 		g_size.erase(a_path);
 	}
 
+	void ForgetUnder(const std::wstring& a_part)
+	{
+		std::scoped_lock l(g_lock);
+		for (auto it = g_cache.begin(); it != g_cache.end();) {
+			if (it->first.find(a_part) != std::wstring::npos) {
+				if (it->second) it->second->Release();
+				g_size.erase(it->first);
+				it = g_cache.erase(it);
+			} else {
+				++it;
+			}
+		}
+	}
+
 	std::wstring UserDir()
 	{
 		static std::wstring dir = [] {

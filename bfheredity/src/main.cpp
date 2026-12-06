@@ -654,6 +654,7 @@ namespace
 	RE::FormID                            g_lastTalk = 0;    // the last NPC she spoke to (MCM お試し without aiming)
 	RE::FormID                            g_previewRef = 0;  // 0.18.32: the try-on child (never a real birth)
 	constexpr const char*                 kPreviewName = "（お試し）子供";
+	constexpr float                       kPreviewMark = 7351.0f;  // 0.18.48: Variable10 of a try-on child (Beeing Female renames it, so the name is not enough)
 	std::unordered_map<RE::FormID, int>   g_slotByBase;
 	std::atomic_bool                      g_ready = false;
 	std::atomic_bool                      g_prompting = false;
@@ -1590,6 +1591,7 @@ namespace
 	}
 
 	std::deque<RE::FormID> g_pendingDna;
+	std::multiset<RE::FormID> g_shelfPour;  // 0.18.48: bottles poured from the shelf leave her bag only when the scene starts
 
 	// ------------------------------------------------------------------ pregnancy items (0.6)
 	RE::FormID Own(std::uint32_t a_local)
@@ -2948,6 +2950,11 @@ namespace
 	namespace Bite { void Tick(); }
 	namespace Tired { void Start(); void Climax(); void End(); void Play(bool a_test); }
 	namespace Sweat { void Start(); void Climax(RE::Actor* a); void End(); void Life(); }
+	// 0.18.48: her clothes coming off makes DripSim rebuild the water on her skin (its overlay shape is lost and captured
+	// again); a burst of sweat at that moment, on top of rain, stalled the game. No sweat is sent for 4 s after any change
+	// of what she wears.
+	inline std::atomic<std::int64_t> g_sweatHoldMs{ 0 };
+	inline std::int64_t SweatNowMs() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 	namespace Ladies { void Start(); void Climax(); void End(); }
 	namespace Allure { int Level(); void Tick(); void SceneHim(RE::Actor* him); }
 	namespace Sfx { void Climax(); void Tick(); void Update(float a_dt); }
@@ -5824,6 +5831,9 @@ namespace
 				});
 				return RE::BSEventNotifyControl::kContinue;
 			}
+			if (a_event && a_event->actor && a_event->actor->IsPlayerRef()) {
+				g_sweatHoldMs = SweatNowMs() + 4000;
+			}
 			if (!a_event || !a_event->equipped || !a_event->actor || !a_event->actor->IsPlayerRef()) {
 				return RE::BSEventNotifyControl::kContinue;
 			}
@@ -7722,6 +7732,22 @@ namespace
 				KKMenu::AddText(dl, 16 * s, V2{ a.x + 22 * s, a.y + 8 * s }, Cl(255, 240, 245, 1.0f), "今の体を撮る（各部位）");
 				if (hov && click) SKSE::GetTaskInterface()->AddTask([] { ShootParts(); });
 			}
+			{  // 0.18.48: the other books, from here too
+				const char*        kLab[] = { "血統の書", "種の標本棚・乳の棚" };
+				for (int k = 0; k < 2; ++k) {
+					const float x1 = vp.x - (260 + k * 230) * s, x0 = x1 - 220 * s;
+					const V2    a{ x0, 18 * s }, b{ x1, 52 * s };
+					const bool  hov = mouse.x >= a.x && mouse.x <= b.x && mouse.y >= a.y && mouse.y <= b.y;
+					KKMenu::AddRectFilled(dl, a, b, hov ? Cl(226, 84, 146, 0.95f) : Cl(90, 24, 56, 0.85f));
+					KKMenu::AddText(dl, 16 * s, V2{ a.x + 18 * s, a.y + 8 * s }, Cl(255, 240, 245, 1.0f), (std::string("▶ ") + kLab[k]).c_str());
+					if (hov && click) {
+						if (g_win) g_win->store(false);
+						LiveOff();
+						if (k == 0) SKSE::GetTaskInterface()->AddTask([] { BookToggle(); });
+						else SKSE::GetTaskInterface()->AddTask([] { ShelfToggle(); });
+					}
+				}
+			}
 			if (KKMenu::KeyPressed(571)) g_inner = !g_inner;  // Z
 			if (KKMenu::KeyPressed(526)) {                     // Esc
 				if (g_win) g_win->store(false);
@@ -8680,7 +8706,9 @@ namespace
 				if (a->GetFormID() == g_previewRef) {
 					continue;
 				}
-				if (auto nm = a->GetDisplayFullName(); nm && std::string_view(nm) == kPreviewName) {
+				const auto nm = a->GetDisplayFullName();
+				const auto avo = a->AsActorValueOwner();
+				if ((nm && std::string_view(nm) == kPreviewName) || (avo && avo->GetBaseActorValue(RE::ActorValue::kVariable10) == kPreviewMark)) {
 					CallMethod(static_cast<RE::TESObjectREFR*>(a.get()), "ObjectReference", "Disable", nullptr, false);
 					CallMethod(static_cast<RE::TESObjectREFR*>(a.get()), "ObjectReference", "Delete", nullptr);
 					continue;  // a try-on child left in a save: remove it, never take it for a birth
@@ -8709,7 +8737,20 @@ namespace
 			if (ui && !ui->GameIsPaused() && !ui->IsMenuOpen(RE::InventoryMenu::MENU_NAME) && !ui->IsMenuOpen(RE::FavoritesMenu::MENU_NAME)) {
 				auto item = g_pendingDna.front();
 				g_pendingDna.pop_front();
-				StartInsert(item);
+				bool go = true;
+				if (auto f = g_shelfPour.find(item); f != g_shelfPour.end()) {  // from the shelf: the bottle goes now, if she still has it
+					g_shelfPour.erase(f);
+					auto obj = RE::TESForm::LookupByID<RE::TESBoundObject>(item);
+					auto pc = RE::PlayerCharacter::GetSingleton();
+					if (obj && pc && CountOf(pc, obj) > 0) {
+						pc->RemoveItem(obj, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+					} else {
+						go = false;
+					}
+				}
+				if (go) {
+					StartInsert(item);
+				}
 			}
 		}
 		if (g_prompting && tick - g_promptTick > 300) {
@@ -11888,7 +11929,7 @@ namespace
 			auto obj = RE::TESForm::LookupByID<RE::TESBoundObject>(it.item);
 			if (!pc || !obj) return;
 			Close();
-			pc->RemoveItem(obj, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+			g_shelfPour.insert(it.item);
 			g_pendingDna.push_back(it.item);
 			++g_poured[it.owner];
 			Save();
@@ -12235,6 +12276,14 @@ namespace
 				const bool ok = BodyTex::Capture(x.path, x.x0, x.y0, x.x1, x.y1);
 				Log("snapshot {}: {}", std::filesystem::path(x.path).filename().string(), ok ? "taken" : "failed");
 			}
+			// 0.18.48: the big painted pages of the book and the shelf leave the video memory when they are closed
+			static bool bookWas = false, shelfWas = false;
+			const bool  bookNow = g_win && g_win->load();
+			const bool  shelfNow = Shelf::g_win && Shelf::g_win->load();
+			if (bookWas && !bookNow) BodyTex::ForgetUnder(L"BFHeredity\\book\\");
+			if (shelfWas && !shelfNow) BodyTex::ForgetUnder(L"BFHeredity\\shelf\\");
+			bookWas = bookNow;
+			shelfWas = shelfNow;
 		}
 
 		int Theme(const std::string& r)
@@ -12320,7 +12369,7 @@ namespace
 		}
 		std::string DateText()
 		{
-			static const char* kMonth[] = { "暁星の月", "薄明の月", "真央の月", "恵雨の月", "栽培の月", "真央の月", "南中の月", "収穫の月", "薪木の月", "降霜の月", "黄昏の月", "星霜の月" };
+			static const char* kMonth[] = { "暁星の月", "薄明の月", "蒔種の月", "恵雨の月", "栽培の月", "真央の月", "南中の月", "収穫の月", "薪木の月", "降霜の月", "黄昏の月", "星霜の月" };
 			auto cal = RE::Calendar::GetSingleton();
 			if (!cal) return {};
 			const int m = std::clamp(static_cast<int>(cal->GetMonth()), 0, 11);
@@ -12579,7 +12628,8 @@ namespace
 		{
 			if (!g_win) return;
 			const bool open = !g_win->load();
-			if (open && !std::filesystem::exists(AutoPath(false))) {  // the first time: take her picture, then open
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (open && !std::filesystem::exists(AutoPath(false)) && pc && !pc->IsInCombat()) {  // the first time: take her picture, then open (0.18.48: not in a fight)
 				Shoot(true);
 				return;
 			}
@@ -12958,15 +13008,34 @@ namespace
 			g_previewRef = ref->GetFormID();
 			if (a) {
 				a->SetDisplayName(kPreviewName, true);
+				if (auto avo = a->AsActorValueOwner()) avo->SetBaseActorValue(RE::ActorValue::kVariable10, kPreviewMark);
 			}
-			const float z = pc->GetAngleZ();
-			CallMethod(ref.get(), "ObjectReference", "MoveTo", nullptr, static_cast<RE::TESObjectREFR*>(pc), std::sin(z) * 110.0f, std::cos(z) * 110.0f, 0.0f, true);
+			// 0.18.48: in sight - beside her, on the camera's side (it stood in front of her, hidden by her body from a camera
+			// behind her), then the camera goes to its face
+			float dx = -std::sin(pc->GetAngleZ()), dy = -std::cos(pc->GetAngleZ());  // behind her, if the camera is not found
+			if (auto cam = RE::PlayerCamera::GetSingleton(); cam && cam->cameraRoot) {
+				const auto c = cam->cameraRoot->world.translate;
+				const auto p = pc->GetPosition();
+				const float ex = c.x - p.x, ey = c.y - p.y, len = std::sqrt(ex * ex + ey * ey);
+				if (len > 30.0f) {
+					dx = ex / len;
+					dy = ey / len;
+				}
+			}
+			const float ox = dx * 90.0f + dy * 45.0f, oy = dy * 90.0f - dx * 45.0f;  // toward the camera and a little to the side
+			CallMethod(ref.get(), "ObjectReference", "MoveTo", nullptr, static_cast<RE::TESObjectREFR*>(pc), ox, oy, 0.0f, true);
 			const RE::FormID id = g_previewRef;
-			// turn to face her once it is in place
-			Later(0.6f, [id] {
+			const float      face = std::atan2(-ox, -oy) * 57.29578f;  // turned toward her (Papyrus SetAngle takes degrees)
+			Later(0.6f, [id, face] {
 				auto r = RE::TESForm::LookupByID<RE::Actor>(id);
 				if (r) {
-					CallMethod(static_cast<RE::TESObjectREFR*>(r), "ObjectReference", "SetAngle", nullptr, 0.0f, 0.0f, RE::PlayerCharacter::GetSingleton()->GetAngleZ() + 3.14159265f);
+					CallMethod(static_cast<RE::TESObjectREFR*>(r), "ObjectReference", "SetAngle", nullptr, 0.0f, 0.0f, face);
+				}
+			});
+			Later(1.2f, [id] {
+				auto r = RE::TESForm::LookupByID<RE::Actor>(id);
+				if (r && r->Is3DLoaded() && g_settings.camera) {
+					Camera(r, 4.0f, true, 0.0f, 1u << 0);  // round to the child's face
 				}
 			});
 			Later(180.0f, [id] {
@@ -13251,8 +13320,16 @@ namespace
 		void Send(const char* a_ev, float a_strength)
 		{
 			a_strength *= std::clamp(g_settings.sweatAmount, 0.0f, 3.0f);
-			if (a_strength < 0.03f) {
+			if (a_strength < 0.03f || SweatNowMs() < g_sweatHoldMs.load()) {
 				return;
+			}
+			if (auto pc = RE::PlayerCharacter::GetSingleton(); pc) {  // in the rain DripSim is already busy with her skin
+				auto cell = pc->GetParentCell();
+				auto sky = RE::Sky::GetSingleton();
+				auto w = sky ? sky->currentWeather : nullptr;
+				if (cell && !cell->IsInteriorCell() && w && w->data.flags.any(RE::TESWeather::WeatherDataFlag::kRainy)) {
+					return;
+				}
 			}
 			SKSE::ModCallbackEvent ev{ a_ev, "", std::clamp(a_strength, 0.0f, 1.0f), RE::PlayerCharacter::GetSingleton() };
 			SKSE::GetModCallbackEventSource()->SendEvent(&ev);
@@ -13264,8 +13341,8 @@ namespace
 				return;
 			}
 			++g_k;
-			Send("DripSim_Wet", 0.15f + 0.07f * static_cast<float>(g_k));
-			Later(25.0f, [a_gen] { Tick(a_gen); });
+			Send("DripSim_Wet", std::min(0.4f, 0.08f + 0.04f * static_cast<float>(g_k)));  // 0.18.48: gentler, capped
+			Later(35.0f, [a_gen] { Tick(a_gen); });
 		}
 		void Start()
 		{
@@ -13283,14 +13360,16 @@ namespace
 			if (!a || !a->IsPlayerRef() || !g_settings.sweatBridge || !Present()) {
 				return;
 			}
-			Send("DripSim_Soak", 0.3f + 0.08f * static_cast<float>(g_k));
+			Send("DripSim_Soak", std::min(0.4f, 0.15f + 0.04f * static_cast<float>(g_k)));  // 0.18.48: less
 		}
-		// 0.18.39: everyday sweat. Every ~3 s a level 0..1 rises with effort (sprinting, combat, spent stamina, heavy armour,
-		// late pregnancy) and heat (arousal, ovulation, a hot body), falls when she rests and much faster in snow. Above a
-		// threshold the skin gets a sheen (DripSim_Wet, as strong as the level); when the effort stops while she is soaked
-		// (end of a sprint or a fight) the beads break out and run (DripSim_Soak). Not in water, rain or her scenes.
+		// 0.18.39: everyday sweat. 0.18.48: made natural. The level 0..1 rises slowly with sustained effort (about a minute of
+		// hard fighting or sprinting to glisten, 4-5 minutes to be drenched), with spent stamina, heavy armour and late pregnancy, and
+		// falls quickly when she rests (much faster in snow or indoors at rest). Arousal or ovulation only lower the bar a little,
+		// they never make her sweat standing still. Below 0.25 nothing shows; then a light sheen of a few small beads, sent less
+		// often and weaker than before (each DripSim_Wet adds a burst of drops, so they were piling up); only after a long effort
+		// do the beads break out and run when she stops (DripSim_Soak). Not in water, rain or her scenes.
 		float g_lvl = 0.0f;
-		float g_lastWet = -100.0f, g_lastSoak = -100.0f, g_lastTick = 0.0f;
+		float g_lastWet = -100.0f, g_lastSoak = -100.0f, g_lastTick = 0.0f, g_effortFor = 0.0f;
 		bool  g_wasEffort = false;
 		void Life()
 		{
@@ -13308,6 +13387,7 @@ namespace
 			auto st = pc->AsActorState();
 			if (st && st->IsSwimming()) {
 				g_lvl = 0.0f;
+				g_effortFor = 0.0f;
 				return;
 			}
 			auto cell = pc->GetParentCell();
@@ -13323,48 +13403,55 @@ namespace
 			const bool sprint = st && st->IsSprinting();
 			const bool combat = pc->IsInCombat();
 			const bool moving = pc->IsMoving();
+			const bool effort = sprint || combat;
+			g_effortFor = effort ? g_effortFor + dt : std::max(0.0f, g_effortFor - dt * 2.0f);
 			float gain = 0.0f;
-			if (sprint) gain += 0.05f;
-			if (combat) gain += 0.035f;
-			if (moving || combat) gain += 0.045f * spent;
-			if (auto body = pc->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kBody); body && body->IsHeavyArmor()) gain *= 1.3f;
-			const bool preg = Lact::Pregnant();
-			if (preg && moving) gain = gain * 1.3f + 0.01f;
-			float floorLvl = 0.0f;
+			if (sprint) gain += 0.011f;
+			if (combat) gain += 0.009f;
+			if (effort) gain += 0.012f * spent;           // only spent stamina while exerting herself, not a walk
+			if (gain > 0.0f) {
+				if (auto body = pc->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kBody); body && body->IsHeavyArmor()) gain *= 1.3f;
+				if (Lact::Pregnant()) gain *= 1.3f;
+			}
 			float arousal = 0.0f;
 			{
 				std::scoped_lock l(Womb::g_lock);
 				arousal = Womb::g_data.arousal;
 			}
-			if (arousal > 60.0f) floorLvl = std::max(floorLvl, 0.12f + (arousal - 60.0f) / 40.0f * 0.18f);
-			if (g_lastCycle.load() == 1) floorLvl = std::max(floorLvl, 0.08f);
-			if (snow) { gain *= 0.3f; floorLvl *= 0.5f; }
-			const float decay = (snow ? 0.05f : 0.018f) * (moving || combat ? 0.5f : 1.0f);
+			float bar = 0.25f;                            // the level at which the skin starts to glisten
+			if (arousal > 70.0f) bar -= std::min(0.08f, (arousal - 70.0f) / 30.0f * 0.08f);
+			if (g_lastCycle.load() == 1) bar -= 0.03f;
+			if (snow) gain *= 0.3f;
+			float decay = effort ? 0.004f : (moving ? 0.015f : 0.03f);
+			if (snow) decay *= 2.5f;
+			else if (inside && !effort) decay *= 1.3f;
 			g_lvl = std::clamp(g_lvl + (gain - decay) * (dt / 3.0f), 0.0f, 1.0f);
-			const float lvl = std::max(g_lvl, floorLvl);
-			const bool effort = sprint || combat;
 			if (rain) {  // DripSim's rain is wetting her anyway
 				g_wasEffort = effort;
 				return;
 			}
-			if (lvl >= 0.12f && now - g_lastWet >= 8.0f) {
-				g_lastWet = now;
-				Send("DripSim_Wet", lvl * 0.8f);
+			if (g_lvl >= bar) {
+				const float over = std::clamp((g_lvl - bar) / (1.0f - bar), 0.0f, 1.0f);
+				const float every = 24.0f - 10.0f * over;   // a fresh bead now and then, a little more often when drenched
+				if (now - g_lastWet >= every) {
+					g_lastWet = now;
+					Send("DripSim_Wet", 0.06f + 0.24f * over);
+				}
 			}
-			if (g_wasEffort && !effort && g_lvl >= 0.4f && now - g_lastSoak >= 25.0f) {  // she stops, the sweat breaks out
+			if (g_wasEffort && !effort && g_lvl >= 0.65f && g_effortFor >= 90.0f && now - g_lastSoak >= 90.0f) {  // she stops after a long effort: it breaks out
 				g_lastSoak = now;
-				Send("DripSim_Soak", 0.15f + g_lvl * 0.5f);
+				Send("DripSim_Soak", 0.1f + (g_lvl - 0.65f) * 0.6f);
 			}
 			g_wasEffort = effort;
 		}
 		void End()
 		{
 			g_scene = false;
-			g_lvl = std::max(g_lvl, 0.5f);  // she is still hot after the scene
+			g_lvl = std::max(g_lvl, 0.3f);  // she is still a little warm after the scene
 			const bool was = g_k > 0;
 			++g_gen;
 			if (was && g_settings.sweatBridge && Present()) {
-				Later(1.0f, [] { Send("DripSim_Soak", 0.45f); });
+				Later(5.0f, [] { Send("DripSim_Soak", 0.22f); });  // 0.18.48: less, and after she is dressed again
 			}
 			g_k = 0;
 		}
@@ -13938,6 +14025,11 @@ namespace
 			SKSE::GetTaskInterface()->AddTask([] {
 				if (auto t = RE::BSTimer::GetSingleton()) { t->SetGlobalTimeMultiplier(1.0f, true); }
 				LeakStop();  // the faction lives in the save; never come back stuck in the leaking walk
+				if (Photo::g_on.exchange(false)) {  // 0.18.48: a load in the middle of a photo gives the menus back
+					g_photoSeduce = false;
+					Allure::Seduce(false);
+				}
+				if (auto ui = RE::UI::GetSingleton()) ui->ShowMenus(true);
 				Stash::Load();
 				Spank::Load();
 				Shelf::Load();

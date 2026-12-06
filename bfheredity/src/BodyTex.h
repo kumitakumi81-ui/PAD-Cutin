@@ -4,6 +4,7 @@ namespace BodyTex
 {
 	void*                     Get(const std::wstring& a_path);  // ID3D11ShaderResourceView*, nullptr when missing; cached
 	void                      Forget(const std::wstring& a_path);
+	void                      ForgetUnder(const std::wstring& a_part);  // every cached picture whose path holds a_part
 	std::wstring              UserDir();                       // %Downloads%\BFH_体の画像 (created if missing)
 	std::vector<std::wstring> List();                          // image files in UserDir()
 	bool                      Exists(const std::wstring& a_path);
