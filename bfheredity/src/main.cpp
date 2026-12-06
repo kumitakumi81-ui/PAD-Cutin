@@ -8127,6 +8127,7 @@ namespace
 			std::int32_t  place[6]{};   // 0.18.50: where her scenes were: 0 village, 1 city, 2 inn, 3 her home, 4 the wild, 5 other (appended)
 		};
 		Rec g_rec;
+		std::atomic<std::uint32_t> g_sceneNo{ 0 };  // 0.18.54: counts her scenes (one raw entry per scene)
 		std::atomic<RE::FormID> g_rawWho{ 0 };  // 0.18.18: the man she let in bare (asked for it in the talk)
 		std::atomic_bool        g_rawDone{ false };
 		bool Virgin() { return g_rec.front == 0 && g_rec.firstWho == 0 && !g_rec.pastDone; }
@@ -8351,6 +8352,7 @@ namespace
 		}
 		void ThreadEnd()
 		{
+			++g_sceneNo;
 			if (g_firstTrail.exchange(false) && g_settings.leakTrail) {  // 0.18.18: the first time leaves a thin trail
 				Later(3.0f, [] {
 					g_trailVar = 4;
@@ -8417,6 +8419,15 @@ namespace
 			Chron::Inside(a_who);
 			if (!anal) Chron::How(a_who, a_who == g_rawWho.load() ? 5 : 1);  // 0.18.53: how she came to conceive
 			if (!anal && DaysNow() < g_sureUntil) SureConceive(a_who, "inside her");  // 0.18.54
+			if (!anal) {  // 0.18.54: every time he finishes bare inside her, it goes into her book (once per scene)
+				static std::uint32_t s_scene = 0;
+				static RE::FormID    s_who = 0;
+				const auto           sc = g_sceneNo.load();
+				if (s_scene != sc || s_who != a_who) {
+					s_scene = sc, s_who = a_who;
+					Chron::Add(a_who, Chron::kRaw);
+				}
+			}
 			Womb::Pop("精", Womb::Pluses(1 + static_cast<int>(std::rand() % 3)), Womb::Col(255, 245, 250, 1.0f));  // 0.18.18
 			g_leakOwner = a_who;
 			// the look of it on her right away (OCum's overlay, if installed)
@@ -14730,6 +14741,11 @@ namespace
 						if (m.poured) rec.push_back(std::format("瓶の種を、{}度その胎に注いだ。", m.poured));
 						if (m.milk) rec.push_back(std::format("{}の乳を、{}本受け取った。", me, m.milk));
 						rec.push_back("次に結ばれる夜を、胎は覚えている。");
+					}
+					if (const int raw = Chron::Count(m.id, Chron::kRaw); raw > 0) {  // 0.18.54: bare, how many times
+						float last = 0.0f;
+						for (auto& e : Chron::g_ev) if (e.man == m.id && e.type == Chron::kRaw) last = std::max(last, e.day);
+						rec.insert(rec.begin() + std::min<std::size_t>(rec.size(), 2), std::format("膜を隔てず、生のまま奥へ注がれたこと{}回（最後は{}）。", raw, Chron::DateOf(last)));
 					}
 					for (std::size_t i = 0; i < rec.size() && i < 5; ++i) T(978, 904 + i * 46.0f, 22, INK, rec[i]);
 					{  // 0.18.53: photograph him again, or the children who are near
