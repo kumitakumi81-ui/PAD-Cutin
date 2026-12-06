@@ -13362,8 +13362,8 @@ namespace
 			}
 			Send("DripSim_Soak", std::min(0.4f, 0.15f + 0.04f * static_cast<float>(g_k)));  // 0.18.48: less
 		}
-		// 0.18.39: everyday sweat. 0.18.48: made natural. The level 0..1 rises slowly with sustained effort (about a minute of
-		// hard fighting or sprinting to glisten, 4-5 minutes to be drenched), with spent stamina, heavy armour and late pregnancy, and
+		// 0.18.39: everyday sweat. 0.18.48: made natural. The level 0..1 rises slowly with sustained effort (about 4 minutes of
+		// hard fighting or sprinting to glisten, 12 or more to be drenched; 0.18.49), with spent stamina, heavy armour and late pregnancy, and
 		// falls quickly when she rests (much faster in snow or indoors at rest). Arousal or ovulation only lower the bar a little,
 		// they never make her sweat standing still. Below 0.25 nothing shows; then a light sheen of a few small beads, sent less
 		// often and weaker than before (each DripSim_Wet adds a burst of drops, so they were piling up); only after a long effort
@@ -13406,9 +13406,9 @@ namespace
 			const bool effort = sprint || combat;
 			g_effortFor = effort ? g_effortFor + dt : std::max(0.0f, g_effortFor - dt * 2.0f);
 			float gain = 0.0f;
-			if (sprint) gain += 0.011f;
-			if (combat) gain += 0.009f;
-			if (effort) gain += 0.012f * spent;           // only spent stamina while exerting herself, not a walk
+			if (sprint) gain += 0.0045f;  // 0.18.49: about a third of 0.18.48 (she sweats only after a long effort)
+			if (combat) gain += 0.0035f;
+			if (effort) gain += 0.004f * spent;           // only spent stamina while exerting herself, not a walk
 			if (gain > 0.0f) {
 				if (auto body = pc->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kBody); body && body->IsHeavyArmor()) gain *= 1.3f;
 				if (Lact::Pregnant()) gain *= 1.3f;
@@ -13418,11 +13418,11 @@ namespace
 				std::scoped_lock l(Womb::g_lock);
 				arousal = Womb::g_data.arousal;
 			}
-			float bar = 0.25f;                            // the level at which the skin starts to glisten
+			float bar = 0.30f;                            // the level at which the skin starts to glisten
 			if (arousal > 70.0f) bar -= std::min(0.08f, (arousal - 70.0f) / 30.0f * 0.08f);
 			if (g_lastCycle.load() == 1) bar -= 0.03f;
 			if (snow) gain *= 0.3f;
-			float decay = effort ? 0.004f : (moving ? 0.015f : 0.03f);
+			float decay = effort ? 0.002f : (moving ? 0.015f : 0.03f);
 			if (snow) decay *= 2.5f;
 			else if (inside && !effort) decay *= 1.3f;
 			g_lvl = std::clamp(g_lvl + (gain - decay) * (dt / 3.0f), 0.0f, 1.0f);
@@ -13438,7 +13438,7 @@ namespace
 					Send("DripSim_Wet", 0.06f + 0.24f * over);
 				}
 			}
-			if (g_wasEffort && !effort && g_lvl >= 0.65f && g_effortFor >= 90.0f && now - g_lastSoak >= 90.0f) {  // she stops after a long effort: it breaks out
+			if (g_wasEffort && !effort && g_lvl >= 0.65f && g_effortFor >= 240.0f && now - g_lastSoak >= 90.0f) {  // she stops after a long effort: it breaks out
 				g_lastSoak = now;
 				Send("DripSim_Soak", 0.1f + (g_lvl - 0.65f) * 0.6f);
 			}
