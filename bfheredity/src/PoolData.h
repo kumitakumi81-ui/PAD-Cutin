@@ -314,6 +314,7 @@ inline constexpr std::uint32_t kLetChest = 0xB96;
 inline constexpr std::uint32_t kLetSuck = 0xF02;
 inline constexpr std::uint32_t kLetMilk = 0xF05;
 inline constexpr std::uint32_t kLactInject = 0xCCD;
+inline constexpr std::uint32_t kSeductiveFaction = 0xCCF;
 inline constexpr std::uint32_t kLeakTrail6[] = {0xCC6, 0xCC8, 0xCCA, 0xCCC};  // the first time f1-4
 inline constexpr std::uint32_t kLeakTrail5[] = {0xB2F, 0xB31, 0xB33, 0xB35, 0xB37, 0xB39, 0xB3B, 0xB3D, 0xB3F, 0xB41, 0xB43, 0xB45, 0xB47, 0xB49, 0xB4B, 0xB4D, 0xB4F, 0xB51, 0xB53, 0xB55, 0xB57, 0xB59, 0xB5B, 0xB5D};  // thin f1-4 b1-4, one leg f1-4 b1-4, honey f1-4 b1-4
 }

@@ -84,6 +84,9 @@ namespace
 		bool          sweatBridge = true;
 		bool          sweatLife = true;         // 0.18.39: sweat in everyday situations (running, combat, heat, arousal...)
 		float         sweatAmount = 1.0f;       // overall amount of sweat       // 0.18.37: DripSim sweat beads during / after OStim scenes
+		bool          seductiveIdle = true;     // 0.18.41: seductive idles (OAR, BFH Seductive Idles) when aroused / dressed to tempt
+		bool          outfitFx = true;          // 0.18.41: men react to what she wears
+		bool          dangerCutin = true;       // 0.18.41: 今日は危険日 when a scene starts on her fertile days
 		bool          tiredAfter = true;
 		bool          tiredCam = true;          // 0.18.40: during the pose, the camera comes round to her face, then down her body        // 0.18.33: SL Too Tired To Move pose after a scene she climaxed in
 		int           tiredClimax = 2;          // climaxes in one scene needed for it
@@ -211,6 +214,12 @@ namespace
 				g_settings.sweatBridge = b();
 			} else if (key == "btiredcam") {
 				g_settings.tiredCam = b();
+			} else if (key == "bseductiveidle") {
+				g_settings.seductiveIdle = b();
+			} else if (key == "boutfitfx") {
+				g_settings.outfitFx = b();
+			} else if (key == "bdangercutin") {
+				g_settings.dangerCutin = b();
 			} else if (key == "btiredafter") {
 				g_settings.tiredAfter = b();
 			} else if (key == "itiredclimax") {
@@ -2883,6 +2892,7 @@ namespace
 	namespace Tired { void Start(); void Climax(); void End(); void Play(bool a_test); }
 	namespace Sweat { void Start(); void Climax(RE::Actor* a); void End(); void Life(); }
 	namespace Ladies { void Start(); void Climax(); void End(); }
+	namespace Allure { int Level(); void Tick(); void SceneHim(RE::Actor* him); }
 	namespace Lact { bool On(); float Full(); float HoursLeft(); bool Pregnant(); void Inject(); void Climax(); void Tick(); void Load(); void Reset(); bool Fan(RE::Actor* a); }
 	bool UsePregnancyItem(RE::FormID a_item)
 	{
@@ -8374,6 +8384,7 @@ namespace
 			Lact::Tick();
 			Bite::Tick();
 			Sweat::Life();
+			Allure::Tick();
 			Guard::Tick();
 			Body::Tick();
 			Unstick::Tick();
@@ -11705,6 +11716,133 @@ namespace
 	// 0.18.33: after a scene she climaxed in enough times, SL Too Tired To Move's exhausted pose (its own animations and
 	// expressions; the sweat / cum marks of Wet Function and OCum stay on as they are). Its own trigger only listens to
 	// SexLab, so for OStim BFH calls its global SLTTTMCoreData.runPose on the player.
+	// 0.18.41: what she wears and how she stands. Level: 0 ordinary, 1 pretty, 2 alluring (OSL Aroused's EroticArmor /
+	// stockings / spandex tags), 3 bikini / half naked, 4 only her underwear, 5 nothing. Men nearby glance and say so,
+	// her arousal climbs a little; when she is aroused or dressed to tempt she is put in BFH_Seductive, which the
+	// "BFH Seductive Idles" OAR set uses for its idles (hand on hip, hair, fanning herself...). On her fertile days a
+	// scene opens with 今日は危険日 and his line.
+	namespace Allure
+	{
+		RE::BGSKeyword* Kw(const char* a_ed) { return RE::TESForm::LookupByEditorID<RE::BGSKeyword>(a_ed); }
+		bool Has(RE::TESObjectARMO* a, const char* a_ed)
+		{
+			auto k = Kw(a_ed);
+			return a && k && a->HasKeyword(k);
+		}
+		bool Bikini(RE::TESObjectARMO* a)
+		{
+			if (!a) return false;
+			const std::string n = a->GetName() ? a->GetName() : "";
+			std::string low = n;
+			for (auto& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+			return low.find("bikini") != std::string::npos || n.find("ビキニ") != std::string::npos || n.find("比基尼") != std::string::npos;
+		}
+		int Level()
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc) return 0;
+			auto body = pc->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kBody);
+			if (!body) {
+				return WearsPanties() ? 4 : 5;
+			}
+			int lv = 0;
+			for (auto slot : { RE::BGSBipedObjectForm::BipedObjectSlot::kBody, RE::BGSBipedObjectForm::BipedObjectSlot::kCalves, RE::BGSBipedObjectForm::BipedObjectSlot::kModChestPrimary,
+					 RE::BGSBipedObjectForm::BipedObjectSlot::kModPelvisPrimary }) {
+				auto a = pc->GetWornArmor(slot);
+				if (!a) continue;
+				if (Has(a, "SLA_ArmorHalfNaked") || Has(a, "_SLS_BikiniArmor") || Bikini(a)) lv = std::max(lv, 3);
+				else if (Has(a, "EroticArmor") || Has(a, "SLA_ArmorSpendex") || Has(a, "SLA_HasStockings")) lv = std::max(lv, 2);
+				else if (Has(a, "SLA_ArmorPretty")) lv = std::max(lv, 1);
+			}
+			return lv;
+		}
+		float g_lastLook = -100.0f, g_lastTick = 0.0f;
+		int   g_in = -1;  // in the faction (-1 unknown)
+		void Seduce(bool a_on)
+		{
+			if (g_in == (a_on ? 1 : 0)) return;
+			g_in = a_on ? 1 : 0;
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			auto fac = RE::TESDataHandler::GetSingleton()->LookupForm<RE::TESFaction>(PoolData::kSeductiveFaction, "BFHeredity.esp");
+			if (!pc || !fac) return;
+			if (a_on) {
+				CallMethod(static_cast<RE::TESObjectREFR*>(pc), "Actor", "SetFactionRank", nullptr, fac, static_cast<std::int32_t>(0));
+			} else {
+				CallMethod(static_cast<RE::TESObjectREFR*>(pc), "Actor", "RemoveFromFaction", nullptr, fac);
+			}
+			Log("allure: seductive idles {}", a_on ? "on" : "off");
+		}
+		void Tick()
+		{
+			static auto t0 = std::chrono::steady_clock::now();
+			const float now = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
+			if (now - g_lastTick < 3.0f) return;
+			g_lastTick = now;
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc || !pc->Is3DLoaded()) return;
+			const int lv = Level();
+			float arousal = 0.0f;
+			{
+				std::scoped_lock l(Womb::g_lock);
+				arousal = Womb::g_data.arousal;
+			}
+			const bool calm = pc->IsInCombat() || pc->IsWeaponDrawn() || pc->IsSneaking();
+			Seduce(g_settings.seductiveIdle && !calm && (arousal >= 70.0f || (lv >= 2 && lv <= 4)));
+			if (!g_settings.outfitFx || lv < 2 || calm || now - g_lastLook < 35.0f) return;
+			// a man close by who can see her
+			RE::Actor* him = nullptr;
+			float best = 420.0f;
+			for (auto& h : RE::ProcessLists::GetSingleton()->highActorHandles) {
+				auto ap = h.get();
+				auto a = ap.get();
+				if (!a || a->IsDead() || a->IsInCombat() || a->IsChild() || !a->GetActorBase() || a->GetActorBase()->IsFemale()) continue;
+				const float dd = a->GetPosition().GetDistance(pc->GetPosition());
+				bool los = false;
+				if (dd < best && a->HasLineOfSight(pc, los) && los) {
+					best = dd;
+					him = a;
+				}
+			}
+			if (!him) return;
+			g_lastLook = now;
+			static std::mt19937 rng{ std::random_device{}() };
+			static const char* k2[] = { "「……いい格好だな」", "「その服、似合ってるぜ」", "「……目のやり場に困るな」" };
+			static const char* k3[] = { "「おいおい、そんな格好で歩いて……誘ってるのか？」", "「……たまらねえな、その姿」", "「旅の女はずいぶん大胆だな」" };
+			static const char* k4[] = { "「……下着だけで歩いてるのか？　いい度胸だ」", "「今夜、空いてるか？」", "「……そのまま、俺の部屋に来いよ」" };
+			static const char* k5[] = { "「なっ……！？　……眼福だな」", "「お、おい……隠せよ……いや、隠すな」" };
+			const char* line = lv == 2 ? k2[rng() % 3] : lv == 3 ? k3[rng() % 3] : lv == 4 ? k4[rng() % 3] : k5[rng() % 2];
+			const std::string name = him->GetDisplayFullName() ? him->GetDisplayFullName() : "男";
+			Notify(name + line);
+			if (lv >= 4) Blush(15.0f);
+			CallStatic("OSLAroused_ModInterface", "ModifyArousal", nullptr, static_cast<RE::Actor*>(pc), 3.0f * static_cast<float>(lv - 1), std::string("BF Heredity: looked at"));
+			Log("allure: level {} - {:08X} looked", lv, him->GetFormID());
+		}
+		void SceneHim(RE::Actor* him)
+		{
+			if (!him) return;
+			static std::mt19937 rng{ std::random_device{}() };
+			const std::string name = him->GetDisplayFullName() ? him->GetDisplayFullName() : "彼";
+			int st = -1;
+			{
+				std::scoped_lock l(Womb::g_lock);
+				st = Womb::g_data.state;
+			}
+			if (g_settings.dangerCutin && (st == 1 || g_lastCycle.load() == 1)) {
+				static const char* kD[] = { "「……今日は孕ませてやる。逃がさないぞ」", "「危ない日なんだろう？　……だからだ」", "「奥にたっぷり注いでやる。俺の子を孕め」" };
+				const char* line = kD[rng() % 3];
+				Womb::Pop("危", "！！", Womb::Col(255, 90, 150, 1.0f));
+				Womb::Push("♥ 今日は危険日 ♥", name + line, Womb::Col(255, 110, 170, 1.0f));
+				Log("allure: danger day cut-in with {:08X}", him->GetFormID());
+				return;
+			}
+			if (!g_settings.outfitFx) return;
+			const int lv = Level();
+			if (lv < 2) return;
+			static const char* kS[] = { "「……その格好のまま、抱かせてもらう」", "「わざわざ俺のために着てきたのか？」", "「脱がせるのがもったいないな」" };
+			Notify(name + kS[rng() % 3]);
+		}
+	}
+
 	// 0.18.38: the man's pace. Every man in her scene gets a lower OStim excitement multiplier (MCM 男の高まりやすさ), so
 	// she comes first on her own and the squeeze game (締め) decides how fast he gets there. Optional hard rule: he can't
 	// climax at all (OActor.StallClimax) until she has come N times - never longer than 4 minutes.
@@ -11754,6 +11892,9 @@ namespace
 								return;
 							}
 							g_men.push_back(id);
+							if (g_men.size() == 1) {
+								Allure::SceneHim(him);
+							}
 							const float pace = std::clamp(g_settings.manPace, 0.1f, 1.5f);
 							CallStatic("OActor", "SetExcitementMultiplier", nullptr, him, pace);
 							if (g_held) {
@@ -12027,6 +12168,13 @@ namespace
 				break;
 			case 12:
 				Tired::Play(true);
+				break;
+			case 13:
+				Womb::Pop("危", "！！", Womb::Col(255, 90, 150, 1.0f));
+				Womb::Push("♥ 今日は危険日 ♥", "「……今日は孕ませてやる。逃がさないぞ」（テスト）", Womb::Col(255, 110, 170, 1.0f));
+				break;
+			case 14:
+				Notify(std::format("今の格好の段階：{}（0ふつう 1可愛い 2色っぽい 3ビキニ・半裸 4下着だけ 5裸）", Allure::Level()));
 				break;
 			default:
 				break;
