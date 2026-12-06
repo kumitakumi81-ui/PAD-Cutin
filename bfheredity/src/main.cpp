@@ -78,6 +78,8 @@ namespace
 		float         potionVial = 0.5f;        // chance a drunk potion leaves its empty vial behind
 		float         lactHours = 24.0f;        // 0.18.24: how long one injection keeps her milk flowing (not with child)
 		std::uint32_t previewKey = 0;           // 0.18.32: optional key: aim at an NPC and press for a try-on child (0 = MCM only)
+		bool          tiredAfter = true;        // 0.18.33: SL Too Tired To Move pose after a scene she climaxed in
+		int           tiredClimax = 2;          // climaxes in one scene needed for it
 		int           testFilm = 0;             // 0.18.30: MCM テスト page - which scene to play once the menu closes
 		bool          shimeGame = true;         // 締めるミニゲーム in OStim scenes with penetration
 		std::uint32_t shimeKey = 0x2A;          // 0.18.6: the squeeze key (SkyUI key code: keyboard scan code, mouse 256+, pad 266+). Left Shift
@@ -188,6 +190,10 @@ namespace
 				g_settings.inherit = b();
 			} else if (key == "bnameonbirth") {
 				g_settings.nameOnBirth = b();
+			} else if (key == "btiredafter") {
+				g_settings.tiredAfter = b();
+			} else if (key == "itiredclimax") {
+				g_settings.tiredClimax = std::atoi(val.c_str());
 			} else if (key == "ichildpreviewkey") {
 				g_settings.previewKey = static_cast<std::uint32_t>(std::strtoul(val.c_str(), nullptr, 0));
 			} else if (key == "irenamekey") {
@@ -2853,6 +2859,7 @@ namespace
 	void TakeHoney();
 	namespace Hair { void UseRazor(); void ThicketAsk(RE::FormID a_who); void ThicketGive(RE::FormID a_who); }
 	namespace Bite { void Tick(); }
+	namespace Tired { void Start(); void Climax(); void End(); void Play(bool a_test); }
 	namespace Lact { bool On(); float Full(); float HoursLeft(); bool Pregnant(); void Inject(); void Climax(); void Tick(); void Load(); void Reset(); bool Fan(RE::Actor* a); }
 	bool UsePregnancyItem(RE::FormID a_item)
 	{
@@ -9922,6 +9929,7 @@ namespace
 				}
 				if (a_ev->eventName == "ostim_thread_start") {
 					Body::g_threadFlags = 0;
+					SKSE::GetTaskInterface()->AddTask([] { Tired::Start(); });
 					SKSE::GetTaskInterface()->AddTask([] { UndiesOff(); });
 					SKSE::GetTaskInterface()->AddTask([] {
 						CallStatic("OThread", "GetScene", [](const RE::BSScript::Variable& v) {
@@ -9934,7 +9942,7 @@ namespace
 					return RE::BSEventNotifyControl::kContinue;
 				}
 				if (a_ev->eventName == "ostim_thread_end") {
-					SKSE::GetTaskInterface()->AddTask([] { Body::ThreadEnd(); Unstick::Ended(); UndiesOn(); });
+					SKSE::GetTaskInterface()->AddTask([] { Body::ThreadEnd(); Unstick::Ended(); UndiesOn(); Tired::End(); });
 					return RE::BSEventNotifyControl::kContinue;
 				}
 			}
@@ -9949,6 +9957,7 @@ namespace
 						++Body::g_rec.climax;
 						Womb::Pop("快", "＋＋＋", Womb::Col(255, 120, 190, 1.0f));
 						Lact::Climax();
+						Tired::Climax();
 					});
 				} else {
 					SKSE::GetTaskInterface()->AddTask([id = a->GetFormID()] { Body::PartnerClimax(id); });
@@ -11649,6 +11658,48 @@ namespace
 		}
 	}
 
+	// 0.18.33: after a scene she climaxed in enough times, SL Too Tired To Move's exhausted pose (its own animations and
+	// expressions; the sweat / cum marks of Wet Function and OCum stay on as they are). Its own trigger only listens to
+	// SexLab, so for OStim BFH calls its global SLTTTMCoreData.runPose on the player.
+	namespace Tired
+	{
+		int  g_climax = 0;
+		bool g_busy = false;
+		bool Present() { return RE::TESDataHandler::GetSingleton()->LookupModByName("SLTooTiredToMove.esp") != nullptr; }
+		void Start() { g_climax = 0; }
+		void Climax() { ++g_climax; }
+		void Play(bool a_test)
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc || g_busy) {
+				return;
+			}
+			if (!Present()) {
+				if (a_test) Notify("SL Too Tired To Move が入っていない");
+				return;
+			}
+			if (pc->IsInCombat() || pc->IsOnMount()) {
+				return;
+			}
+			g_busy = true;
+			Log("tired: pose (climax {})", g_climax);
+			static const char* kLines[] = { "……足に、力が入らない……", "……まだ、体が震えてる……", "……はぁ……っ、もう、動けない……", "……奥が、まだ熱い……" };
+			static std::mt19937 rng{ std::random_device{}() };
+			Notify(kLines[rng() % std::size(kLines)]);
+			Blush(40.0f);
+			CallStatic("SLTTTMCoreData", "runPose", [](const RE::BSScript::Variable&) { g_busy = false; }, static_cast<RE::Actor*>(pc));
+			Later(60.0f, [] { g_busy = false; });  // safety: never stay blocked
+		}
+		void End()
+		{
+			LoadSettings(false);
+			if (!g_settings.tiredAfter || g_climax < std::max(1, g_settings.tiredClimax)) {
+				return;
+			}
+			Later(1.5f, [] { Play(false); });  // after OStim has put her back and Unstick has run
+		}
+	}
+
 	namespace Test
 	{
 		int g_seen = -1;
@@ -11697,6 +11748,9 @@ namespace
 				break;
 			case 11:
 				Preview::Clear();
+				break;
+			case 12:
+				Tired::Play(true);
 				break;
 			default:
 				break;
