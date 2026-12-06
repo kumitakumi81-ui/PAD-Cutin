@@ -3222,11 +3222,11 @@ namespace
 		CallStatic("StorageUtil", "SetIntValue", nullptr, static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton()), std::string("BFH.SpankBred"), static_cast<std::int32_t>(n));
 		static const char* kTitle[] = { "叩かれ孕みの雌", "尻を差し出せば孕む女", "叩かれるために孕む体" };
 		const char* t = kTitle[n >= 5 ? 2 : n >= 3 ? 1 : 0];
-		Body::Grow(Body::g_rec.sensHip, 12.0f);
+		Body::Grow(Body::g_rec.sensHip, 6.0f);  // her hips learned it; like any sensitivity it settles back over days
 		Blush(60.0f);
 		Later(4.0f, [t] {
 			Womb::Push(std::format("♥ 称号「{}」 ♥", t).c_str(), "お尻を真っ赤に叩かれ、何度もイかされ、生のまま種付けされて――孕んだ", Womb::Col(255, 120, 170, 1.0f));
-			Notify("……叩かれるたびに疼く体に、されてしまった（お尻の感度が大きく上がった）");
+			Notify("……しばらくは、叩かれるたびに疼いてしまいそう（お尻の感度が上がった。日が経つと落ち着く）");
 		});
 		Log("title: spank-bred x{}", n);
 	}
