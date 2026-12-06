@@ -3220,7 +3220,7 @@ namespace
 	{
 		const int n = ++g_spankBred;
 		CallStatic("StorageUtil", "SetIntValue", nullptr, static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton()), std::string("BFH.SpankBred"), static_cast<std::int32_t>(n));
-		static const char* kTitle[] = { "叩かれ孕みの雌", "尻を差し出せば孕む女", "叩かれるために孕む体" };
+		static const char* kTitle[] = { "叩かれ悦ぶ淫ら尻", "尻を打たれて孕む淫婦", "被虐孕みの淫母" };
 		const char* t = kTitle[n >= 5 ? 2 : n >= 3 ? 1 : 0];
 		Body::Grow(Body::g_rec.sensHip, 6.0f);  // her hips learned it; like any sensitivity it settles back over days
 		Blush(60.0f);
@@ -14509,7 +14509,6 @@ namespace
 				if (Lact::On()) herLines.push_back("乳はいまも甘く張っている。");
 				if (Body::g_rec.sensBreast > 60.0f) herLines.push_back("胸を吸われると、すぐに蕩ける。");
 				else if (Body::g_rec.sensHip > 60.0f) herLines.push_back("腰を抱かれると、すぐに力が抜ける。");
-				if (const int sb = g_spankBred.load(); sb > 0) herTags.push_back(sb >= 5 ? "叩かれるために孕む体" : sb >= 3 ? "尻を差し出せば孕む女" : "叩かれ孕みの雌");
 				if (Body::Virgin()) herTags.push_back("純潔");
 				if (kids > 0) herTags.push_back("経産婦"), herTags.push_back(std::format("{}児の母", kids));
 				if (Lact::On() || Body::g_rec.milked > 0) herTags.push_back("母乳体質");
@@ -14525,6 +14524,10 @@ namespace
 				Her(false, 60, 290, 496, 1226);
 				T(582, 270, 28, INK, me);
 				T(582 + 28.0f * Chars(me.c_str()) + 14, 280, 17, SUB, myRace);
+				if (const int sb = g_spankBred.load(); sb > 0) {  // 0.18.54: her special title, in gold
+					static const char* kSp[] = { "叩かれ悦ぶ淫ら尻", "尻を打たれて孕む淫婦", "被虐孕みの淫母" };
+					PillG(582, 222, std::string("★ ") + kSp[sb >= 5 ? 2 : sb >= 3 ? 1 : 0], 214, 160, 48);
+				}
 				for (std::size_t i = 0; i < herLines.size(); ++i) T(582, 336 + i * 29.0f, 19, INK, herLines[i]);
 				Tags(578, 346 + herLines.size() * 29.0f + 10, herTags, Cl(214, 70, 130, 1.0f));
 				{
@@ -14816,6 +14819,10 @@ namespace
 				// her card and his
 				T(582, 270, 28, INK, me);
 				T(582 + 28.0f * 3 + 14, 280, 17, SUB, myRace);
+				if (const int sb = g_spankBred.load(); sb > 0) {  // 0.18.54: her special title, in gold
+					static const char* kSp[] = { "叩かれ悦ぶ淫ら尻", "尻を打たれて孕む淫婦", "被虐孕みの淫母" };
+					PillG(582, 222, std::string("★ ") + kSp[sb >= 5 ? 2 : sb >= 3 ? 1 : 0], 214, 160, 48);
+				}
 				for (std::size_t i = 0; i < herLines.size() && i < 3; ++i) T(582, 336 + i * 29.0f, 19, INK, herLines[i]);
 				Tags(578, 346 + std::min<std::size_t>(3, herLines.size()) * 29.0f + 10, std::vector<std::string>(herTags.begin(), herTags.begin() + std::min<std::size_t>(4, herTags.size())), Cl(214, 70, 130, 1.0f));
 				{
