@@ -15932,6 +15932,9 @@ namespace
 		// is the same pause the other way. A hard man who can't finish asks for it; she answers with the key (or not).
 		RE::FormID    g_autoCid = 0;
 		std::atomic<bool> g_sheathedNow{ false }, g_askingNow{ false };  // for the menu (render thread)
+		std::atomic<bool> g_condomAtHand{ false };  // 0.18.54: she carries one she could give him (for the menu)
+		float             g_actSince = 0.0f;       // 0.18.54: g_watched when the act last changed
+		bool              g_actStuckTold = false;  // 0.18.54: told once per act that this way he won't finish
 		bool          g_stuckTold = false;
 		bool          g_condomTried = false, g_raw = false, g_asked = false, g_busyPause = false;
 		float         g_askUntil = -1.0f;
@@ -16130,6 +16133,7 @@ namespace
 					PutOn(him);
 				}
 				g_sheathedNow = sheathed;
+				g_condomAtHand = !sheathed && BestCondom() != nullptr;
 				if (g_askUntil > 0.0f && g_watched > g_askUntil && !g_raw) {
 					g_askUntil = -1.0f;
 					g_askingNow = false;
@@ -16139,6 +16143,8 @@ namespace
 				const std::string name = him->GetDisplayFullName() ? him->GetDisplayFullName() : "彼";
 				if (act != g_lastAct) {
 					g_lastAct = act;
+					g_actSince = g_watched;
+					g_actStuckTold = false;
 					static std::mt19937 rng{ std::random_device{}() };
 					if (weak) {
 						static const char* kW[] = { "「……っ、そこは……！」", "「くっ……それは、まずい……」", "「待て、そこは……っ」" };
@@ -16161,8 +16167,17 @@ namespace
 				// the edge: is he close while she gives him nothing?
 				const RE::FormID id = him->GetFormID();
 				const bool askable = g_settings.condomAsk && sheathed && !g_asked && !g_raw && p.tier >= 2 && g_watched >= 150.0f;
-				CallStatic("OActor", "GetExcitement", [id, act, askable, sheathedNow = sheathed](const RE::BSScript::Variable& v) {
+				const bool outside = act != 0 && !(act & (Stud::kVag | Stud::kAnal)) && !g_actStuckTold && g_watched - g_actSince >= 90.0f;
+				CallStatic("OActor", "GetExcitement", [id, act, askable, outside, sheathedNow = sheathed](const RE::BSScript::Variable& v) {
 					const float ex = v.IsFloat() ? v.GetFloat() : (v.IsInt() ? static_cast<float>(v.GetSInt()) : 0.0f);
+					// 0.18.54: a long while the same way, outside her, and he is nowhere near: she thinks of something else
+					if (outside && ex < 50.0f && !g_askingNow.load() && !g_actStuckTold) {
+						g_actStuckTold = true;
+						static std::mt19937 rng{ std::random_device{}() };
+						static const char* kT[] = { "……これじゃ、いけないみたい。別のやり方を……", "……彼、まだ全然。……違うことをしてあげようかな", "……このままじゃ、終わらない。どうしよう……" };
+						Notify(kT[rng() % 3]);
+						QuickOpen();
+					}
 					if (askable && ex < 60.0f && !g_asked) {
 						g_asked = true;
 						g_askUntil = g_watched + 12.0f;
@@ -16216,7 +16231,9 @@ namespace
 			Watch(gen);
 			Stud::g_conquer = 1.0f;
 			g_autoCid = 0;
-			g_condomTried = g_raw = g_asked = g_busyPause = g_stuckTold = false;
+			g_condomTried = g_raw = g_asked = g_busyPause = g_stuckTold = g_actStuckTold = false;
+			g_actSince = 0.0f;
+			g_condomAtHand = false;
 			g_askingNow = false;
 			g_sheathedNow = false;
 			g_askUntil = -1.0f;
@@ -16297,7 +16314,9 @@ namespace
 					if (him && c && WearsCondom(him)) CallMethod(him, "Actor", "UnequipItem", nullptr, c, false, true);
 				});
 			}
-			g_condomTried = g_raw = g_asked = g_busyPause = g_stuckTold = false;
+			g_condomTried = g_raw = g_asked = g_busyPause = g_stuckTold = g_actStuckTold = false;
+			g_actSince = 0.0f;
+			g_condomAtHand = false;
 			g_askingNow = false;
 			g_sheathedNow = false;
 			g_askUntil = -1.0f;
@@ -16482,6 +16501,7 @@ namespace
 				rows.push_back({ "栓を抜いてもらう", 5, 0 });
 				rows.push_back({ "自分で栓を抜く", 6, 0 });
 			}
+			if (!sheathed && !asking && Ladies::g_condomAtHand.load()) rows.push_back({ "避妊具を着けさせる", 7, 0 });  // 0.18.54
 			if (sheathed && !asking) {
 				rows.push_back({ "避妊具を外させる", 1, 0 });
 				rows.push_back({ "自分で避妊具を外す", 2, 0 });
@@ -16530,6 +16550,15 @@ namespace
 					case 4: Ladies::Answer(false); break;
 					case 5: RearPull::Pull(true); break;
 					case 6: RearPull::Pull(false); break;
+					case 7:  // 0.18.54: whenever she likes, she has him put one on (again, after it came off)
+						if (!Ladies::g_men.empty()) {
+							if (auto him = RE::TESForm::LookupByID<RE::Actor>(Ladies::g_men.front())) {
+								Ladies::g_condomTried = true;
+								Ladies::g_raw = false;
+								Ladies::PutOn(him);
+							}
+						}
+						break;
 					default: break;
 					}
 				});
