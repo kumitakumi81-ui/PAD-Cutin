@@ -214,7 +214,7 @@
           "id": "fCondomBreak:Scene",
           "text": "避妊具が破れる確率",
           "type": "slider",
-          "help": "破れると普通に中に入った扱いになる（0 で破れない）",
+          "help": "破れやすさの全体の倍率（0.03 が標準、0 で破れない）。避妊具の素材で変わる：革 6%・水銀 4%・エルフ/ガラス 2%・黒檀/デイドラ 1%・スタルリムは絶対に破れない。軽い(LT)は1.5倍、オークの男は1.5倍、手強い男は1.2倍。破れると普通に中に入った扱いになる",
           "valueOptions": {
             "min": 0.0,
             "max": 0.5,
@@ -485,6 +485,33 @@
           "text": "体の記録を開くキー",
           "type": "keymap",
           "help": "「その身に刻まれしもの」（体の記録）の画面を開け閉めする。初期は K。F1 の BF Heredity → 体の記録 からも開ける",
+          "valueOptions": {
+            "sourceType": "ModSettingInt"
+          }
+        },
+        {
+          "id": "bAutoCondom:Scene",
+          "text": "本番の前に避妊具を着けてもらう",
+          "type": "toggle",
+          "help": "避妊具を持っていれば、男が入れようとした瞬間に止めて、いちばん良い物を着けてもらう（場面がいったん手に移り、着け終わると元に戻る）。会話で『生で』と頼んだ相手には着けない",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "bCondomAsk:Scene",
+          "text": "果てない男が『外していいか』と頼む",
+          "type": "toggle",
+          "help": "手強い男が避妊具を着けたまま果てられないと、外していいか頼んでくる。下のキーを押せば外させる（何もしなければそのまま）",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "iRawKey:Scene",
+          "text": "避妊具を外させるキー",
+          "type": "keymap",
+          "help": "行為の途中で押すと、彼に避妊具を外させて生に切り替える（いったん手に移って外し、元に戻る）。危険日ならカットインが出る",
           "valueOptions": {
             "sourceType": "ModSettingInt"
           }
