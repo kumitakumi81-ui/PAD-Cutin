@@ -12523,11 +12523,25 @@ namespace
 				}
 				std::string place;
 				switch (where) {
-				case 0: place = V({ "村娘", "田舎娘", "粉ひき娘", "羊飼い娘", "田舎のお嬢" }, 31); break;
-				case 1: place = V({ "町娘", "都の娘", "看板娘", "下町娘", "花売り嬢", "町のお嬢" }, 32); break;
-				case 2: place = V({ "酒場娘", "給仕娘", "宿屋の娘", "酌婦", "酒場嬢", "看板嬢" }, 33); break;
-				case 3: place = V({ "箱入り娘", "お屋敷の娘", "深窓の令嬢", "お嬢様" }, 34); break;
-				default: place = V({ "旅の娘", "流れ者", "渡り鳥", "根なし草" }, 35); break;
+				case 0: place = V({ "村娘", "田舎娘", "粉ひき娘", "羊飼い娘", "田舎のお嬢", "農家の娘", "牧場の娘", "村小町", "村の乙女", "野の花", "田舎女", "畑の娘", "水汲み娘", "洗濯女" }, 31); break;
+				case 1: place = V({ "町娘", "都の娘", "看板娘", "下町娘", "花売り嬢", "町のお嬢", "町小町", "下町の姐さん", "都会の女", "売り子嬢", "市場の娘", "パン屋の娘", "仕立て屋の娘", "路地裏の女" }, 32); break;
+				case 2: place = V({ "酒場娘", "給仕娘", "宿屋の娘", "酌婦", "酒場嬢", "看板嬢", "給仕嬢", "酒場の姐さん", "酒場小町", "歌い手", "踊り子", "酒蔵の娘", "酌取り女", "宿の看板娘" }, 33); break;
+				case 3: place = V({ "箱入り娘", "お屋敷の娘", "深窓の令嬢", "お嬢様", "箱入り令嬢", "屋敷の姫", "令嬢", "籠の鳥", "お屋敷のお嬢" }, 34); break;
+				default: place = V({ "旅の娘", "流れ者", "渡り鳥", "根なし草", "旅の女", "流れの姐さん", "さすらいの乙女", "風来の女", "野良猫", "旅芸人" }, 35); break;
+				}
+				// now and then, her people's own word for a girl like her (one pick in four)
+				if (pc && pc->GetRace() && ((seed >> 3) & 3) == 0) {
+					const std::string rn = RaceName(pc->GetRace());
+					if (rn == "ノルド") place = V({ "雪国の娘", "北の娘", "雪国の女" }, 36);
+					else if (rn == "インペリアル") place = V({ "都の娘", "帝都の娘", "帝都のお嬢" }, 36);
+					else if (rn == "ブレトン") place = V({ "ハイロックの娘", "ブレトンの令嬢" }, 36);
+					else if (rn == "レッドガード") place = V({ "砂漠の娘", "ハンマーフェルの娘", "砂の女" }, 36);
+					else if (rn == "ダンマー") place = V({ "灰の娘", "モロウィンドの娘", "灰色の肌の女" }, 36);
+					else if (rn == "アルトマー") place = V({ "島国の娘", "サマーセットの令嬢" }, 36);
+					else if (rn == "ボズマー") place = V({ "森の娘", "森の乙女" }, 36);
+					else if (rn == "オーク") place = V({ "山の娘", "要塞の娘", "鉄の女" }, 36);
+					else if (rn == "カジート") place = V({ "砂の国の娘", "しなやかな猫娘" }, 36);
+					else if (rn == "アルゴニアン") place = V({ "沼地の娘", "沼の乙女" }, 36);
 				}
 				// what she is by trade, once she has grown into it (her best skill, 40 and above)
 				std::string trade;
