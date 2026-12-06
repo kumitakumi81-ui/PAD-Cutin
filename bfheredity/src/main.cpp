@@ -16988,14 +16988,14 @@ namespace
 			auto pc = RE::PlayerCharacter::GetSingleton();
 			if (!pc || pc->IsInCombat() || !Ladies::g_men.empty()) return;
 			// a man close by turns his head
-			RE::Actor* near = nullptr;
+			RE::Actor* nearMan = nullptr;
 			if (auto pl = RE::ProcessLists::GetSingleton()) {
 				for (auto& h : pl->highActorHandles) {
 					auto a = h.get();
 					if (!a || a.get() == pc || a->IsDead() || a->IsChild() || a->IsHostileToActor(pc)) continue;
 					auto b = a->GetActorBase();
 					if (!b || b->GetSex() != RE::SEX::kMale) continue;
-					if (a->GetPosition().GetDistance(pc->GetPosition()) < 260.0f) { near = a.get(); break; }
+					if (a->GetPosition().GetDistance(pc->GetPosition()) < 260.0f) { nearMan = a.get(); break; }
 				}
 			}
 			std::vector<std::string> mine, his;
@@ -17004,8 +17004,8 @@ namespace
 			if (m & (1 << kBreasts)) mine.push_back("……胸が火照って、服の内側で先が擦れる"), his.push_back("「……胸元、濡れたみたいに光ってるぞ」");
 			if (m & (1 << kBottom)) mine.push_back("……お尻がとろりと熱い。座るのも落ち着かない"), his.push_back("「……その尻、てかてか光ってるな」");
 			if (m & (1 << kThighs)) mine.push_back("……太ももの内側が、ぬるぬるして擦れ合う"), his.push_back("「……脚の間、なんか光ってないか？」");
-			if (near && rng() % 2 == 0) {
-				Notify(std::string(near->GetDisplayFullName() ? near->GetDisplayFullName() : "男") + his[rng() % his.size()]);
+			if (nearMan && rng() % 2 == 0) {
+				Notify(std::string(nearMan->GetDisplayFullName() ? nearMan->GetDisplayFullName() : "男") + his[rng() % his.size()]);
 				Blush(15.0f);
 			} else {
 				Notify(mine[rng() % mine.size()]);
