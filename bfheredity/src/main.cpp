@@ -1717,6 +1717,8 @@ namespace
 	double g_sureUntil = 0.0;
 	std::atomic<RE::FormID> g_spankRawWho{ 0 };  // 0.18.54: the man she let in bare after he spanked her to climax
 	double g_spankRawAt = 0.0;
+	std::uint32_t g_spankScene = 0;   // ...in which scene
+	bool          g_spankSeeded = false;  // ...and he did finish inside her in that same scene
 	std::atomic<int> g_spankBred{ 0 };  // how many times she conceived that way (StorageUtil BFH.SpankBred)
 	void SpankBredTitle();  // 0.18.54: 孕みの霊薬 - she ovulates, and the first seed inside her takes, without fail, until then
 	inline double DaysNow() { auto c = RE::Calendar::GetSingleton(); return c ? c->GetDaysPassed() : 0.0; }
@@ -8528,6 +8530,7 @@ namespace
 		}
 		void ThreadEnd()
 		{
+			if (g_spankRawWho.load() && g_sceneNo.load() == g_spankScene && !g_spankSeeded) g_spankRawWho = 0;  // he never finished inside that night
 			++g_sceneNo;
 			if (g_firstTrail.exchange(false) && g_settings.leakTrail) {  // 0.18.18: the first time leaves a thin trail
 				Later(3.0f, [] {
@@ -8588,6 +8591,10 @@ namespace
 			const bool anal = (f & kAnal) && !(f & kVag);
 			g_insideKind = anal ? 2 : 1;
 			RawScene::Finish(a_who, anal);  // 0.18.54
+			if (!anal && g_spankRawWho.load()) {  // 0.18.54: the title counts only his seed from that very scene
+				if (g_sceneNo.load() == g_spankScene && a_who == g_spankRawWho.load()) g_spankSeeded = true;
+				else g_spankRawWho = 0, g_spankSeeded = false;  // a later seed: no longer that night's child
+			}
 			if (anal) Rear::Fill(a_who);  // 0.18.53
 			if (a_who == g_rawWho.load()) {
 				g_rawDone = true;
@@ -9246,7 +9253,7 @@ namespace
 		}
 		void Conceived()
 		{
-			if (g_lastSeed && g_lastSeed == g_spankRawWho.load() && DaysNow() - g_spankRawAt < 3.0) {  // 0.18.54: spanked, made to come, taken bare - and it took
+			if (g_lastSeed && g_lastSeed == g_spankRawWho.load() && g_spankSeeded && DaysNow() - g_spankRawAt < 3.0) {  // 0.18.54: spanked, made to come, taken bare - and it took
 				g_spankRawWho = 0;
 				SpankBredTitle();
 			}
@@ -9256,7 +9263,7 @@ namespace
 				Kin::OnConceive(g_lastSeed);
 			}
 		}
-		void Seed(RE::FormID a_who) { g_lastSeed = a_who; g_lastHow = 3; First(a_who, kPour); }
+		void Seed(RE::FormID a_who) { g_lastSeed = a_who; g_lastHow = 3; First(a_who, kPour); g_spankRawWho = 0; g_spankSeeded = false; }
 		const char* Title(std::uint8_t t)
 		{
 			switch (t) {
@@ -16465,7 +16472,7 @@ namespace
 				if (a_yes) {
 					g_raw = true;
 					Body::g_rawWho = him->GetFormID();
-					if (g_her >= std::max(1, g_settings.spankClimaxes)) g_spankRawWho = him->GetFormID(), g_spankRawAt = DaysNow();
+					if (g_her >= std::max(1, g_settings.spankClimaxes)) g_spankRawWho = him->GetFormID(), g_spankRawAt = DaysNow(), g_spankScene = Body::g_sceneNo.load(), g_spankSeeded = false;
 					Blush(40.0f);
 					Notify("「……うん。……そのまま、奥まで来て」");
 					Later(1.5f, [name] { Notify(name + "「……ああ。全部、奥に注いでやる」"); });
