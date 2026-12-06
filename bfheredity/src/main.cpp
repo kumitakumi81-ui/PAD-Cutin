@@ -12075,6 +12075,44 @@ namespace
 		};
 		std::vector<Man> g_men;
 		int              g_kidsTotal = 0;
+		std::atomic<int>  g_shot{ 0 };  // 1 her figure, 2 her face: taken on the next frame (render thread)
+		std::atomic<bool> g_reload{ false };
+		std::wstring AutoPath(bool a_face) { return (std::filesystem::path(BodyTex::UserDir()) / (a_face ? L"auto_face.png" : L"auto_standing.png")).wstring(); }
+		void Toggle();
+		// 0.18.44: her picture in the book is her as she is now: the camera frames her figure, then her face, and each is snapped
+		void Shoot(bool a_reopen)
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc || !pc->Is3DLoaded()) return;
+			if (g_win) g_win->store(false);
+			if (auto ui = RE::UI::GetSingleton()) ui->ShowMenus(false);
+			Notify("……今の姿を、血統の書に写す");
+			Camera(pc, 3.4f, false, 0.0f, 1u << (32 - 30));
+			Later(2.0f, [] { g_shot = 1; });
+			Later(3.8f, [] { Camera(RE::PlayerCharacter::GetSingleton(), 3.0f, false, 0.0f, 1u << (30 - 30)); });
+			Later(5.8f, [] { g_shot = 2; });
+			Later(7.6f, [a_reopen] {
+				if (auto ui = RE::UI::GetSingleton()) ui->ShowMenus(true);
+				g_reload = true;
+				if (a_reopen && g_win && !g_win->load()) Toggle();
+			});
+		}
+		inline void __stdcall Hud()
+		{
+			const int k = g_shot.exchange(0);
+			if (!k) return;
+			const auto vp = KKMenu::MainViewportSize();
+			if (vp.x <= 0) return;
+			bool ok;
+			if (k == 1) {
+				const float w = 0.466f * vp.y / vp.x;
+				ok = BodyTex::Capture(AutoPath(false), 0.5f - w * 0.5f, 0.0f, 0.5f + w * 0.5f, 1.0f);
+			} else {
+				const float h = 0.62f, w = 0.862f * h * vp.y / vp.x;
+				ok = BodyTex::Capture(AutoPath(true), 0.5f - w * 0.5f, 0.12f, 0.5f + w * 0.5f, 0.12f + h);
+			}
+			Log("book: snapshot {} {}", k, ok ? "taken" : "failed");
+		}
 
 		int Theme(const std::string& r)
 		{
@@ -12210,7 +12248,13 @@ namespace
 				return false;
 			};
 			const auto dir = std::filesystem::current_path() / L"Data" / L"SKSE" / L"Plugins" / L"BFHeredity" / L"book";
-			const auto user = std::filesystem::path(BodyTex::UserDir());
+			if (g_reload.exchange(false)) {
+				BodyTex::Forget(AutoPath(false));
+				BodyTex::Forget(AutoPath(true));
+			}
+			auto Her = [&](bool face, float x0, float y0, float x1, float y1) {  // her own look: the snapshot, else a picture she put there
+				if (!Img(AutoPath(face), x0, y0, x1, y1)) Img((std::filesystem::path(BodyTex::UserDir()) / (face ? L"face.png" : L"standing.png")).wstring(), x0, y0, x1, y1);
+			};
 			const auto INK = Cl(59, 12, 34, 1.0f), SUB = Cl(154, 107, 60, 1.0f), HOT = Cl(194, 48, 111, 1.0f), RIB = Cl(122, 31, 69, 1.0f);
 			KKMenu::AddRectFilled(dl, V2{ 0, 0 }, vp, Cl(6, 4, 8, 0.92f));
 			const int pages = 1 + static_cast<int>(g_men.size());
@@ -12238,7 +12282,7 @@ namespace
 			}
 			if (g_page == 0) {
 				Img((dir / L"cover.jpg").wstring(), 0, 0, 1800, 1300);
-				Img((user / L"standing.png").wstring(), 60, 290, 496, 1226);
+				Her(false, 60, 290, 496, 1226);
 				T(582, 270, 28, INK, me);
 				T(582 + 28.0f * Chars(me.c_str()) + 14, 280, 17, SUB, myRace);
 				for (std::size_t i = 0; i < herLines.size(); ++i) T(582, 336 + i * 29.0f, 19, INK, herLines[i]);
@@ -12271,13 +12315,19 @@ namespace
 					if (hov && click) g_page = static_cast<int>(i) + 1;
 				}
 				if (g_men.empty()) TC(1350, 600, 22, SUB, "まだ、誰とも契りを結んでいない");
+				{
+					const bool hov = In(150, 1180, 410, 1216);
+					KKMenu::AddRectFilled(dl, P(150, 1180), P(410, 1216), hov ? Cl(226, 84, 146, 0.95f) : Cl(120, 30, 70, 0.85f));
+					TC(280, 1198, 18, Cl(255, 240, 245, 1.0f), "今の姿を撮り直す");
+					if (hov && click) SKSE::GetTaskInterface()->AddTask([] { Shoot(true); });
+				}
 			} else {
 				const auto& m = g_men[g_page - 1];
 				static const wchar_t* kTheme[] = { L"pink", L"orc", L"cu", L"nord" };
 				const int   nk = std::min<int>(2, static_cast<int>(m.kids.size()));
 				Img((dir / std::format(L"page_{}_{}.jpg", kTheme[m.theme], nk)).wstring(), 0, 0, 1800, 1300);
-				Img((user / L"standing.png").wstring(), 60, 290, 496, 1226);
-				Img((user / L"face.png").wstring(), 960, 90, 1210, 380);
+				Her(false, 60, 290, 496, 1226);
+				Her(true, 960, 90, 1210, 380);
 				TC(317, 100, 34, RIB, std::format("あなたと{}との", m.name));
 				TC(317, 208, 16, SUB, std::format("— Breeding Record  No.{:02} —", g_page));
 				TC(1085, 112, 16, Cl(255, 243, 250, 1.0f), std::format("母 ・ {}", myRace));
@@ -12399,6 +12449,10 @@ namespace
 		{
 			if (!g_win) return;
 			const bool open = !g_win->load();
+			if (open && !std::filesystem::exists(AutoPath(false))) {  // the first time: take her picture, then open
+				Shoot(true);
+				return;
+			}
 			if (open) {
 				g_page = 0;
 				Refresh();
@@ -12414,9 +12468,11 @@ namespace
 		}
 		void __stdcall Menu()
 		{
-			if (KKMenu::Button("血統の書を開く")) Toggle();
+			if (KKMenu::Button("血統の書を開く")) SKSE::GetTaskInterface()->AddTask([] { Toggle(); });
+			KKMenu::SameLine();
+			if (KKMenu::Button("今の姿を撮り直す")) SKSE::GetTaskInterface()->AddTask([] { Shoot(true); });
 			KKMenu::TextWrapped("契りを結んだ男たちと、生まれた子どもたちの記録。表紙の名前を押すと、その人のページへ。← → でめくれる。");
-			KKMenu::TextWrapped("自分の立ち絵と顔は、ダウンロードの「BFH_体の画像」フォルダに standing.png / face.png を置くと表示される。");
+			KKMenu::TextWrapped("立ち絵と顔は、今のあなたの姿をそのまま撮って使う（初めて開いたときに自動で撮る。髪型や服を変えたら「今の姿を撮り直す」）。");
 		}
 	}
 	void BookToggle() { Book::Toggle(); }
@@ -13540,6 +13596,7 @@ namespace
 				KKMenu::RegisterHudElement(Womb::Hud);
 				KKMenu::RegisterHudElement(Shime::Hud);
 				KKMenu::RegisterHudElement(Sfx::Hud);
+				KKMenu::RegisterHudElement(Book::Hud);
 				KKMenu::AddSectionItem("BF Heredity/体の記録", Shime::Record);
 				KKMenu::AddSectionItem("BF Heredity/セレスティーヌの装い", CelLook::Menu);
 				KKMenu::AddSectionItem("BF Heredity/小瓶を隠す", Stash::Menu);

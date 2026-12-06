@@ -8,4 +8,5 @@ namespace BodyTex
 	std::vector<std::wstring> List();                          // image files in UserDir()
 	bool                      Exists(const std::wstring& a_path);
 	bool                      Size(const std::wstring& a_path, int& a_w, int& a_h);  // after Get() loaded it
+	bool                      Capture(const std::wstring& a_path, float a_x0, float a_y0, float a_x1, float a_y1);  // render thread: a PNG of that part of the screen
 }
