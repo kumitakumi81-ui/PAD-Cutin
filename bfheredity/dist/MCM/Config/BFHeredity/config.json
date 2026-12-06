@@ -290,6 +290,28 @@
           }
         },
         {
+          "id": "bTiredAfter:Scene",
+          "text": "事後にへたり込む",
+          "type": "toggle",
+          "help": "OStim の場面で指定の回数以上イくと、終わったあとに SL Too Tired To Move の『もう動けない』ポーズになる（汗や注がれた跡はそのまま残る）。SL Too Tired To Move が入っていないときは何もしない。ポーズの長さはその MOD の MCM で決める",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "iTiredClimax:Scene",
+          "text": "へたり込むのに必要なイった回数",
+          "type": "slider",
+          "help": "1つの場面でこの回数以上イくと、事後にへたり込む",
+          "valueOptions": {
+            "min": 1,
+            "max": 6,
+            "step": 1,
+            "formatString": "{0}回",
+            "sourceType": "ModSettingInt"
+          }
+        },
+        {
           "id": "iBodyKey:Scene",
           "text": "体の記録を開くキー",
           "type": "keymap",
@@ -755,7 +777,8 @@
               "母乳分泌促進剤を注射する（効果も付く）",
               "照準のNPCとの子供を見る（女の子）",
               "照準のNPCとの子供を見る（男の子）",
-              "お試しの子供を消す"
+              "お試しの子供を消す",
+              "事後のへたり込み（SL Too Tired To Move）"
             ],
             "sourceType": "ModSettingInt"
           }
