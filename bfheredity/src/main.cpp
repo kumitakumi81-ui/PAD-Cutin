@@ -81,7 +81,9 @@ namespace
 		float         manPace = 0.5f;           // 0.18.38: how fast the man's OStim excitement rises (1 = OStim's own)
 		bool          ladiesFirst = false;      // 0.18.36: hold his climax until she has come this many times
 		int           ladiesCount = 2;
-		bool          sweatBridge = true;       // 0.18.37: DripSim sweat beads during / after OStim scenes
+		bool          sweatBridge = true;
+		bool          sweatLife = true;         // 0.18.39: sweat in everyday situations (running, combat, heat, arousal...)
+		float         sweatAmount = 1.0f;       // overall amount of sweat       // 0.18.37: DripSim sweat beads during / after OStim scenes
 		bool          tiredAfter = true;        // 0.18.33: SL Too Tired To Move pose after a scene she climaxed in
 		int           tiredClimax = 2;          // climaxes in one scene needed for it
 		int           testFilm = 0;             // 0.18.30: MCM テスト page - which scene to play once the menu closes
@@ -200,6 +202,10 @@ namespace
 				g_settings.ladiesFirst = b();
 			} else if (key == "iladiescount") {
 				g_settings.ladiesCount = std::atoi(val.c_str());
+			} else if (key == "bsweatlife") {
+				g_settings.sweatLife = b();
+			} else if (key == "fsweatamount") {
+				g_settings.sweatAmount = static_cast<float>(std::atof(val.c_str()));
 			} else if (key == "bsweatbridge") {
 				g_settings.sweatBridge = b();
 			} else if (key == "btiredafter") {
@@ -2872,7 +2878,7 @@ namespace
 	namespace Hair { void UseRazor(); void ThicketAsk(RE::FormID a_who); void ThicketGive(RE::FormID a_who); }
 	namespace Bite { void Tick(); }
 	namespace Tired { void Start(); void Climax(); void End(); void Play(bool a_test); }
-	namespace Sweat { void Start(); void Climax(RE::Actor* a); void End(); }
+	namespace Sweat { void Start(); void Climax(RE::Actor* a); void End(); void Life(); }
 	namespace Ladies { void Start(); void Climax(); void End(); }
 	namespace Lact { bool On(); float Full(); float HoursLeft(); bool Pregnant(); void Inject(); void Climax(); void Tick(); void Load(); void Reset(); bool Fan(RE::Actor* a); }
 	bool UsePregnancyItem(RE::FormID a_item)
@@ -8364,6 +8370,7 @@ namespace
 			Spank::Tick();
 			Lact::Tick();
 			Bite::Tick();
+			Sweat::Life();
 			Guard::Tick();
 			Body::Tick();
 			Unstick::Tick();
@@ -11787,8 +11794,13 @@ namespace
 		std::uint32_t g_gen = 0;
 		int           g_k = 0;
 		bool Present() { return std::filesystem::exists("Data/SKSE/Plugins/DripSimSoak.dll"); }
+		bool g_scene = false;
 		void Send(const char* a_ev, float a_strength)
 		{
+			a_strength *= std::clamp(g_settings.sweatAmount, 0.0f, 3.0f);
+			if (a_strength < 0.03f) {
+				return;
+			}
 			SKSE::ModCallbackEvent ev{ a_ev, "", std::clamp(a_strength, 0.0f, 1.0f), RE::PlayerCharacter::GetSingleton() };
 			SKSE::GetModCallbackEventSource()->SendEvent(&ev);
 			Log("sweat: {} {:.2f}", a_ev, a_strength);
@@ -11807,6 +11819,7 @@ namespace
 			LoadSettings(false);
 			const auto gen = ++g_gen;
 			g_k = 0;
+			g_scene = true;
 			if (!g_settings.sweatBridge || !Present()) {
 				return;
 			}
@@ -11819,8 +11832,82 @@ namespace
 			}
 			Send("DripSim_Soak", 0.3f + 0.08f * static_cast<float>(g_k));
 		}
+		// 0.18.39: everyday sweat. Every ~3 s a level 0..1 rises with effort (sprinting, combat, spent stamina, heavy armour,
+		// late pregnancy) and heat (arousal, ovulation, a hot body), falls when she rests and much faster in snow. Above a
+		// threshold the skin gets a sheen (DripSim_Wet, as strong as the level); when the effort stops while she is soaked
+		// (end of a sprint or a fight) the beads break out and run (DripSim_Soak). Not in water, rain or her scenes.
+		float g_lvl = 0.0f;
+		float g_lastWet = -100.0f, g_lastSoak = -100.0f, g_lastTick = 0.0f;
+		bool  g_wasEffort = false;
+		void Life()
+		{
+			static auto t0 = std::chrono::steady_clock::now();
+			const float now = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
+			if (now - g_lastTick < 3.0f) {
+				return;
+			}
+			const float dt = std::min(6.0f, now - g_lastTick);
+			g_lastTick = now;
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc || !g_settings.sweatLife || g_scene || !Present() || !pc->Is3DLoaded()) {
+				return;
+			}
+			auto st = pc->AsActorState();
+			if (st && st->IsSwimming()) {
+				g_lvl = 0.0f;
+				return;
+			}
+			auto cell = pc->GetParentCell();
+			const bool inside = cell && cell->IsInteriorCell();
+			auto sky = RE::Sky::GetSingleton();
+			auto w = sky ? sky->currentWeather : nullptr;
+			const bool snow = !inside && w && w->data.flags.any(RE::TESWeather::WeatherDataFlag::kSnow);
+			const bool rain = !inside && w && w->data.flags.any(RE::TESWeather::WeatherDataFlag::kRainy);
+			auto av = pc->AsActorValueOwner();
+			const float stNow = av ? av->GetActorValue(RE::ActorValue::kStamina) : 100.0f;
+			const float stMax = av ? std::max(1.0f, av->GetPermanentActorValue(RE::ActorValue::kStamina)) : 100.0f;
+			const float spent = std::clamp(1.0f - stNow / stMax, 0.0f, 1.0f);
+			const bool sprint = st && st->IsSprinting();
+			const bool combat = pc->IsInCombat();
+			const bool moving = pc->IsMoving();
+			float gain = 0.0f;
+			if (sprint) gain += 0.05f;
+			if (combat) gain += 0.035f;
+			if (moving || combat) gain += 0.045f * spent;
+			if (auto body = pc->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kBody); body && body->IsHeavyArmor()) gain *= 1.3f;
+			const bool preg = Lact::Pregnant();
+			if (preg && moving) gain = gain * 1.3f + 0.01f;
+			float floorLvl = 0.0f;
+			float arousal = 0.0f;
+			{
+				std::scoped_lock l(Womb::g_lock);
+				arousal = Womb::g_data.arousal;
+			}
+			if (arousal > 60.0f) floorLvl = std::max(floorLvl, 0.12f + (arousal - 60.0f) / 40.0f * 0.18f);
+			if (g_lastCycle.load() == 1) floorLvl = std::max(floorLvl, 0.08f);
+			if (snow) { gain *= 0.3f; floorLvl *= 0.5f; }
+			const float decay = (snow ? 0.05f : 0.018f) * (moving || combat ? 0.5f : 1.0f);
+			g_lvl = std::clamp(g_lvl + (gain - decay) * (dt / 3.0f), 0.0f, 1.0f);
+			const float lvl = std::max(g_lvl, floorLvl);
+			const bool effort = sprint || combat;
+			if (rain) {  // DripSim's rain is wetting her anyway
+				g_wasEffort = effort;
+				return;
+			}
+			if (lvl >= 0.12f && now - g_lastWet >= 8.0f) {
+				g_lastWet = now;
+				Send("DripSim_Wet", lvl * 0.8f);
+			}
+			if (g_wasEffort && !effort && g_lvl >= 0.4f && now - g_lastSoak >= 25.0f) {  // she stops, the sweat breaks out
+				g_lastSoak = now;
+				Send("DripSim_Soak", 0.15f + g_lvl * 0.5f);
+			}
+			g_wasEffort = effort;
+		}
 		void End()
 		{
+			g_scene = false;
+			g_lvl = std::max(g_lvl, 0.5f);  // she is still hot after the scene
 			const bool was = g_k > 0;
 			++g_gen;
 			if (was && g_settings.sweatBridge && Present()) {
