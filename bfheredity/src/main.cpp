@@ -129,6 +129,8 @@ namespace
 		float         eggKillChance = 0.10f;    // a chaurus the player kills carries one
 		float         eggDays = 5.0f;           // days she carries them (without Estrus Unified)
 		std::int32_t  eggCount = 3;             // eggs she lays         // "collect" plays a SexLab / OStim solo scene (OStrands etc. draw it) instead of Soulgem Oven's animation
+		bool          autoSpank = true;         // 0.18.54: in her scene the man spanks her now and then, without being asked
+		int           spankClimaxes = 3;        // 0.18.54: ...he holds back until she has come this many times; then she ovulates and he asks to go bare
 		bool          autoCondom = true;        // 0.18.52: before he goes inside, she has him put on her best condom
 		bool          condomAsk = true;         // 0.18.52: a hard man who can't finish asks to take it off
 		std::uint32_t rawKey = 0;               // 0.18.52: optional direct key to have it off (the scene menu has it too)
@@ -221,6 +223,10 @@ namespace
 				g_settings.ladiesFirst = b();
 			} else if (key == "iladiescount") {
 				g_settings.ladiesCount = std::atoi(val.c_str());
+			} else if (key == "bautospank") {
+				g_settings.autoSpank = b();
+			} else if (key == "ispankclimaxes") {
+				g_settings.spankClimaxes = std::atoi(val.c_str());
 			} else if (key == "bautocondom") {
 				g_settings.autoCondom = b();
 			} else if (key == "bcondomask") {
@@ -12996,7 +13002,7 @@ namespace
 			{  // 0.18.54: a hard spanking can shake an egg loose (once per red bottom; likelier the more her hips have learned)
 				static bool s_rolled = false;
 				const float lv = g_k[kButt].level;
-				if (g_act[kButt].load() && lv >= 0.75f && !s_rolled) {
+				if (lv >= 0.75f && !s_rolled) {
 					s_rolled = true;
 					const float ch = 0.08f + 0.20f * std::clamp(Body::g_rec.sensHip / 100.0f, 0.0f, 1.0f);
 					AphOvulationRoll(ch, "spanking");
@@ -16051,6 +16057,9 @@ namespace
 		RE::FormID    g_autoCid = 0;
 		std::atomic<bool> g_sheathedNow{ false }, g_askingNow{ false };  // for the menu (render thread)
 		std::atomic<bool> g_condomAtHand{ false };  // 0.18.54: she carries one she could give him (for the menu)
+		std::atomic<bool> g_rawAsk{ false };        // 0.18.54: he asks to go in bare (he wears nothing)
+		float             g_nextSpank = 0.0f;       // 0.18.54: g_watched of his next slap
+		int               g_slaps = 0;
 		float             g_actSince = 0.0f;       // 0.18.54: g_watched when the act last changed
 		bool              g_actStuckTold = false;  // 0.18.54: told once per act that this way he won't finish
 		bool          g_stuckTold = false;
@@ -16172,6 +16181,27 @@ namespace
 			if (g_men.empty()) return;
 			auto him = RE::TESForm::LookupByID<RE::Actor>(g_men.front());
 			if (!him) return;
+			if (g_rawAsk.exchange(false)) {  // 0.18.54: he asked to go in bare
+				g_askUntil = -1.0f;
+				const std::string name = him->GetDisplayFullName() ? him->GetDisplayFullName() : "彼";
+				if (a_yes) {
+					g_raw = true;
+					Body::g_rawWho = him->GetFormID();
+					Blush(40.0f);
+					Notify("「……うん。……そのまま、奥まで来て」");
+					Later(1.5f, [name] { Notify(name + "「……ああ。全部、奥に注いでやる」"); });
+					Later(2.5f, [] { QuickPickIdx(7); });
+				} else {
+					Notify("「……だめ。それだけは」");
+					if (BestCondom()) {
+						Later(1.2f, [] { Notify("「……せめて、これを着けて」"); });
+						Later(2.0f, [id = him->GetFormID()] { if (auto h = RE::TESForm::LookupByID<RE::Actor>(id)) PutOn(h); });
+					} else {
+						Later(1.5f, [name] { Notify(name + "「……ちっ。わかったよ」"); });
+					}
+				}
+				return;
+			}
 			if (a_yes) {
 				TakeOff(him, 0);
 				return;
@@ -16260,9 +16290,30 @@ namespace
 				if (g_askUntil > 0.0f && g_watched > g_askUntil && !g_raw) {
 					g_askUntil = -1.0f;
 					g_askingNow = false;
+					g_rawAsk = false;
 					Notify(std::string(him->GetDisplayFullName() ? him->GetDisplayFullName() : "彼") + "「……わかった。このままでいい」");
 				}
 				g_watched += 2.0f;
+				if (g_settings.autoSpank && g_watched >= g_nextSpank && (act & (Stud::kVag | Stud::kAnal | Stud::kThigh))) {  // 0.18.54: he spanks her
+					static std::mt19937 srng{ std::random_device{}() };
+					g_nextSpank = g_watched + static_cast<float>(4 + srng() % 7);
+					++g_slaps;
+					auto pc = RE::PlayerCharacter::GetSingleton();
+					Spank::Hit(Spank::kButt, 0.09f);
+					++Body::g_rec.spanked;
+					Body::Grow(Body::g_rec.sensHip, 0.8f);
+					Sfx::Spawn(srng() & 1 ? L"pashin.png" : L"pechin.png", Sfx::kButt, 1);
+					Video::Wav((std::filesystem::current_path() / L"Data" / L"Sound" / L"fx" / L"BFHeredity" / L"Spank" / std::format(L"slap{}.wav", 1 + srng() % 4)).wstring());
+					Voice(pc, Heat::kHot);
+					Blush(6.0f);
+					const float add = 5.0f + 9.0f * std::clamp(Body::g_rec.sensHip / 100.0f, 0.0f, 1.0f) + std::min(6.0f, g_slaps * 0.4f);
+					CallStatic("OActor", "ModifyExcitement", nullptr, pc, add, false);
+					const std::string nm = him->GetDisplayFullName() ? him->GetDisplayFullName() : "彼";
+					static const char* kHim[] = { "「いい声で鳴くな」", "「叩くたびに、締まるぞ」", "「もう真っ赤だ……まだ欲しいのか？」", "「ほら、もっと鳴け」" };
+					static const char* kHer[] = { "「ひぁっ……！」", "「んあっ……！　だめ、そこ……っ」", "「ああっ……！　お尻、熱い……っ」", "「ひんっ……！　もっと……っ」" };
+					if (g_slaps % 3 == 1) Notify(kHer[srng() % 4]);
+					else if (g_slaps % 5 == 0) Notify(nm + kHim[srng() % 4]);
+				}
 				const std::string name = him->GetDisplayFullName() ? him->GetDisplayFullName() : "彼";
 				if (act != g_lastAct) {
 					g_lastAct = act;
@@ -16345,7 +16396,10 @@ namespace
 			LoadSettings(false);
 			g_men.clear();
 			g_her = 0;
-			g_held = g_settings.ladiesFirst;
+			g_held = g_settings.ladiesFirst || g_settings.autoSpank;
+			g_nextSpank = 6.0f;
+			g_slaps = 0;
+			g_rawAsk = false;
 			const auto gen = ++g_gen;
 			g_lastAct = 0xFFFFFFFFu;
 			g_edge = 0.0f;
@@ -16403,10 +16457,43 @@ namespace
 				if (gen == g_gen) Free();
 			});
 		}
+		void AskRaw()  // 0.18.54: after she has come again and again, he wants her bare
+		{
+			if (g_men.empty() || g_raw || g_askingNow.load() || Rear::Belt()) return;
+			auto him = RE::TESForm::LookupByID<RE::Actor>(g_men.front());
+			if (!him) return;
+			const std::string name = him->GetDisplayFullName() ? him->GetDisplayFullName() : "彼";
+			if (WearsCondom(him)) {
+				g_asked = true;
+				g_askUntil = g_watched + 14.0f;
+				g_askingNow = true;
+				Notify(name + "「……なあ、もう我慢できない。これ、外して……そのままで、いいか？」");
+			} else {
+				if ((Stud::g_act.load() & Stud::kVag) && Body::g_rawWho.load() == him->GetFormID()) return;  // already bare inside her
+				g_rawAsk = true;
+				g_askUntil = g_watched + 14.0f;
+				g_askingNow = true;
+				Notify(name + "「……生で、入れさせてくれ。このまま、奥に」");
+			}
+			QuickOpen();
+		}
 		void Climax()
 		{
 			++g_her;
-			if (g_her >= std::max(1, g_settings.ladiesCount)) {
+			const int need = std::max(g_settings.ladiesFirst ? std::max(1, g_settings.ladiesCount) : 0, g_settings.autoSpank ? std::max(1, g_settings.spankClimaxes) : 0);
+			if (g_settings.autoSpank && !g_men.empty()) {
+				static const char* kHer[] = { "……っ、あ、ああっ……！　また……っ", "……だめ、もう……イったのに……っ", "……とまらない……叩かれるたび、また……っ" };
+				if (g_her >= 2) Notify(kHer[std::min(g_her - 2, 2)]);
+				if (g_her == std::max(1, g_settings.spankClimaxes)) {  // her body gives an egg; and he knows it
+					Later(1.5f, [] {
+						AphOvulationRoll(1.0f, "spanked to climax again and again");
+						Notify("……イきすぎて、奥で何かがほどけた。下腹が、きゅうっと疼く");
+						Blush(40.0f);
+					});
+					Later(4.5f, [] { AskRaw(); });
+				}
+			}
+			if (g_her >= std::max(1, need)) {
 				Free();
 			}
 		}
@@ -16611,8 +16698,9 @@ namespace
 			struct Row { std::string t; int kind; int i; };  // kind 0 act, 1 she has him take it off, 2 she takes it off, 3 yes, 4 no
 			std::vector<Row> rows;
 			if (asking) {
-				rows.push_back({ "「外していい」", 3, 0 });
-				rows.push_back({ "「だめ。このまま」", 4, 0 });
+				const bool bare = Ladies::g_rawAsk.load();
+				rows.push_back({ bare ? "「……いいよ。生で、来て」" : "「外していい」", 3, 0 });
+				rows.push_back({ bare ? "「だめ。それだけは」" : "「だめ。このまま」", 4, 0 });
 			}
 			const int bk = Rear::g_beltNow.load();
 			for (int i = 0; i < static_cast<int>(std::size(kItems)); ++i) {
@@ -16643,7 +16731,7 @@ namespace
 			const bool click = KKMenu::MouseClicked();
 			KKMenu::AddRectFilled(dl, pos, KKMenu::ImVec2{ pos.x + w, pos.y + h }, Womb::Col(30, 8, 22, 0.9f));
 			KKMenu::AddRect(dl, pos, KKMenu::ImVec2{ pos.x + w, pos.y + h }, Womb::Col(255, 140, 190, 0.95f), 2.0f * s);
-			KKMenu::AddText(dl, 21.0f * s, KKMenu::ImVec2{ pos.x + 16.0f * s, pos.y + 12.0f * s }, Womb::Col(255, 200, 225, 1.0f), asking ? "♥ 外していいか、と聞かれた" : "♥ 次は……");
+			KKMenu::AddText(dl, 21.0f * s, KKMenu::ImVec2{ pos.x + 16.0f * s, pos.y + 12.0f * s }, Womb::Col(255, 200, 225, 1.0f), asking ? (Ladies::g_rawAsk.load() ? "♥ 生でしたい、と言われた" : "♥ 外していいか、と聞かれた") : "♥ 次は……");
 			const int n = static_cast<int>(rows.size());
 			g_sel = std::clamp(g_sel, 0, n - 1);
 			if (KKMenu::KeyPressed(516)) g_sel = (g_sel + 1) % n;      // ↓
