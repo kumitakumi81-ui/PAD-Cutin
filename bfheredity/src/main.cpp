@@ -14281,7 +14281,7 @@ namespace
 			auto TC = [&](float x, float y, float size, std::uint32_t col, const std::string& t) { T(x - W(t, size) * 0.5f, y - size * 0.55f, size, col, t); };
 			const auto dir = std::filesystem::current_path() / L"Data" / L"SKSE" / L"Plugins" / L"BFHeredity" / L"book";
 			auto Img = [&](const wchar_t* f, float x, float y, float w, float h) { if (auto t = BodyTex::Get((dir / f).wstring())) KKMenu::AddImage(dl, t, P(x, y), P(x + w, y + h), 0xFFFFFFFF); };
-			auto RGB = [&](std::uint32_t c, float a) { return Cl((c >> 16) & 255, (c >> 8) & 255, c & 255, a); };
+			auto TplCol = [&](std::uint32_t c, float a) { return Cl((c >> 16) & 255, (c >> 8) & 255, c & 255, a); };
 			const auto INK = Cl(59, 12, 34, 1.0f), SUB = Cl(154, 107, 60, 1.0f), HOT = Cl(194, 48, 111, 1.0f), CREAM = Cl(255, 236, 190, 1.0f), PINKT = Cl(255, 215, 232, 1.0f);
 			auto Pill = [&](float x, float y, const std::string& t, std::uint32_t c0, std::uint32_t c1) {
 				const float w = W(t, 16) + 30.0f;
@@ -14329,16 +14329,16 @@ namespace
 				const float y = 366.0f + k * 172.0f;
 				const bool  fin = r.state == kDone || r.state == kFailed;
 				Img(fin ? L"q_row_d.png" : (i == g_sel ? L"q_row_s.png" : L"q_row_n.png"), 40, y - 20, 856, 192);
-				KKMenu::AddRectFilled(dl, P(68, y + 8), P(76, y + 144), RGB(t.rgb, 1.0f));
+				KKMenu::AddRectFilled(dl, P(68, y + 8), P(76, y + 144), TplCol(t.rgb, 1.0f));
 				T(94, y + 16, 28, fin ? Cl(138, 122, 112, 1.0f) : INK, t.title);
 				T(94, y + 56, 18, SUB, std::string("依頼主：") + t.who);
 				std::string cond = t.kind == 0 ? std::string(t.raceText) + "の" + (t.sex == 1 ? "男の子" : t.sex == 2 ? "女の子" : "子") : t.kind == 2 ? std::format("母乳の瓶 {}本", t.count) : std::format("種の瓶 {}本（濃さ{}%以上）", t.count, t.minTier ? t.minTier : 30);
 				T(94, y + 84, 19, INK, "条件：" + cond);
 				const float prog = r.state == kOffer ? 0.0f : r.state == kActive ? (t.kind ? std::min(1.0f, static_cast<float>(t.kind == 2 ? MilkHave() : static_cast<int>(SeedHave(t).size())) / t.count) : 0.15f) : r.state == kConceived ? 0.6f : 1.0f;
 				KKMenu::AddRectFilled(dl, P(94, y + 122), P(514, y + 136), Cl(233, 211, 187, 1.0f));
-				if (prog > 0) KKMenu::AddRectFilled(dl, P(94, y + 122), P(94 + 420.0f * prog, y + 136), RGB(t.rgb, 1.0f));
+				if (prog > 0) KKMenu::AddRectFilled(dl, P(94, y + 122), P(94 + 420.0f * prog, y + 136), TplCol(t.rgb, 1.0f));
 				static const char* kStText[] = { "", "新しい依頼", "相手探し", "妊娠中", "届けられる", "報酬受取済", "失敗", "" };
-				T(530, y + 114, 18, RGB(t.rgb, 1.0f), kStText[r.state]);
+				T(530, y + 114, 18, TplCol(t.rgb, 1.0f), kStText[r.state]);
 				std::string lim = fin ? (r.state == kDone ? "達成" : "失敗") : r.state == kOffer ? std::format("返事まで {} 日", std::max(0, static_cast<int>(r.offered + 10.0f - now))) : (r.deadline > 0 && r.state == kActive ? std::format("あと {} 日", std::max(0, static_cast<int>(r.deadline - now))) : std::string());
 				TR(846, y + 18, 20, fin ? Cl(138, 122, 112, 1.0f) : HOT, lim);
 				if (fin) Img(r.state == kDone ? L"q_stamp_done.png" : L"q_stamp_fail.png", 600, y + 4, 225, 150);
@@ -14406,7 +14406,7 @@ namespace
 						const float y = 864.0f + row * 80.0f;
 						const bool  isFather = m.id == r.father;
 						Img(isFather ? L"q_man_1.png" : L"q_man_0.png", 964, y - 4, 768, 80);
-						KKMenu::AddCircleFilled(dl, P(1012, y + 34), 28 * s, RGB(t.rgb, 1.0f), 24);
+						KKMenu::AddCircleFilled(dl, P(1012, y + 34), 28 * s, TplCol(t.rgb, 1.0f), 24);
 						const auto g0 = Book::Glyphs(m.name);
 						TC(1012, y + 36, 26, Cl(255, 255, 255, 1.0f), g0.empty() ? "？" : g0[0]);
 						T(1056, y + 8, 24, INK, m.name);
