@@ -477,6 +477,60 @@
           }
         },
         {
+          "id": "iPhotoShoot:Scene",
+          "text": "撮影モード：撮る",
+          "type": "keymap",
+          "help": "自由な角度で撮るときに、枠の中を撮るキー（初期は Enter）。マウスのボタンも選べる",
+          "valueOptions": {
+            "sourceType": "ModSettingInt"
+          }
+        },
+        {
+          "id": "iPhotoShoot2:Scene",
+          "text": "撮影モード：撮る（もう一つ）",
+          "type": "keymap",
+          "help": "撮るキーの予備（初期はホイール押し込み）",
+          "valueOptions": {
+            "sourceType": "ModSettingInt"
+          }
+        },
+        {
+          "id": "iPhotoCancel:Scene",
+          "text": "撮影モード：やめる",
+          "type": "keymap",
+          "help": "撮らずに戻るキー（初期は Backspace）",
+          "valueOptions": {
+            "sourceType": "ModSettingInt"
+          }
+        },
+        {
+          "id": "iPhotoPose:Scene",
+          "text": "撮影モード：ポーズを変える",
+          "type": "keymap",
+          "help": "そのまま → 色っぽい待機 → へたり込み を切り替える（初期は Home）",
+          "valueOptions": {
+            "sourceType": "ModSettingInt"
+          }
+        },
+        {
+          "id": "iPhotoBigger:Scene",
+          "text": "撮影モード：枠を大きく",
+          "type": "keymap",
+          "help": "撮る範囲を広げる（初期は PageUp）",
+          "valueOptions": {
+            "sourceType": "ModSettingInt"
+          }
+        },
+        {
+          "id": "iPhotoSmaller:Scene",
+          "text": "撮影モード：枠を小さく",
+          "type": "keymap",
+          "help": "撮る範囲を狭める（初期は PageDown）",
+          "valueOptions": {
+            "sourceType": "ModSettingInt"
+          }
+        },
+        {
           "id": "bHairGrowth:Scene",
           "text": "下の毛が伸びる",
           "type": "toggle",
