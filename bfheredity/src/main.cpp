@@ -6734,6 +6734,7 @@ namespace
 		std::string               path;
 	};
 	FetusSlot g_fetus;
+	std::atomic<float> g_fetusGrow{ 1.0f };  // 0.18.53: how far along she is (0 at the second trimester's start, 1 at term)
 
 	void FetusDetach()
 	{
@@ -6807,6 +6808,10 @@ namespace
 		std::string want;
 		if (g_settings.fetusModel && st >= 5 && st <= 7) {
 			const int step = st == 5 ? (daysIn < Womb::Length(5) * 0.5f ? 1 : 2) : 3;
+			{
+				const float len = std::max(0.1f, Womb::Length(st));
+				g_fetusGrow = std::clamp(((st - 5) + std::clamp(daysIn / len, 0.0f, 1.0f)) / 3.0f, 0.0f, 1.0f);
+			}
 			const std::string kind = FetusVariant(look, dadId, dadRace, pc);
 			want = std::string("BFHeredity\\Fetus\\fetus_") + kind + "_" + std::to_string(step) + ".nif";
 		}
@@ -6870,7 +6875,10 @@ namespace
 		const RE::NiPoint3 worldOff = rw.rotate * off;
 		const auto         inv = pw.rotate.Transpose();
 		const float        ps = pw.scale > 0.0f ? pw.scale : 1.0f;
-		n->local.translate = (inv * worldOff) / ps;
+		// 0.18.53: the child lies inside the belly she carries: everything grows with the belly bone's own scale
+		// (the belly BF swells), so a bigger belly holds a bigger child at the same place within it
+		const float bl = std::clamp(n->parent->local.scale, 0.2f, 6.0f);
+		n->local.translate = (inv * worldOff) * (bl / ps);
 		const float   px = g_settings.fetusPitch * 0.0174533f, yz = g_settings.fetusYaw * 0.0174533f;
 		RE::NiMatrix3 rx, rz;
 		rx.entry[0][0] = 1.0f; rx.entry[0][1] = 0.0f; rx.entry[0][2] = 0.0f;
@@ -6881,7 +6889,7 @@ namespace
 		rz.entry[2][0] = 0.0f; rz.entry[2][1] = 0.0f; rz.entry[2][2] = 1.0f;
 		const RE::NiMatrix3 turn = rz * rx;
 		n->local.rotate = inv * rw.rotate * turn;
-		n->local.scale = std::clamp(g_settings.fetusScale, 0.05f, 5.0f) / ps;
+		n->local.scale = std::clamp(g_settings.fetusScale, 0.05f, 5.0f) * (bl / ps);  // the nif of each step is already its size (0.45 / 0.7 / 1.0)
 		RE::NiUpdateData ud;
 		n->Update(ud);
 	}
