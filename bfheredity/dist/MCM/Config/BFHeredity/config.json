@@ -365,6 +365,15 @@
           }
         },
         {
+          "id": "bTiredCam:Scene",
+          "text": "へたり込んだときのカメラ",
+          "type": "toggle",
+          "help": "事後にへたり込むと、カメラが回り込んで火照った顔に寄り、そのあと汗と跡の残る体をゆっくり映す。OStim の場面が終わってから動くので、OStim のカメラとはぶつからない。『カメラ演出』がオフのときや戦闘中は動かない",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
           "id": "iTiredClimax:Scene",
           "text": "へたり込むのに必要なイった回数",
           "type": "slider",
