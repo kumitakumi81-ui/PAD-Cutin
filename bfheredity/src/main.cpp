@@ -13742,6 +13742,22 @@ namespace
 	// by a dotted line, never over the bodies. Positions are worked out on the game thread (every 50 ms) and only drawn by the HUD.
 	// 0.18.43: 血統の書 - the painted book of her bloodline. A cover (her, her titles, the men she bound herself to) and one
 	// page per man in his race's colours: their portraits, the children, his card, her murmur and the record of their union.
+	// 0.18.54: crisp text for the books: drawn by GDI at the exact pixel size (the menu font is baked small and blurs when
+	// scaled). Returns the width in screen pixels; falls back to the menu font.
+	float SharpText(void* a_dl, KKMenu::ImVec2 a_p, float a_px, std::uint32_t a_col, const std::string& a_t, float a_alignX = 0.0f)
+	{
+		if (a_t.empty()) return 0.0f;
+		const int px = std::max(6, static_cast<int>(std::lround(a_px)));
+		BodyTex::Line ln;
+		if (!BodyTex::Text(a_t, px, px >= 26, ln)) {
+			KKMenu::AddText(a_dl, a_px, a_p, a_col, a_t.c_str());
+			return a_px * 0.98f * static_cast<float>(a_t.size()) / 3.0f;
+		}
+		const float x = std::floor(a_p.x - ln.w * a_alignX), y = std::floor(a_p.y + (px - ln.h) * 0.5f);
+		KKMenu::AddImage(a_dl, ln.srv, KKMenu::ImVec2{ x, y }, KKMenu::ImVec2{ x + ln.w, y + ln.h }, a_col);
+		return static_cast<float>(ln.w);
+	}
+
 	namespace Book
 	{
 		using V2 = KKMenu::ImVec2;
@@ -13977,11 +13993,8 @@ namespace
                 const V2 a = P(x0, y0), b = P(x1, y1);
                 return mouse.x >= a.x && mouse.x <= b.x && mouse.y >= a.y && mouse.y <= b.y;
 			};
-			auto T = [&](float x, float y, float size, std::uint32_t col, const std::string& t) { KKMenu::AddText(dl, size * s, P(x, y), col, t.c_str()); };
-			auto TC = [&](float x, float y, float size, std::uint32_t col, const std::string& t) {
-				const float w = size * 0.98f * static_cast<float>(Chars(t.c_str()));
-				KKMenu::AddText(dl, size * s, P(x - w * 0.5f, y - size * 0.55f), col, t.c_str());
-			};
+			auto T = [&](float x, float y, float size, std::uint32_t col, const std::string& t) { SharpText(dl, P(x, y), size * s, col, t); };
+			auto TC = [&](float x, float y, float size, std::uint32_t col, const std::string& t) { SharpText(dl, P(x, y - size * 0.55f), size * s, col, t, 0.5f); };
 			auto Pill = [&](float x, float y, const std::string& t, std::uint32_t col) {
 				const float w = 17.0f * Chars(t.c_str()) + 30.0f, h = 32.0f;
 				KKMenu::AddRectFilled(dl, P(x + h * 0.5f, y), P(x + w - h * 0.5f, y + h), col);
@@ -14294,7 +14307,7 @@ namespace
 				Her(false, 60, 290, 496, 1226);
 				Her(true, 960, 90, 1210, 380);
 				Img(ManFace(m.id), 1498, 88, 1752, 356);  // 0.18.53: his face, once photographed
-				TC(317, 100, 34, RIB, std::format("あなたと{}との", m.name));
+				TC(317, 100, 34, RIB, std::format("{}と{}との", me, m.name));
 				TC(317, 208, 16, SUB, std::format("— Breeding Record  No.{:02} —", g_page));
 				// 0.18.53: the tabs of his page, drawn from the same painted art as the 血統の書 prototype (ft/mkgame.py):
 				// a full page per tab and the pieces that change (route steps, photos, titles...) swapped by what they have lived.
@@ -14469,7 +14482,7 @@ namespace
 				}
 				if (g_tab == 0) {
 				TC(1085, 112, 16, Cl(255, 243, 250, 1.0f), std::format("母 ・ {}", myRace));
-				TC(1085, 386, 28, Cl(255, 255, 255, 1.0f), "あなた");
+				TC(1085, 386, 28, Cl(255, 255, 255, 1.0f), me);
 				TC(1625, 112, 16, Cl(255, 243, 250, 1.0f), std::format("父 ・ {}", m.race.empty() ? "？" : m.race));
 				TC(1625, 386, 28, Cl(255, 255, 255, 1.0f), m.name);
 				// the children (the two newest)
@@ -14488,7 +14501,7 @@ namespace
 					if (m.kids.size() > 2) TC(1150, 760, 17, Cl(255, 215, 232, 1.0f), std::format("ほかに {}人の子", m.kids.size() - 2));
 				}
 				// her card and his
-				T(582, 270, 28, INK, "あなた");
+				T(582, 270, 28, INK, me);
 				T(582 + 28.0f * 3 + 14, 280, 17, SUB, myRace);
 				for (std::size_t i = 0; i < herLines.size() && i < 3; ++i) T(582, 336 + i * 29.0f, 19, INK, herLines[i]);
 				Tags(578, 346 + std::min<std::size_t>(3, herLines.size()) * 29.0f + 10, std::vector<std::string>(herTags.begin(), herTags.begin() + std::min<std::size_t>(4, herTags.size())), Cl(214, 70, 130, 1.0f));
@@ -14500,10 +14513,10 @@ namespace
 					std::string rl = "名もなき旅の男。";
 					for (auto& [r, l] : kRaceLine) if (m.race == r) rl = l;
 					lines.push_back(rl);
-					if (m.first) lines.push_back("あなたの、はじめての人。");
-					if (m.milk) lines.push_back("あなたの乳の味を覚えてしまった男。");
+					if (m.first) lines.push_back(me + "の、はじめての人。");
+					if (m.milk) lines.push_back(me + "の乳の味を覚えてしまった男。");
 					else if (m.tier >= 100) lines.push_back("種の濃さを誇る、荒々しい男。");
-					else if (!m.kids.empty()) lines.push_back("あなたに子を産ませた男。");
+					else if (!m.kids.empty()) lines.push_back(me + "に子を産ませた男。");
 					const int conc = static_cast<int>(m.kids.size()) + (m.carrying ? 1 : 0);
 					if (conc) tags.push_back(std::format("受精 {}回", conc));
 					if (m.poured) tags.push_back(std::format("注いだ種 {}本", m.poured));
@@ -14591,7 +14604,7 @@ namespace
 					} else {
 						rec.push_back(std::format("{}の種は、まだ実を結んでいない。", m.name));
 						if (m.poured) rec.push_back(std::format("瓶の種を、{}度その胎に注いだ。", m.poured));
-						if (m.milk) rec.push_back(std::format("あなたの乳を、{}本受け取った。", m.milk));
+						if (m.milk) rec.push_back(std::format("{}の乳を、{}本受け取った。", me, m.milk));
 						rec.push_back("次に結ばれる夜を、胎は覚えている。");
 					}
 					for (std::size_t i = 0; i < rec.size() && i < 5; ++i) T(978, 904 + i * 46.0f, 22, INK, rec[i]);
@@ -15074,10 +15087,10 @@ namespace
 			const bool  click = KKMenu::MouseClicked();
 			auto In = [&](float x0, float y0, float x1, float y1) { const V2 a = P(x0, y0), b = P(x1, y1); return mouse.x >= a.x && mouse.x <= b.x && mouse.y >= a.y && mouse.y <= b.y; };
 			auto Cl = [](int r, int g2, int b, float a) { return Womb::Col(r, g2, b, a); };
-			auto T = [&](float x, float y, float size, std::uint32_t col, const std::string& t) { KKMenu::AddText(dl, size * s, P(x, y), col, t.c_str()); };
+			auto T = [&](float x, float y, float size, std::uint32_t col, const std::string& t) { SharpText(dl, P(x, y), size * s, col, t); };
 			auto W = [&](const std::string& t, float size) { return size * 0.98f * static_cast<float>(Book::Chars(t.c_str())); };
-			auto TR = [&](float x, float y, float size, std::uint32_t col, const std::string& t) { T(x - W(t, size), y, size, col, t); };
-			auto TC = [&](float x, float y, float size, std::uint32_t col, const std::string& t) { T(x - W(t, size) * 0.5f, y - size * 0.55f, size, col, t); };
+			auto TR = [&](float x, float y, float size, std::uint32_t col, const std::string& t) { SharpText(dl, P(x, y), size * s, col, t, 1.0f); };
+			auto TC = [&](float x, float y, float size, std::uint32_t col, const std::string& t) { SharpText(dl, P(x, y - size * 0.55f), size * s, col, t, 0.5f); };
 			const auto dir = std::filesystem::current_path() / L"Data" / L"SKSE" / L"Plugins" / L"BFHeredity" / L"book";
 			auto Img = [&](const wchar_t* f, float x, float y, float w, float h) { if (auto t = BodyTex::Get((dir / f).wstring())) KKMenu::AddImage(dl, t, P(x, y), P(x + w, y + h), 0xFFFFFFFF); };
 			auto TplCol = [&](std::uint32_t c, float a) { return Cl((c >> 16) & 255, (c >> 8) & 255, c & 255, a); };
@@ -15606,8 +15619,8 @@ namespace
 		void Clear()
 		{
 			if (auto r = g_previewRef ? RE::TESForm::LookupByID<RE::TESObjectREFR>(g_previewRef) : nullptr) {
+				// 0.18.54: only disabled, not deleted: an NPC following it (a package made at run time) crashed on the deleted ref
 				CallMethod(r, "ObjectReference", "Disable", nullptr, false);
-				CallMethod(r, "ObjectReference", "Delete", nullptr);
 			}
 			g_previewRef = 0;
 			if (auto n = g_base ? RE::TESForm::LookupByID<RE::TESNPC>(g_base) : nullptr) {

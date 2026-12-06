@@ -11,6 +11,7 @@
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "gdi32.lib")
 
 #include "BodyTex.h"
 
@@ -270,5 +271,136 @@ namespace BodyTex
 		if (stage) stage->Release();
 		if (back) back->Release();
 		return ok;
+	}
+
+	namespace
+	{
+		struct TextKey
+		{
+			std::string t;
+			int         px;
+			bool        bold;
+			bool operator==(const TextKey&) const = default;
+		};
+		struct TextKeyHash
+		{
+			std::size_t operator()(const TextKey& k) const { return std::hash<std::string>{}(k.t) ^ (static_cast<std::size_t>(k.px) * 131) ^ (k.bold ? 0x9e3779b9 : 0); }
+		};
+		std::unordered_map<TextKey, Line, TextKeyHash> g_text;
+		bool                                           g_fontsLoaded = false;
+		bool                                           g_haveShippori = false;
+
+		void LoadFonts()
+		{
+			if (g_fontsLoaded) return;
+			g_fontsLoaded = true;
+			wchar_t exe[MAX_PATH]{};
+			GetModuleFileNameW(nullptr, exe, MAX_PATH);
+			auto dir = std::filesystem::path(exe).parent_path() / L"Data" / L"BFHeredity" / L"Fonts";
+			std::error_code ec;
+			for (auto& e : std::filesystem::directory_iterator(dir, ec)) {
+				auto ext = e.path().extension().wstring();
+				std::transform(ext.begin(), ext.end(), ext.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+				if (ext == L".ttf" || ext == L".otf") {
+					if (AddFontResourceExW(e.path().c_str(), FR_PRIVATE, nullptr) > 0) g_haveShippori = true;
+				}
+			}
+		}
+
+		std::wstring Wide(const std::string& a)
+		{
+			if (a.empty()) return {};
+			const int n = MultiByteToWideChar(CP_UTF8, 0, a.data(), static_cast<int>(a.size()), nullptr, 0);
+			std::wstring w(n, L'\0');
+			MultiByteToWideChar(CP_UTF8, 0, a.data(), static_cast<int>(a.size()), w.data(), n);
+			return w;
+		}
+
+		Line Rasterise(const std::string& a_utf8, int a_px, bool a_bold)
+		{
+			Line out;
+			auto dev = reinterpret_cast<ID3D11Device*>(RE::BSGraphics::Renderer::GetDevice());
+			if (!dev) return out;
+			LoadFonts();
+			const std::wstring w = Wide(a_utf8);
+			if (w.empty()) return out;
+			const wchar_t* faces[] = { a_bold ? L"Shippori Mincho" : L"Shippori Mincho Medium", L"Yu Mincho", L"游明朝", L"MS Mincho", L"Microsoft YaHei" };
+			HDC dc = CreateCompatibleDC(nullptr);
+			HFONT font = nullptr;
+			for (auto f : faces) {
+				font = CreateFontW(-a_px, 0, 0, 0, a_bold ? FW_BOLD : FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, f);
+				if (!font) continue;
+				auto old = SelectObject(dc, font);
+				wchar_t got[64]{};
+				GetTextFaceW(dc, 64, got);
+				SelectObject(dc, old);
+				if (_wcsicmp(got, f) == 0) break;
+				DeleteObject(font);
+				font = nullptr;
+			}
+			if (!font) font = CreateFontW(-a_px, 0, 0, 0, a_bold ? FW_BOLD : FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, nullptr);
+			auto oldFont = SelectObject(dc, font);
+			SIZE sz{};
+			GetTextExtentPoint32W(dc, w.c_str(), static_cast<int>(w.size()), &sz);
+			const int pad = 2, W = std::max(1, static_cast<int>(sz.cx) + pad * 2), H = std::max(1, static_cast<int>(sz.cy) + pad * 2);
+			BITMAPINFO bi{};
+			bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+			bi.bmiHeader.biWidth = W;
+			bi.bmiHeader.biHeight = -H;
+			bi.bmiHeader.biPlanes = 1;
+			bi.bmiHeader.biBitCount = 32;
+			bi.bmiHeader.biCompression = BI_RGB;
+			void* bits = nullptr;
+			HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+			if (bmp && bits) {
+				auto oldBmp = SelectObject(dc, bmp);
+				std::memset(bits, 0, static_cast<std::size_t>(W) * H * 4);
+				SetBkMode(dc, TRANSPARENT);
+				SetTextColor(dc, RGB(255, 255, 255));
+				TextOutW(dc, pad, pad, w.c_str(), static_cast<int>(w.size()));
+				GdiFlush();
+				std::vector<std::uint8_t> px(static_cast<std::size_t>(W) * H * 4);
+				auto src = static_cast<const std::uint8_t*>(bits);
+				for (std::size_t i = 0, n = static_cast<std::size_t>(W) * H; i < n; ++i) {
+					const std::uint8_t c = std::max({ src[i * 4 + 0], src[i * 4 + 1], src[i * 4 + 2] });
+					px[i * 4 + 0] = 255, px[i * 4 + 1] = 255, px[i * 4 + 2] = 255, px[i * 4 + 3] = c;
+				}
+				D3D11_TEXTURE2D_DESC d{};
+				d.Width = W, d.Height = H, d.MipLevels = 1, d.ArraySize = 1, d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+				d.SampleDesc.Count = 1, d.Usage = D3D11_USAGE_IMMUTABLE, d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+				D3D11_SUBRESOURCE_DATA s{ px.data(), static_cast<UINT>(W * 4), 0 };
+				ID3D11Texture2D* tex = nullptr;
+				ID3D11ShaderResourceView* srv = nullptr;
+				if (SUCCEEDED(dev->CreateTexture2D(&d, &s, &tex))) {
+					dev->CreateShaderResourceView(tex, nullptr, &srv);
+					tex->Release();
+				}
+				out.srv = srv, out.w = W, out.h = H;
+				SelectObject(dc, oldBmp);
+			}
+			if (bmp) DeleteObject(bmp);
+			SelectObject(dc, oldFont);
+			DeleteObject(font);
+			DeleteDC(dc);
+			return out;
+		}
+	}
+
+	bool Text(const std::string& a_utf8, int a_px, bool a_bold, Line& a_out)
+	{
+		if (a_utf8.empty() || a_px < 4 || a_px > 400) return false;
+		std::scoped_lock l(g_lock);
+		TextKey k{ a_utf8, a_px, a_bold };
+		if (auto it = g_text.find(k); it != g_text.end()) {
+			a_out = it->second;
+			return a_out.srv != nullptr;
+		}
+		if (g_text.size() > 3000) {  // a new screen size or a long session: start over
+			for (auto& [key, v] : g_text) if (v.srv) static_cast<ID3D11ShaderResourceView*>(v.srv)->Release();
+			g_text.clear();
+		}
+		a_out = Rasterise(a_utf8, a_px, a_bold);
+		g_text.emplace(std::move(k), a_out);
+		return a_out.srv != nullptr;
 	}
 }
