@@ -3051,6 +3051,7 @@ namespace
 	namespace Ladies { void Start(); void Climax(); void End(); }
 	namespace Rear { bool Hold(); void Fill(RE::FormID a_who); void OnEquip(RE::FormID a_item, bool a_on); }
 	namespace RearPull { void Notice(); void Pull(bool a_byHim); }
+	void QuickPickIdx(int a_i);
 	namespace Allure { int Level(); void Tick(); void SceneHim(RE::Actor* him); }
 	namespace Sfx { void Climax(); void Tick(); void Update(float a_dt); }
 	namespace Lact { bool On(); float Full(); float HoursLeft(); bool Pregnant(); void Inject(); void Climax(); void Tick(); void Load(); void Reset(); bool Fan(RE::Actor* a); }
@@ -8172,7 +8173,8 @@ namespace
 			float      maxHours = 0.0f;    // longest she has kept it plugged in
 			float      totalMl = 0.0f;     // all she has carried
 			std::int32_t times = 0;        // how often she let it out after keeping it
-			float      pad[4]{};
+			float      beltScenes = 0.0f;  // scenes she went into with a chastity belt on
+			float      pad[3]{};
 		};
 		Rec  g_r;
 		bool g_plugNow = false;
@@ -8193,6 +8195,31 @@ namespace
 			const std::string s = n;
 			return s.find("Butt Plug") != std::string::npos || s.find("butt plug") != std::string::npos || s.find("Buttplug") != std::string::npos ||
 			       s.find("プラグ") != std::string::npos || s.find("栓") != std::string::npos;
+		}
+		// 0.18.53: chastity belts (BFH_Belts.esp built from DD's meshes, or any worn armour named like one).
+		// 1 = front locked, behind open; 2 = both locked.
+		int BeltKind(RE::TESForm* a_f)
+		{
+			auto arm = a_f ? a_f->As<RE::TESObjectARMO>() : nullptr;
+			const char* n = arm ? arm->GetName() : nullptr;
+			if (!n) return 0;
+			const std::string s = n;
+			if (s.find("貞操帯") == std::string::npos && s.find("贞操带") == std::string::npos && s.find("Chastity") == std::string::npos && s.find("chastity") == std::string::npos) return 0;
+			return (s.find("後ろ開き") != std::string::npos || s.find("Open") != std::string::npos || s.find("open") != std::string::npos || s.find("开放") != std::string::npos) ? 1 : 2;
+		}
+		std::atomic<int> g_beltNow{ 0 };
+		int Belt()
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			int k = 0;
+			if (pc) {
+				auto inv = pc->GetInventory([](RE::TESBoundObject& o) { return o.IsArmor(); });
+				for (auto& [obj, data] : inv) {
+					if (data.second && data.second->IsWorn()) k = std::max(k, BeltKind(obj));
+				}
+			}
+			g_beltNow = k;
+			return k;
 		}
 		bool Plugged()
 		{
@@ -8311,6 +8338,16 @@ namespace
 		// the plug went in or came out
 		void OnEquip(RE::FormID a_item, bool a_on)
 		{
+			if (BeltKind(RE::TESForm::LookupByID(a_item))) {  // OStim stripped the belt: it stays locked on
+				if (!a_on && g_scene) {
+					const RE::FormID it = a_item;
+					Later(0.6f, [it] {
+						if (auto f = RE::TESForm::LookupByID(it)) CallMethod(static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()), "Actor", "EquipItem", nullptr, f, false, true);
+					});
+				}
+				Belt();
+				return;
+			}
 			if (!IsPlug(RE::TESForm::LookupByID(a_item))) return;
 			if (a_on) {
 				if (g_r.ml >= 0.5f) {
@@ -13079,6 +13116,7 @@ namespace
 				if (g_men.size() >= 5) herTags.push_back("子種の蒐集家");
 				if (Shelf::g_made >= 10) herTags.push_back("乳を捧げし者");
 				if (Body::g_rec.conceive >= 3) herTags.push_back("孕み上手");
+				if (Rear::g_r.beltScenes >= 3.0f) herTags.push_back("貞操帯の女");
 				if (Rear::g_r.maxHours >= 6.0f) herTags.push_back(Rear::g_r.totalMl >= 100.0f ? "尻の種壺" : "尻に種を溜める女");
 			}
 			if (g_page == 0) {
@@ -13124,6 +13162,7 @@ namespace
 						if (Lact::On()) now += "・母乳";
 						if (!now.empty()) prof.push_back("いま：" + now);
 						prof.push_back(std::format("搾った乳 {}本", Shelf::g_made));
+						if (Rear::g_r.beltScenes >= 1.0f) prof.push_back(std::format("貞操帯をしたまま抱かれた {}回", static_cast<int>(Rear::g_r.beltScenes)));
 						if (Rear::g_r.maxHours >= 0.5f) prof.push_back(std::format("栓をしたまま 最長{}時間（運んだ種 {}ml）", static_cast<int>(Rear::g_r.maxHours), static_cast<int>(Rear::g_r.totalMl)));
 					}
 					for (std::size_t i = 0; i < prof.size(); ++i) T(582, y + i * 30.0f, 19, SUB, prof[i]);
@@ -14115,6 +14154,20 @@ namespace
 			Later(2.0f, [a_gen] {
 				if (a_gen != g_gen) return;
 				Watch(a_gen);
+				if (!g_men.empty()) {  // 0.18.53: what her belt leaves open is all he gets
+					static float s_warpAt = 0.0f;
+					const int bk = Rear::Belt();
+					const auto a2 = Stud::g_act.load();
+					if (bk && (a2 & Stud::kVag) && RealSeconds() > s_warpAt) {
+						s_warpAt = RealSeconds() + 8.0f;
+						Notify(bk == 1 ? "……前は鍵で閉ざされている。彼の手が、後ろへ回る" : "……前も後ろも、鍵で閉ざされている");
+						QuickPickIdx(bk == 1 ? 8 : 6);
+					} else if (bk == 2 && (a2 & Stud::kAnal) && RealSeconds() > s_warpAt) {
+						s_warpAt = RealSeconds() + 8.0f;
+						Notify("……後ろも鍵がかかっている。彼は太ももで我慢するしかない");
+						QuickPickIdx(6);
+					}
+				}
 				if (!g_settings.manTraits || g_men.empty()) return;
 				auto him = RE::TESForm::LookupByID<RE::Actor>(g_men.front());
 				if (!him) return;
@@ -14232,6 +14285,7 @@ namespace
 			g_sheathedNow = false;
 			g_askUntil = -1.0f;
 			Rear::g_scene = true;
+			if (Rear::Belt()) Rear::g_r.beltScenes += 1.0f;
 			Rear::g_openUntil = 0.0f;
 			Later(15.0f, [gen] { if (gen == g_gen) RearPull::Notice(); });  // 0.18.53: he finds the plug
 			for (int i = 0; i < 4; ++i) {
@@ -14344,8 +14398,16 @@ namespace
 		void Notice()
 		{
 			static std::mt19937 rng{ std::random_device{}() };
-			if (!WornPlug() || Ladies::g_men.empty()) return;
+			if (Ladies::g_men.empty()) return;
 			const std::string name = Rear::HisName(Ladies::g_men.front());
+			if (const int bk = Rear::Belt()) {
+				static const char* kO[] = { "「……前は鍵がかかってるのか。なら、こっちだな」", "「貞操帯か。……後ろは開けてあるんだな」", "「誰に鍵を預けた？　……まあいい、後ろを使わせてもらう」" };
+				static const char* kC[] = { "「……全部閉じてるのか。じゃあ、口で頼む」", "「前も後ろも鍵付きか……太ももで挟め」", "「焦らしやがって。……その胸で慰めてもらおうか」" };
+				Notify(name + (bk == 1 ? kO[rng() % 3] : kC[rng() % 3]));
+				Blush(20.0f);
+				Face(13, 50, 20);
+			}
+			if (!WornPlug()) return;
 			static const char* kL[] = { "「……ん？　尻に何か入れてるな」", "「栓なんかして……誰のために開けておいたんだ？」", "「こんなものを咥えたまま、俺のところに来たのか」" };
 			Notify(name + kL[rng() % 3]);
 			if (Rear::g_r.ml >= 0.5f) Notify(name + "「……中に、溜めてるのか。誰のをだ」");
@@ -14466,7 +14528,12 @@ namespace
 				rows.push_back({ "「外していい」", 3, 0 });
 				rows.push_back({ "「だめ。このまま」", 4, 0 });
 			}
-			for (int i = 0; i < static_cast<int>(std::size(kItems)); ++i) rows.push_back({ kItems[i].label, 0, i });
+			const int bk = Rear::g_beltNow.load();
+			for (int i = 0; i < static_cast<int>(std::size(kItems)); ++i) {
+				if (bk && i == 7) continue;        // the belt locks the front
+				if (bk == 2 && i == 8) continue;   // and this one behind too
+				rows.push_back({ kItems[i].label, 0, i });
+			}
 			if (!asking && RearPull::WornPlug()) {
 				rows.push_back({ "栓を抜いてもらう", 5, 0 });
 				rows.push_back({ "自分で栓を抜く", 6, 0 });
@@ -14532,7 +14599,8 @@ namespace
 			}
 		}
 	}
-	void QuickPickRear() { Quick::Pick(8); }  // 0.18.53: the plug is out, he takes her from behind
+	void QuickPickRear() { Quick::Pick(8); }
+	void QuickPickIdx(int a_i) { Quick::Pick(a_i); }  // 0.18.53: her belt steers him  // 0.18.53: the plug is out, he takes her from behind
 
 	// 0.18.37: sweat as real beads with DripSim (its soak plugin listens for the mod events DripSim_Wet / DripSim_Soak,
 	// strength 0..1). During her OStim scene the skin gets wetter step by step, each climax adds a burst of beads, and when
