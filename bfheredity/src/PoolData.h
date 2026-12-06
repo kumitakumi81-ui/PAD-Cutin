@@ -254,6 +254,7 @@ inline constexpr std::uint32_t kCatchMsg = 0x9AD;
 inline constexpr std::uint32_t kAphOil = 0x9A7;
 inline constexpr std::uint32_t kAphDrink = 0x9A8;
 inline constexpr std::uint32_t kAphOilMsg = 0x9AB;
+inline constexpr std::uint32_t kSurePotion = 0xF2D;  // 0.18.54 孕みの霊薬
 inline constexpr std::uint32_t kDonorFaction = 0x995;
 inline constexpr std::uint32_t kAskHonestFirst = 0x998;
 inline constexpr std::uint32_t kAskHonestLast = 0x99C;

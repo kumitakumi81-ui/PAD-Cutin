@@ -13,6 +13,7 @@
 //    The name goes through FWChildActor.SetName, which writes FW.Child.Name, so it survives loading.
 
 #include "PoolData.h"
+#include <bit>
 #include "MenuApi.h"
 #include "BodyTex.h"
 
@@ -1550,6 +1551,11 @@ namespace
 	}
 
 	double g_aphUntil = 0.0;  // honey oil worked deep: her own fluid comes with it until then
+	double g_sureUntil = 0.0;  // 0.18.54: 孕みの霊薬 - she ovulates, and the first seed inside her takes, without fail, until then
+	inline double DaysNow() { auto c = RE::Calendar::GetSingleton(); return c ? c->GetDaysPassed() : 0.0; }
+	namespace Oil { void Open(); int Mask(); void Tick(); void Init(); void Load(); void Touch(RE::Actor* a_him, std::uint32_t a_act, std::uint32_t& a_told); }
+	namespace Offer { void Init(); bool Key(std::uint32_t a_code); }
+	void SureConceive(RE::FormID a_who, const char* a_why);
 	float g_virOverride = -1.0f;  // OCum's stored share for the next GiveDnaBF (-1 = ask Beeing Female)
 	bool  g_dnaToPlayer = false;  // the next GiveDnaBF puts the bottle straight into her bag (condom contents)
 
@@ -1674,10 +1680,15 @@ namespace
 			if (ok) {
 				Womb::Pop("精", Womb::Pluses(amount >= 0.7f ? 3 : amount >= 0.35f ? 2 : 1), Womb::Col(255, 245, 250, 1.0f));
 			}
+			if (DaysNow() < g_sureUntil) SureConceive(owner->GetFormID(), "a poured bottle");  // 0.18.54
 			return;
 		}
 		// Beeing Female: pregnant by the owner with the DNA's chance
 		const int roll = static_cast<int>(std::random_device{}() % 100u);
+		if (owner && DaysNow() < g_sureUntil) {  // 0.18.54: the potion: it takes
+			SureConceive(owner->GetFormID(), "a poured bottle");
+			return;
+		}
 		if (!owner || roll >= d.tier) {
 			Log("DNA: no conception (roll {} / {}%)", roll, d.tier);
 			return;
@@ -3003,6 +3014,41 @@ namespace
 			}
 		});
 	}
+	// 0.18.54: 孕みの霊薬. She ovulates at once; seed already inside her takes now, and otherwise the first that comes in a day
+	void SureConceive(RE::FormID a_who, const char* a_why)
+	{
+		if (DaysNow() >= g_sureUntil || !a_who) return;
+		g_sureUntil = 0.0;
+		Later(3.0f, [a_who, why = std::string(a_why)] {
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			auto him = RE::TESForm::LookupByID<RE::Actor>(a_who);
+			if (!pc || !him) return;
+			const bool ok = CallMethod(BFController(), "FWController", "Impregnate", nullptr, static_cast<RE::Actor*>(pc), him, static_cast<std::int32_t>(1));
+			Blush(40.0f);
+			Notify("……下腹の奥で、何かが確かに結ばれた。熱が、ゆっくり広がっていく");
+			Log("sure potion: conceived by {:08X} ({}) -> {}", a_who, why, ok ? "sent" : "no controller");
+		});
+	}
+	void UseSure()
+	{
+		Blush(30.0f);
+		Notify("……喉を通ると、下腹の奥がかっと熱くなった。体が、子を欲しがっている");
+		StartOvulation("the sure potion");
+		g_sureUntil = DaysNow() + 1.0;
+		// seed already inside her: it takes now (Beeing Female keeps who in FW.SpermName, newest last)
+		auto pc = static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton());
+		CallStatic("StorageUtil", "FormListCount", [pc](const RE::BSScript::Variable& v) {
+			const int n = v.IsInt() ? v.GetSInt() : 0;
+			if (n <= 0) return;
+			CallStatic("StorageUtil", "FormListGet", [](const RE::BSScript::Variable& w) {
+				auto f = AsForm(w);
+				auto a = f ? f->As<RE::Actor>() : nullptr;
+				if (!a) return;
+				const RE::FormID id = a->GetFormID();
+				SKSE::GetTaskInterface()->AddTask([id] { SureConceive(id, "already inside"); });
+			}, pc, std::string("FW.SpermName"), static_cast<std::int32_t>(n - 1));
+		}, pc, std::string("FW.SpermName"));
+	}
 	void UseAphOil()
 	{
 		auto msg = RE::TESForm::LookupByID(Own(PoolData::kAphOilMsg));
@@ -3156,6 +3202,11 @@ namespace
 					chest->AddObjectToContainer(in, nullptr, want - have, nullptr);
 				}
 			}
+			if (auto sure = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kSurePotion))) {  // 0.18.54: a bottle or two of 孕みの霊薬
+				int have = 0;
+				if (auto it = counts.find(sure); it != counts.end()) have = it->second;
+				if (have < 2) chest->AddObjectToContainer(sure, nullptr, 2 - have, nullptr);
+			}
 			Log("brew: stocked the ingredients for {:08X}", fac->GetFormID());
 		}
 	}
@@ -3167,7 +3218,11 @@ namespace
 			return true;
 		}
 		if (a_item == Own(PoolData::kAphOil)) {
-			Later(0.5f, [] { UseAphOil(); });
+			Later(0.5f, [] { Oil::Open(); });  // 0.18.54: where to rub it in
+			return true;
+		}
+		if (a_item == Own(PoolData::kSurePotion)) {
+			Later(0.4f, [] { UseSure(); });
 			return true;
 		}
 		if (a_item == Own(PoolData::kAphDrink)) {
@@ -8045,7 +8100,7 @@ namespace
 	}
 
 	// ------------------------------------------------------------------ 0.18: 体の記録 — その身に刻まれしもの
-	namespace Spank { enum : int { kButt, kGrope, kSuck, kWet, kMilk, kBite, kKinds }; extern std::atomic_bool g_active; void Hit(float a_amount); void Tick(); void Load(); void Reset(); float Level(int a_k); void SetActive(int a_k, bool a_on); }
+	namespace Spank { enum : int { kButt, kGrope, kSuck, kWet, kMilk, kBite, kOil, kKinds }; void OilMask(int a_mask); extern std::atomic_bool g_active; void Hit(float a_amount); void Tick(); void Load(); void Reset(); float Level(int a_k); void SetActive(int a_k, bool a_on); }
 	namespace Body
 	{
 		struct Rec
@@ -8355,6 +8410,7 @@ namespace
 			Stud::Flag(a_who, static_cast<std::uint16_t>(1u << 14));  // 0.18.53: he finished inside her
 			Chron::Inside(a_who);
 			if (!anal) Chron::How(a_who, a_who == g_rawWho.load() ? 5 : 1);  // 0.18.53: how she came to conceive
+			if (!anal && DaysNow() < g_sureUntil) SureConceive(a_who, "inside her");  // 0.18.54
 			Womb::Pop("精", Womb::Pluses(1 + static_cast<int>(std::rand() % 3)), Womb::Col(255, 245, 250, 1.0f));  // 0.18.18
 			g_leakOwner = a_who;
 			// the look of it on her right away (OCum's overlay, if installed)
@@ -10121,6 +10177,7 @@ namespace
 			CheckDibella4();
 			Hair::Tick();
 			Spank::Tick();
+			Oil::Tick();
 			Lact::Tick();
 			Bite::Tick();
 			Sweat::Life();
@@ -12716,8 +12773,9 @@ namespace
 			{ "Wet", "saliva", 1, 0.75f, 0.08f },  // 0.18.23: the wet sheen he leaves on her (glossy overlay), gone within the hour
 			{ "Milk", "milkleak", 2, 1.5f, 0.01f },  // 0.18.24: milk beading and running from her nipples
 			{ "Bite", "bite", 3, 36.0f, 0.0f },      // 0.18.25: tooth marks from a gentle bite, a day and a half
+			{ "Oil", "oil", 31, 1000.0f, 0.0f },     // 0.18.54: where she rubbed the honey oil in (pattern = which places, set by Oil)
 		};
-		std::atomic_bool g_act[kKinds]{ false, false, false, false, false, false };
+		std::atomic_bool g_act[kKinds]{ false, false, false, false, false, false, false };
 		float            g_shape = 0.0f, g_shapeShown = 0.0f;  // 0.18.23: the nipples drawn out a little after being sucked (body morphs)
 		std::atomic_bool g_active{ false };  // kept for the old callers: spanking
 		bool             g_loaded = false;
@@ -12747,10 +12805,21 @@ namespace
 			CallStatic("StorageUtil", "SetIntValue", nullptr, pc, p + "Slot", static_cast<std::int32_t>(k.slot));
 			CallStatic("StorageUtil", "SetIntValue", nullptr, pc, p + "Var", static_cast<std::int32_t>(k.var));
 		}
+		bool NodeExists(int a_i);
+		void Find(int a_k, int a_i);
 		void Push(int a_k, float a_alpha, bool a_clear = false)
 		{
 			auto& k = g_k[a_k];
 			if (k.slot < 0) {
+				return;
+			}
+			if (!NodeExists(k.slot)) {  // 0.18.54: a slot saved by an older version that this RaceMenu does not have
+				Log("marks: body overlay {} does not exist; looking again for {}", k.slot, k.key);
+				k.slot = -1;
+				if (!a_clear && !k.finding) {
+					k.finding = true;
+					Find(a_k, 11);
+				}
 				return;
 			}
 			auto              ref = static_cast<RE::TESObjectREFR*>(Pc());
@@ -12762,7 +12831,7 @@ namespace
 				static_cast<std::int32_t>(0xFFFFFF), true);
 			CallStatic("NiOverride", "AddNodeOverrideFloat", nullptr, ref, true, node, static_cast<std::int32_t>(8), static_cast<std::int32_t>(-1),
 				a_clear ? 0.0f : a_alpha, true);
-			if (a_k == kWet || a_k == kMilk) {  // shine: glossiness (2) and specular strength (3) on this overlay only
+			if (a_k == kWet || a_k == kMilk || a_k == kOil) {  // shine: glossiness (2) and specular strength (3) on this overlay only
 				CallStatic("NiOverride", "AddNodeOverrideFloat", nullptr, ref, true, node, static_cast<std::int32_t>(2), static_cast<std::int32_t>(-1),
 					a_clear ? 0.0f : 90.0f, true);
 				CallStatic("NiOverride", "AddNodeOverrideFloat", nullptr, ref, true, node, static_cast<std::int32_t>(3), static_cast<std::int32_t>(-1),
@@ -12779,9 +12848,15 @@ namespace
 			return false;
 		}
 		// a free body overlay, from the top down (SlaveTats and others fill from slot 0 up; 0/1 are Dynamic Spanking's)
+		bool NodeExists(int a_i)  // 0.18.54: RaceMenu makes only as many body overlays as skee64.ini asks (6 by default)
+		{
+			auto root = Pc()->Get3D(false);
+			if (!root) return true;  // not loaded: let NiOverride decide
+			return root->GetObjectByName(Node(a_i)) != nullptr;
+		}
 		void Find(int a_k, int a_i)
 		{
-			while (a_i >= 2 && Taken(a_i, a_k)) --a_i;
+			while (a_i >= 2 && (Taken(a_i, a_k) || !NodeExists(a_i))) --a_i;
 			if (a_i < 2) {
 				g_k[a_k].finding = false;
 				Log("marks: no free body overlay slot for {}", g_k[a_k].key);
@@ -12832,6 +12907,33 @@ namespace
 			Push(a_k, k.level);
 		}
 		void Hit(float a_amount) { Hit(kButt, a_amount); }
+		// 0.18.54: the oil's sheen: one pattern per set of places (bits: front, behind, breasts, bottom, thighs)
+		void OilMask(int a_mask)
+		{
+			if (!Female()) return;
+			auto& k = g_k[kOil];
+			if (a_mask <= 0) {
+				if (k.level > 0.0f || k.shown > 0.0f) {
+					k.level = 0.0f;
+					Push(kOil, 0.0f, true);
+					Save(kOil);
+				}
+				return;
+			}
+			k.var = std::clamp(a_mask, 1, 31);
+			k.level = 1.0f;
+			k.last = GameDays();
+			k.shown = -1.0f;
+			if (k.slot < 0) {
+				if (!k.finding) {
+					k.finding = true;
+					Find(kOil, 11);
+				}
+				return;
+			}
+			Push(kOil, 0.9f);
+			Save(kOil);
+		}
 		// 3BA sliders (the body must be built with morphs); names that don't exist are simply ignored
 		void Shape(float a_v)
 		{
@@ -12861,6 +12963,10 @@ namespace
 					Hit(i, k.rate);
 					k.last = now;
 					if (s_n % 5 == 0 && i != kWet && i != kMilk) Body::Sensed(i);  // her body learns it: more arousal the more sensitive she has become
+				} else if (i == kOil) {
+					k.last = now;
+					if (k.level > 0.0f && std::abs(0.9f - k.shown) >= 0.02f) Push(i, 0.9f);
+					continue;
 				} else if (k.level > 0.0f) {
 					const double dt = now - k.last;
 					if (dt > 0.0) {
@@ -12887,6 +12993,18 @@ namespace
 				}
 			}
 			g_level = g_k[kButt].level;
+			{  // 0.18.54: a hard spanking can shake an egg loose (once per red bottom; likelier the more her hips have learned)
+				static bool s_rolled = false;
+				const float lv = g_k[kButt].level;
+				if (g_act[kButt].load() && lv >= 0.75f && !s_rolled) {
+					s_rolled = true;
+					const float ch = 0.08f + 0.20f * std::clamp(Body::g_rec.sensHip / 100.0f, 0.0f, 1.0f);
+					AphOvulationRoll(ch, "spanking");
+					Log("spank: ovulation roll {:.0f}%", ch * 100.0f);
+				} else if (lv < 0.2f) {
+					s_rolled = false;
+				}
+			}
 			// 0.18.42: her voice - a sharp cry while she is slapped, a sweet one when sucked hard, a soft one under his hands.
 			// Short and spaced out, so OStim's own moans still carry the scene.
 			if (g_settings.reactVoice) {
@@ -16132,6 +16250,11 @@ namespace
 					g_condomTried = true;
 					PutOn(him);
 				}
+				{  // 0.18.54: the oil he finds on her
+					static std::uint32_t s_gen = 0, s_told = 0;
+					if (s_gen != a_gen) s_gen = a_gen, s_told = 0;
+					Oil::Touch(him, act, s_told);
+				}
 				g_sheathedNow = sheathed;
 				g_condomAtHand = !sheathed && BestCondom() != nullptr;
 				if (g_askUntil > 0.0f && g_watched > g_askUntil && !g_raw) {
@@ -16572,6 +16695,375 @@ namespace
 			}
 		}
 	}
+
+	// ------------------------------------------------------------------ 0.18.54: the honey oil, rubbed in where she chooses
+	// Front, behind, breasts, bottom, thighs. Each place glistens (a body overlay) and burns for some hours: touched there,
+	// she feels it far more, men notice the sheen and the scent, and what they say changes.
+	namespace Oil
+	{
+		enum Spot : int { kFront, kBehind, kBreasts, kBottom, kThighs, kSpots };
+		inline const char* kName[] = { "前（秘所）", "後ろ（アナル）", "胸・乳首", "お尻", "太もも" };
+		double             g_until[kSpots]{};
+		std::atomic<int>   g_mask{ 0 };
+		std::atomic<bool>* g_win = nullptr;
+		int                g_sel = 0, g_shownMask = -1;
+		int Mask()
+		{
+			const double now = DaysNow();
+			int m = 0;
+			for (int i = 0; i < kSpots; ++i) if (now < g_until[i]) m |= 1 << i;
+			return m;
+		}
+		bool On(int a_i) { return (Mask() >> a_i) & 1; }
+		void Save()
+		{
+			auto pc = static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton());
+			for (int i = 0; i < kSpots; ++i) CallStatic("StorageUtil", "SetFloatValue", nullptr, pc, std::format("BFH.Oil{}", i), static_cast<float>(g_until[i]));
+		}
+		void Load()
+		{
+			auto pc = static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton());
+			for (int i = 0; i < kSpots; ++i) {
+				g_until[i] = 0.0;
+				CallStatic("StorageUtil", "GetFloatValue", [i](const RE::BSScript::Variable& v) { g_until[i] = v.IsFloat() ? v.GetFloat() : 0.0; }, pc, std::format("BFH.Oil{}", i), 0.0f);
+			}
+			g_shownMask = -1;
+		}
+		void Apply(int a_i)
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc || a_i < 0 || a_i >= kSpots) return;
+			static const char* kAnim[] = { "ToysMasterbate1", "ToysMasterbate2", "ToysFondle1", "ToysSlapFondle1", "ToysMasterbate1" };
+			CallStatic("Debug", "SendAnimationEvent", nullptr, static_cast<RE::TESObjectREFR*>(pc), std::string(kAnim[a_i]));  // Toys & Love, once its animations are in
+			static const char* kDo[] = {
+				"指にたっぷり取って、秘所に塗り込む。……ぬるり、と熱が染みていく",
+				"指先で、後ろの窄まりにゆっくり塗り込む。……じわじわと、疼きが広がる",
+				"両手で胸を包むように塗り広げ、乳首を指先で転がす。……先が、つんと硬くなった",
+				"お尻に垂らして、手のひらで丸く塗り広げる。……肌がとろりと光っている",
+				"太ももの内側に、上へ上へと塗り込んでいく。……脚の付け根まで、熱い",
+			};
+			Notify(kDo[a_i]);
+			Blush(25.0f);
+			Voice(pc, Heat::kMild);
+			const double now = DaysNow();
+			g_until[a_i] = std::max(g_until[a_i], now) + 4.0 / 24.0;
+			switch (a_i) {
+			case kFront:
+				g_aphUntil = std::max(g_aphUntil, now + 6.0 / 24.0);
+				AphOvulationRoll(0.20f, "the honey oil (front)");
+				break;
+			case kBehind: Rear::g_openUntil = std::max(Rear::g_openUntil, RealSeconds() + 900.0f); break;
+			case kBreasts: Body::Grow(Body::g_rec.sensBreast, 3.0f); break;
+			case kBottom: Body::Grow(Body::g_rec.sensHip, 3.0f); break;
+			default: break;
+			}
+			Save();
+			Spank::OilMask(Mask());
+			g_shownMask = Mask();
+			Log("oil: rubbed into {} (mask {})", a_i, Mask());
+		}
+		void Close() { if (g_win) g_win->store(false); }
+		void Open()
+		{
+			if (!g_win) {
+				Apply(kFront);
+				return;
+			}
+			g_sel = 0;
+			g_win->store(true);
+		}
+		void Cancel()
+		{
+			if (auto oil = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kAphOil))) RE::PlayerCharacter::GetSingleton()->AddObjectToContainer(oil, nullptr, 1, nullptr);
+		}
+		void __stdcall Render()
+		{
+			const auto vp = KKMenu::MainViewportSize();
+			if (vp.x <= 0) return;
+			const float s = vp.y / 1080.0f, rowH = 40.0f * s, w = 360.0f * s, head = 50.0f * s;
+			const int   n = kSpots + 1;
+			const float h = head + rowH * n + 14.0f * s;
+			const KKMenu::ImVec2 pos{ vp.x * 0.5f - w * 0.5f, vp.y * 0.5f - h * 0.5f };
+			KKMenu::SetNextWindowPos(pos);
+			KKMenu::SetNextWindowSize(KKMenu::ImVec2{ w, h });
+			if (!KKMenu::BeginFlags("##BFH_Oil", 431)) { KKMenu::End(); return; }
+			auto dl = KKMenu::WindowDrawList();
+			const auto mouse = KKMenu::MousePos();
+			const bool click = KKMenu::MouseClicked();
+			KKMenu::AddRectFilled(dl, pos, KKMenu::ImVec2{ pos.x + w, pos.y + h }, Womb::Col(30, 8, 22, 0.92f));
+			KKMenu::AddRect(dl, pos, KKMenu::ImVec2{ pos.x + w, pos.y + h }, Womb::Col(255, 140, 190, 0.95f), 2.0f * s);
+			SharpText(dl, KKMenu::ImVec2{ pos.x + 16.0f * s, pos.y + 12.0f * s }, 22.0f * s, Womb::Col(255, 200, 225, 1.0f), "♥ 蜜の香油を、どこに塗る？");
+			g_sel = std::clamp(g_sel, 0, n - 1);
+			if (KKMenu::KeyPressed(516)) g_sel = (g_sel + 1) % n;
+			if (KKMenu::KeyPressed(515)) g_sel = (g_sel + n - 1) % n;
+			int chosen = -1;
+			const int m = Mask();
+			for (int r = 0; r < n; ++r) {
+				const float y = pos.y + head + rowH * r;
+				const bool  hov = mouse.x >= pos.x && mouse.x <= pos.x + w && mouse.y >= y && mouse.y < y + rowH;
+				if (hov) g_sel = r;
+				if (r == g_sel) KKMenu::AddRectFilled(dl, KKMenu::ImVec2{ pos.x + 6.0f * s, y + 2.0f * s }, KKMenu::ImVec2{ pos.x + w - 6.0f * s, y + rowH - 2.0f * s }, Womb::Col(226, 84, 146, 0.85f));
+				const std::string t = r < kSpots ? std::string(kName[r]) + ((m >> r) & 1 ? "　（塗ってある）" : "") : std::string("やめる");
+				SharpText(dl, KKMenu::ImVec2{ pos.x + 22.0f * s, y + 8.0f * s }, 22.0f * s, r < kSpots ? Womb::Col(255, 245, 250, 1.0f) : Womb::Col(200, 180, 190, 1.0f), t);
+				if (hov && click) chosen = r;
+			}
+			if (KKMenu::KeyPressed(525) || KKMenu::KeyPressed(615)) chosen = g_sel;
+			const bool esc = KKMenu::KeyPressed(526);
+			KKMenu::End();
+			if (esc) chosen = kSpots;
+			if (chosen >= 0) {
+				Close();
+				SKSE::GetTaskInterface()->AddTask([chosen] { if (chosen < kSpots) Apply(chosen); else Cancel(); });
+			}
+		}
+		void Init()
+		{
+			if (KKMenu::Installed()) {
+				g_win = KKMenu::AddWindow(Render);
+				if (g_win) g_win->store(false);
+			}
+		}
+		// every few seconds: the sheen follows the places still oiled; and now and then she or a man passing notices it
+		void Tick()
+		{
+			const int m = Mask();
+			g_mask = m;
+			if (m != g_shownMask) {
+				g_shownMask = m;
+				Spank::OilMask(m);
+			}
+			if (!m) return;
+			static float s_next = 0.0f;
+			const float now = RealSeconds();
+			if (now < s_next) return;
+			static std::mt19937 rng{ std::random_device{}() };
+			s_next = now + 70.0f + static_cast<float>(rng() % 60);
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc || pc->IsInCombat() || !Ladies::g_men.empty()) return;
+			// a man close by turns his head
+			RE::Actor* near = nullptr;
+			if (auto pl = RE::ProcessLists::GetSingleton()) {
+				for (auto& h : pl->highActorHandles) {
+					auto a = h.get();
+					if (!a || a.get() == pc || a->IsDead() || a->IsChild() || a->IsHostileToActor(pc)) continue;
+					auto b = a->GetActorBase();
+					if (!b || b->GetSex() != RE::SEX::kMale) continue;
+					if (a->GetPosition().GetDistance(pc->GetPosition()) < 260.0f) { near = a.get(); break; }
+				}
+			}
+			std::vector<std::string> mine, his;
+			if (m & (1 << kFront)) mine.push_back("……塗ったところが、じんじん脈打っている。歩くたびに擦れて……"), his.push_back("「……甘い匂いがするな。どこから匂ってるんだ？」");
+			if (m & (1 << kBehind)) mine.push_back("……後ろが、ひくひく疼く。何かで塞いでほしいくらい"), his.push_back("「……歩き方が妙に艶っぽいな」");
+			if (m & (1 << kBreasts)) mine.push_back("……胸が火照って、服の内側で先が擦れる"), his.push_back("「……胸元、濡れたみたいに光ってるぞ」");
+			if (m & (1 << kBottom)) mine.push_back("……お尻がとろりと熱い。座るのも落ち着かない"), his.push_back("「……その尻、てかてか光ってるな」");
+			if (m & (1 << kThighs)) mine.push_back("……太ももの内側が、ぬるぬるして擦れ合う"), his.push_back("「……脚の間、なんか光ってないか？」");
+			if (near && rng() % 2 == 0) {
+				Notify(std::string(near->GetDisplayFullName() ? near->GetDisplayFullName() : "男") + his[rng() % his.size()]);
+				Blush(15.0f);
+			} else {
+				Notify(mine[rng() % mine.size()]);
+				Blush(8.0f);
+			}
+		}
+		// in a scene: what he says when his hands find the oil, once per place
+		void Touch(RE::Actor* a_him, std::uint32_t a_act, std::uint32_t& a_told)
+		{
+			const int m = g_mask.load();
+			if (!m || !a_him) return;
+			const std::string name = a_him->GetDisplayFullName() ? a_him->GetDisplayFullName() : "彼";
+			struct L { int spot; std::uint32_t act; const char* line; };
+			static const L kL[] = {
+				{ kFront, Stud::kVag, "「……もうぬるぬるじゃないか。自分で塗ってきたのか？」" },
+				{ kFront, Stud::kHand, "「指が、吸い込まれる……何を塗ったんだ」" },
+				{ kBehind, Stud::kAnal, "「後ろまで、こんなに……最初から誘ってたのか」" },
+				{ kBreasts, Stud::kBreast, "「この胸……甘くて、ぬるぬるだ」" },
+				{ kThighs, Stud::kThigh, "「太ももが、ぬるっと滑る……たまらないな」" },
+			};
+			for (auto& l : kL) {
+				const std::uint32_t bit = 1u << (l.spot * 6 + std::countr_zero(l.act));
+				if ((m >> l.spot & 1) && (a_act & l.act) && !(a_told & bit)) {
+					a_told |= bit;
+					Notify(name + l.line);
+					Blush(12.0f);
+					break;
+				}
+			}
+			// where it was rubbed in, she feels his touch far more
+			const bool hot = ((m >> kFront & 1) && (a_act & (Stud::kVag | Stud::kHand))) || ((m >> kBehind & 1) && (a_act & Stud::kAnal)) || ((m >> kBreasts & 1) && (a_act & Stud::kBreast)) ||
+			                 ((m >> kThighs & 1) && (a_act & Stud::kThigh));
+			CallStatic("OActor", "SetExcitementMultiplier", nullptr, static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()), hot ? 1.6f : 1.0f);
+		}
+	}
+
+	// ------------------------------------------------------------------ 0.18.54: she offers first
+	// Looking at a man and pressing the scene key (out of a scene): she proposes how she will take his seed into a vial.
+	// What he likes (his weak spots) makes him eager and gives more; what leaves him cold, he takes, a little put off.
+	namespace Offer
+	{
+		struct Way { const char* label; const char* action; int act; int condom; int cumOn; float mul; const char* say; };  // condom: 0 no, 1 needs one
+		inline const Way kWays[] = {
+			{ "手でしてあげる", "handjob", 0, 0, 0, 1.0f, "「……手で、してあげる。瓶に、ちょうだい」" },
+			{ "口でしてあげる", "blowjob", 1, 0, 0, 1.4f, "「……口で、受け止めてあげる。全部、瓶に移すから」" },
+			{ "胸で挟んであげる", "boobjob", 2, 0, 0, 1.2f, "「……この胸で、挟んであげようか」" },
+			{ "太ももで挟んであげる", "thighjob", 3, 0, 0, 1.1f, "「……入れちゃだめ。でも、太ももでなら」" },
+			{ "お尻に擦りつけさせる", "cumonbutt", 3, 0, 1, 1.2f, "「……後ろ、向くね。お尻に、擦りつけて」" },
+			{ "胸にかけさせる", "cumonchest", 2, 0, 2, 1.2f, "「……胸に、かけて。指で掬って、瓶に入れるから」" },
+			{ "避妊具を着けて、前で", "vaginalsex", 4, 1, 0, 1.3f, "「……これを着けてくれるなら。……中で、いいよ」" },
+			{ "避妊具を着けて、お尻（アナル）で", "analsex", 5, 1, 0, 1.3f, "「……前はだめ。でも、着けて、後ろでなら……」" },
+			{ "お尻（アナル）の中に出させて、瓶に", "analsex", 5, 0, 0, 1.4f, "「……後ろに、出して。あとで……瓶に、移すから」" },
+		};
+		std::atomic<bool>*  g_win = nullptr;
+		std::atomic<RE::FormID> g_him{ 0 };
+		std::atomic<bool>   g_hasCondom{ false };
+		int                 g_sel = 0;
+		RE::TESBoundObject* FreeCondom()
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			auto inv = pc->GetInventory([](RE::TESBoundObject& o) { return o.IsArmor(); });
+			for (auto& [obj, data] : inv)
+				if (data.first > 0 && IsCondom(obj) && !(data.second && data.second->IsWorn())) return obj;
+			return nullptr;
+		}
+		bool Allowed(int a_i)
+		{
+			const auto& w = kWays[a_i];
+			const int bk = Rear::Belt();
+			if (bk && w.act == 4) return false;
+			if (bk == 2 && w.act == 5) return false;
+			if (w.condom && !g_hasCondom.load()) return false;
+			return true;
+		}
+		void Do(RE::FormID a_who, int a_i)
+		{
+			auto him = RE::TESForm::LookupByID<RE::Actor>(a_who);
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!him || !pc || g_dnaBusy.load()) return;
+			const auto& w = kWays[a_i];
+			if (NeedVialMissing()) {
+				Notify("空の小瓶を持っていない。これでは受け止められない");
+				return;
+			}
+			Notify(w.say);
+			Blush(20.0f);
+			const auto p = Stud::Of(him);
+			const std::string name = him->GetDisplayFullName() ? him->GetDisplayFullName() : "彼";
+			float mul = w.mul;
+			static std::mt19937 rng{ std::random_device{}() };
+			if (w.act == p.weak || w.act == p.weak2) {
+				static const char* kY[] = { "「……っ、それは……断れるわけがない」", "「本気か……？　ああ、頼む」", "「……それを言われたら、もう我慢できない」" };
+				Later(1.4f, [name, l = kY[rng() % 3]] { Notify(name + l); });
+				mul *= 1.25f;
+			} else if (w.act == p.strong) {
+				static const char* kN[] = { "「……まあ、それでもいいが」", "「ふうん……それで俺を満足させられるかな」" };
+				Later(1.4f, [name, l = kN[rng() % 2]] { Notify(name + l); });
+				mul *= 0.85f;
+			} else {
+				static const char* kO[] = { "「……ああ。願ってもない」", "「……いいのか？　じゃあ、遠慮なく」" };
+				Later(1.4f, [name, l = kO[rng() % 2]] { Notify(name + l); });
+			}
+			DonorCount(him);
+			g_amountMul = mul;
+			g_cumOn = w.cumOn;
+			if (w.condom) {
+				auto c = FreeCondom();
+				if (!c) {
+					Notify("……避妊具を持っていなかった");
+					return;
+				}
+				CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(c), static_cast<std::int32_t>(1), true, static_cast<RE::TESObjectREFR*>(him));
+				const RE::FormID cid = c->GetFormID();
+				BodyCountCondom();
+				Later(1.2f, [a_who, cid, act = std::string(w.action)] {
+					auto a = RE::TESForm::LookupByID<RE::Actor>(a_who);
+					auto c = RE::TESForm::LookupByID(cid);
+					if (!a || !c) return;
+					CallMethod(a, "Actor", "EquipItem", nullptr, c, true, true);
+					Notify("避妊具を手渡すと、彼は少し照れながら着けた");
+					g_assistCondom = cid;
+					g_sceneAction = act;
+					SceneCollect(a, false);
+					KeepCondomOn(a_who, cid, 90);
+				});
+				return;
+			}
+			Later(1.2f, [a_who, act = std::string(w.action)] {
+				auto a = RE::TESForm::LookupByID<RE::Actor>(a_who);
+				if (!a) return;
+				g_sceneAction = act;
+				SceneCollect(a, false);
+			});
+		}
+		void Close() { if (g_win) g_win->store(false); }
+		bool Key(std::uint32_t a_code)
+		{
+			if (g_settings.actKey == 0 || a_code != g_settings.actKey || !g_win) return false;
+			if (g_win->load()) {
+				Close();
+				return true;
+			}
+			if (!Ladies::g_men.empty() || g_dnaBusy.load()) return false;
+			SKSE::GetTaskInterface()->AddTask([] {
+				auto a = AimedActor();
+				auto pc = RE::PlayerCharacter::GetSingleton();
+				auto b = a ? a->GetActorBase() : nullptr;
+				if (!a || !b || a->IsDead() || a->IsChild() || b->GetSex() != RE::SEX::kMale || a->IsHostileToActor(pc) || a->IsInCombat()) return;
+				g_him = a->GetFormID();
+				g_hasCondom = FreeCondom() != nullptr;
+				g_sel = 0;
+				g_win->store(true);
+			});
+			return true;
+		}
+		void __stdcall Render()
+		{
+			const auto vp = KKMenu::MainViewportSize();
+			if (vp.x <= 0) return;
+			std::vector<int> rows;
+			for (int i = 0; i < static_cast<int>(std::size(kWays)); ++i) if (Allowed(i)) rows.push_back(i);
+			rows.push_back(-1);
+			const float s = vp.y / 1080.0f, rowH = 38.0f * s, w = 420.0f * s, head = 50.0f * s;
+			const int   n = static_cast<int>(rows.size());
+			const float h = head + rowH * n + 14.0f * s;
+			const KKMenu::ImVec2 pos{ vp.x - w - 24.0f * s, std::max(10.0f, vp.y * 0.5f - h * 0.5f) };
+			KKMenu::SetNextWindowPos(pos);
+			KKMenu::SetNextWindowSize(KKMenu::ImVec2{ w, h });
+			if (!KKMenu::BeginFlags("##BFH_Offer", 431)) { KKMenu::End(); return; }
+			auto dl = KKMenu::WindowDrawList();
+			const auto mouse = KKMenu::MousePos();
+			const bool click = KKMenu::MouseClicked();
+			KKMenu::AddRectFilled(dl, pos, KKMenu::ImVec2{ pos.x + w, pos.y + h }, Womb::Col(30, 8, 22, 0.92f));
+			KKMenu::AddRect(dl, pos, KKMenu::ImVec2{ pos.x + w, pos.y + h }, Womb::Col(255, 140, 190, 0.95f), 2.0f * s);
+			SharpText(dl, KKMenu::ImVec2{ pos.x + 16.0f * s, pos.y + 12.0f * s }, 22.0f * s, Womb::Col(255, 200, 225, 1.0f), "♥ 小瓶に、どうやって貰う？");
+			g_sel = std::clamp(g_sel, 0, n - 1);
+			if (KKMenu::KeyPressed(516)) g_sel = (g_sel + 1) % n;
+			if (KKMenu::KeyPressed(515)) g_sel = (g_sel + n - 1) % n;
+			int chosen = -2;
+			for (int r = 0; r < n; ++r) {
+				const float y = pos.y + head + rowH * r;
+				const bool  hov = mouse.x >= pos.x && mouse.x <= pos.x + w && mouse.y >= y && mouse.y < y + rowH;
+				if (hov) g_sel = r;
+				if (r == g_sel) KKMenu::AddRectFilled(dl, KKMenu::ImVec2{ pos.x + 6.0f * s, y + 2.0f * s }, KKMenu::ImVec2{ pos.x + w - 6.0f * s, y + rowH - 2.0f * s }, Womb::Col(226, 84, 146, 0.85f));
+				SharpText(dl, KKMenu::ImVec2{ pos.x + 20.0f * s, y + 7.0f * s }, 21.0f * s, rows[r] >= 0 ? Womb::Col(255, 245, 250, 1.0f) : Womb::Col(200, 180, 190, 1.0f), rows[r] >= 0 ? kWays[rows[r]].label : "やめておく");
+				if (hov && click) chosen = rows[r];
+			}
+			if (KKMenu::KeyPressed(525) || KKMenu::KeyPressed(615)) chosen = rows[g_sel];
+			const bool esc = KKMenu::KeyPressed(526);
+			KKMenu::End();
+			if (esc) chosen = -1;
+			if (chosen != -2) {
+				Close();
+				if (chosen >= 0) SKSE::GetTaskInterface()->AddTask([chosen, who = g_him.load()] { Do(who, chosen); });
+			}
+		}
+		void Init()
+		{
+			if (KKMenu::Installed()) {
+				g_win = KKMenu::AddWindow(Render);
+				if (g_win) g_win->store(false);
+			}
+		}
+	}
+
 	void QuickPickRear() { Quick::Pick(8); }
 	void QuickPickIdx(int a_i) { Quick::Pick(a_i); }  // 0.18.53: her belt steers him  // 0.18.53: the plug is out, he takes her from behind
 
@@ -16920,7 +17412,7 @@ namespace
 	}
 	void PhotoStart(int a_kind) { Photo::Start(a_kind); }
 	bool PhotoKey(std::uint32_t a_code) { return Photo::Key(a_code); }
-	bool QuickKey(std::uint32_t a_code) { return Quick::Key(a_code); }
+	bool QuickKey(std::uint32_t a_code) { return Quick::Key(a_code) || Offer::Key(a_code); }
 	void QuickOpen() { Quick::Open(); }
 	bool RawKeyHit()
 	{
@@ -17249,6 +17741,8 @@ namespace
 				Shelf::Init();
 				Quick::Init();
 				Rear::Init();
+				Oil::Init();
+				Offer::Init();
 				Kin::Init();
 				Labor::Init();
 				Book::Init();
@@ -17311,6 +17805,7 @@ namespace
 				if (auto ui = RE::UI::GetSingleton()) ui->ShowMenus(true);
 				Stash::Load();
 				Spank::Load();
+				Oil::Load();
 				Shelf::Load();
 				Lact::Load();
 				LoadSettings(false);
