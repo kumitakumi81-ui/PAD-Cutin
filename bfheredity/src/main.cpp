@@ -84,7 +84,8 @@ namespace
 		bool          sweatBridge = true;
 		bool          sweatLife = true;         // 0.18.39: sweat in everyday situations (running, combat, heat, arousal...)
 		float         sweatAmount = 1.0f;       // overall amount of sweat       // 0.18.37: DripSim sweat beads during / after OStim scenes
-		bool          tiredAfter = true;        // 0.18.33: SL Too Tired To Move pose after a scene she climaxed in
+		bool          tiredAfter = true;
+		bool          tiredCam = true;          // 0.18.40: during the pose, the camera comes round to her face, then down her body        // 0.18.33: SL Too Tired To Move pose after a scene she climaxed in
 		int           tiredClimax = 2;          // climaxes in one scene needed for it
 		int           testFilm = 0;             // 0.18.30: MCM テスト page - which scene to play once the menu closes
 		bool          shimeGame = true;         // 締めるミニゲーム in OStim scenes with penetration
@@ -208,6 +209,8 @@ namespace
 				g_settings.sweatAmount = static_cast<float>(std::atof(val.c_str()));
 			} else if (key == "bsweatbridge") {
 				g_settings.sweatBridge = b();
+			} else if (key == "btiredcam") {
+				g_settings.tiredCam = b();
 			} else if (key == "btiredafter") {
 				g_settings.tiredAfter = b();
 			} else if (key == "itiredclimax") {
@@ -11944,6 +11947,23 @@ namespace
 			Notify(kLines[rng() % std::size(kLines)]);
 			Blush(40.0f);
 			CallStatic("SLTTTMCoreData", "runPose", [](const RE::BSScript::Variable&) { g_busy = false; }, static_cast<RE::Actor*>(pc));
+			// 0.18.40: outside the OStim scene the camera is ours: once she has sunk down, round to her flushed face, then
+			// slowly down her body (the sweat and what was left on her stay as they are). The cut-in camera puts itself back.
+			if (g_settings.tiredCam && g_settings.camera) {
+				Later(1.8f, [] {
+					auto p = RE::PlayerCharacter::GetSingleton();
+					if (p && g_busy && !p->IsInCombat()) {
+						Camera(p, 4.5f, true, 0.0f, 1u << (30 - 30));  // round to her face
+						Blush(15.0f);
+					}
+				});
+				Later(7.5f, [] {
+					auto p = RE::PlayerCharacter::GetSingleton();
+					if (p && g_busy && !p->IsInCombat()) {
+						Camera(p, 3.5f, false, 0.0f, 1u << (32 - 30));  // her body, glistening
+					}
+				});
+			}
 			Later(60.0f, [] { g_busy = false; });  // safety: never stay blocked
 		}
 		void End()
