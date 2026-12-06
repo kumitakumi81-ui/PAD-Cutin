@@ -1082,7 +1082,7 @@ namespace
 	}
 
 	void CollectDna();
-	namespace Chron { void Inside(RE::FormID a_who); void Conceived(); void Seed(RE::FormID a_who); }
+	namespace Chron { void Inside(RE::FormID a_who); void Conceived(); void Seed(RE::FormID a_who); void How(RE::FormID a_who, std::uint8_t a_how); }
 	namespace Kin { void OnConceive(RE::FormID a_father); void Open(); void Tick(); void Reset(); void Write(SKSE::SerializationInterface* a_ser); void Read(SKSE::SerializationInterface* a_ser, std::uint32_t a_len); }
 
 	void BodyToggle();
@@ -5957,6 +5957,7 @@ namespace
 		const std::string who = a_him->GetDisplayFullName() ? a_him->GetDisplayFullName() : "?";
 		if (std::uniform_real_distribution<float>(0, 1)(s_rng) < BreakChance(a_him)) {
 			Stud::Flag(a_him->GetFormID(), 2);
+			Chron::How(a_him->GetFormID(), 2);
 			Notify(std::string("……") + CondomWord(WornCondom(a_him)) + "が、破れていた");
 			Face(9, 70, 30);
 			Blush(25.0f);
@@ -7578,6 +7579,7 @@ namespace
 			}
 			Stud::Flag(a_who, static_cast<std::uint16_t>(1u << 14));  // 0.18.53: he finished inside her
 			Chron::Inside(a_who);
+			if (!anal) Chron::How(a_who, a_who == g_rawWho.load() ? 5 : 1);  // 0.18.53: how she came to conceive
 			Womb::Pop("精", Womb::Pluses(1 + static_cast<int>(std::rand() % 3)), Womb::Col(255, 245, 250, 1.0f));  // 0.18.18
 			g_leakOwner = a_who;
 			// the look of it on her right away (OCum's overlay, if installed)
@@ -8186,6 +8188,10 @@ namespace
 		std::vector<Ev>          g_ev;
 		std::array<Cnt, 96>      g_cnt{};
 		RE::FormID               g_lastSeed = 0;  // whose seed went into her last (for the conception entry)
+		std::uint8_t             g_lastHow = 0;   // and how: 1 the real thing, 2 a condom broke, 3 a bottle, 4 carried behind and moved, 5 bare because she asked
+		std::vector<std::pair<RE::FormID, float>> g_lastIn;  // who came inside her, and when (for 純血の誇り)
+		std::vector<std::pair<RE::FormID, std::uint8_t>> g_trait;  // child -> what he got from his father (1 剛力 2 俊敏 3 魔力 4 鍛冶の才 5 病に強い)
+		void How(RE::FormID a_who, std::uint8_t a_how) { if (a_who) g_lastSeed = a_who, g_lastHow = a_how; }
 		bool Has(RE::FormID a_man, std::uint8_t a_t)
 		{
 			for (auto& e : g_ev) if (e.man == a_man && e.type == a_t) return true;
@@ -8218,12 +8224,18 @@ namespace
 			g_lastSeed = a_who;
 			First(a_who, kInside);
 			if (auto c = C(a_who)) ++c->inside;
+			g_lastIn.push_back({ a_who, GameDays() });
+			if (g_lastIn.size() > 64) g_lastIn.erase(g_lastIn.begin());
 		}
 		void Conceived()
 		{
-			if (g_lastSeed) Add(g_lastSeed, kConceive), Kin::OnConceive(g_lastSeed);
+			if (g_lastSeed) {
+				Add(g_lastSeed, kConceive);
+				g_ev.back().pad = g_lastHow;
+				Kin::OnConceive(g_lastSeed);
+			}
 		}
-		void Seed(RE::FormID a_who) { g_lastSeed = a_who; First(a_who, kPour); }
+		void Seed(RE::FormID a_who) { g_lastSeed = a_who; g_lastHow = 3; First(a_who, kPour); }
 		const char* Title(std::uint8_t t)
 		{
 			switch (t) {
@@ -8287,7 +8299,49 @@ namespace
 			}
 			return std::format("第4紀{}年 {}{}日", y, kMonth[mo], std::max(1, d));
 		}
-		void Reset() { g_ev.clear(); g_cnt = {}; g_lastSeed = 0; }
+		void Reset() { g_ev.clear(); g_cnt = {}; g_lastSeed = 0; g_lastHow = 0; g_trait.clear(); }
+		std::uint8_t TraitOf(RE::FormID a_kid) { for (auto& [k, t] : g_trait) if (k == a_kid) return t; return 0xFF; }
+		// at birth: what the child takes from the father, by what the father is good at and his blood (45% of the time)
+		std::uint8_t RollTrait(RE::FormID a_kid, RE::FormID a_father)
+		{
+			if (auto t = TraitOf(a_kid); t != 0xFF) return t;
+			auto  f = RE::TESForm::LookupByID<RE::Actor>(a_father);
+			auto  av = f ? f->AsActorValueOwner() : nullptr;
+			float w[6]{ 0, 1, 1, 1, 0.3f, 0.5f };
+			if (av) {
+				w[1] += std::max({ av->GetBaseActorValue(RE::ActorValue::kTwoHanded), av->GetBaseActorValue(RE::ActorValue::kOneHanded), av->GetBaseActorValue(RE::ActorValue::kHeavyArmor) }) / 25.0f;
+				w[2] += std::max({ av->GetBaseActorValue(RE::ActorValue::kSneak), av->GetBaseActorValue(RE::ActorValue::kArchery), av->GetBaseActorValue(RE::ActorValue::kLightArmor) }) / 25.0f;
+				w[3] += std::max({ av->GetBaseActorValue(RE::ActorValue::kDestruction), av->GetBaseActorValue(RE::ActorValue::kConjuration), av->GetBaseActorValue(RE::ActorValue::kAlteration), av->GetBaseActorValue(RE::ActorValue::kRestoration) }) / 25.0f;
+				w[4] += av->GetBaseActorValue(RE::ActorValue::kSmithing) / 20.0f;
+			}
+			const std::string r = f && f->GetRace() ? RaceName(f->GetRace()) : std::string();
+			if (r == "オーク" || r == "ノルド") w[1] += 2.0f;
+			if (r == "カジート" || r == "ボズマー") w[2] += 2.0f;
+			if (r == "アルトマー" || r == "ブレトン" || r == "ダンマー") w[3] += 2.0f;
+			if (r == "アルゴニアン" || r == "ノルド") w[5] += 1.5f;
+			static std::mt19937 rng{ std::random_device{}() };
+			std::uint8_t t = 0;
+			if (std::uniform_real_distribution<float>(0, 1)(rng) < 0.45f) {
+				float sum = 0;
+				for (int i = 1; i < 6; ++i) sum += w[i];
+				float x = std::uniform_real_distribution<float>(0, sum)(rng);
+				for (int i = 1; i < 6; ++i) { if ((x -= w[i]) <= 0) { t = static_cast<std::uint8_t>(i); break; } }
+				if (!t) t = 1;
+			}
+			g_trait.push_back({ a_kid, t });
+			return t;
+		}
+		const char* TraitName(std::uint8_t t)
+		{
+			switch (t) { case 1: return "剛力"; case 2: return "俊敏"; case 3: return "魔力"; case 4: return "鍛冶の才"; case 5: return "病に強い"; default: return ""; }
+		}
+		// how the n-th child (1-based, in birth order) of this father came to be: the n-th conception with him
+		std::uint8_t HowOf(RE::FormID a_father, int a_n)
+		{
+			int k = 0;
+			for (auto& e : g_ev) if (e.man == a_father && e.type == kConceive && ++k == a_n) return e.pad;
+			return 0;
+		}
 	}
 
 	// 0.18.53: carried behind. What a man leaves in her from behind stays there; with a plug in (any worn armour named like
@@ -8443,6 +8497,7 @@ namespace
 				Face(13, 60, 20);
 				Womb::Pop("精", Womb::Pluses(amount >= 0.9f ? 3 : amount >= 0.5f ? 2 : 1), Womb::Col(255, 245, 250, 1.0f));
 				if (warm) Chron::First(g_owner, Chron::kWarm);
+				Chron::How(g_owner, 4);
 				if (warm) Womb::Push("♥ 温まった種 ♥", "……" + std::to_string(static_cast<int>(g_hours)) + "時間、体の奥で温めた" + HisName(g_owner) + "の種を、前へ", Womb::Col(255, 130, 175, 1.0f));
 				else Notify("……後ろに溜めていた" + HisName(g_owner) + "の種を、前へ移した");
 				Log("rear: to the front {:.2f} (warm {})", amount, warm);
@@ -9482,6 +9537,11 @@ namespace
 			a_ser->WriteRecordData(Chron::g_cnt);
 		}
 		Kin::Write(a_ser);
+		if (a_ser->OpenRecord('KTRT', 1)) {
+			const std::uint32_t n = static_cast<std::uint32_t>(Chron::g_trait.size());
+			a_ser->WriteRecordData(n);
+			for (auto& [k, t] : Chron::g_trait) a_ser->WriteRecordData(k), a_ser->WriteRecordData(t);
+		}
 		if (a_ser->OpenRecord('CHRN', 1)) {
 			const std::uint32_t n = static_cast<std::uint32_t>(Chron::g_ev.size());
 			a_ser->WriteRecordData(n);
@@ -9592,6 +9652,20 @@ namespace
 			if (type == 'MCNT') {
 				Chron::g_cnt = {};
 				a_ser->ReadRecordData(&Chron::g_cnt, std::min<std::uint32_t>(length, sizeof(Chron::g_cnt)));
+				continue;
+			}
+			if (type == 'KTRT') {
+				std::uint32_t n = 0;
+				a_ser->ReadRecordData(n);
+				Chron::g_trait.clear();
+				for (std::uint32_t i = 0; i < n && i < 4096; ++i) {
+					RE::FormID k = 0;
+					std::uint8_t t = 0;
+					a_ser->ReadRecordData(k);
+					a_ser->ReadRecordData(t);
+					RE::FormID nk = 0;
+					if (a_ser->ResolveFormID(k, nk)) Chron::g_trait.push_back({ nk, t });
+				}
 				continue;
 			}
 			if (type == 'CHRN') {
@@ -12905,6 +12979,7 @@ namespace
 			bool        girl = false;
 			int         order = 0;
 			RE::FormID  actor = 0;
+			std::uint8_t trait = 0, how = 0;  // 0.18.53: what he took from his father, and how she came to carry him
 		};
 		struct Man
 		{
@@ -13040,7 +13115,12 @@ namespace
 				auto a = RE::TESForm::LookupByID<RE::Actor>(sl.actor);
 				k.name = a && a->GetDisplayFullName() && *a->GetDisplayFullName() ? a->GetDisplayFullName() : "名無しの子";
 				if (auto npc = RE::TESForm::LookupByID<RE::TESNPC>(sl.base)) k.girl = npc->GetSex() == RE::SEX::kFemale;
-				get(sl.father).kids.push_back(k);
+				{
+					auto& fm = get(sl.father);
+					k.how = Chron::HowOf(sl.father, static_cast<int>(fm.kids.size()) + 1);
+					k.trait = Chron::RollTrait(sl.actor, sl.father);
+					fm.kids.push_back(k);
+				}
 			}
 			auto pc = RE::PlayerCharacter::GetSingleton();
 			for (auto& d : g_dna) {
@@ -13604,7 +13684,8 @@ namespace
 						static const char* kNum[] = { "第一子", "第二子", "第三子", "第四子", "第五子", "第六子", "第七子", "第八子", "第九子", "第十子" };
 						TC(xs[k], 502, 15, Cl(255, 243, 250, 1.0f), std::format("{} ・ {}", kid.order >= 1 && kid.order <= 10 ? kNum[kid.order - 1] : "子", kid.girl ? "女の子" : "男の子"));
 						TC(xs[k], 686, 22, Cl(255, 255, 255, 1.0f), kid.name);
-						TC(xs[k], 722, 17, Cl(255, 215, 232, 1.0f), kid.girl ? "母に似た面差し" : "父に似た眼差し");
+						TC(xs[k], 722, 17, Cl(255, 215, 232, 1.0f), kid.trait ? std::string("父譲りの") + Chron::TraitName(kid.trait) : std::string(kid.girl ? "母に似た面差し" : "父に似た眼差し"));
+						if (kid.how >= 1 && kid.how <= 5) Img((dir / std::format(L"how_{}.png", kid.how)).wstring(), xs[k] - 105, 738, xs[k] + 105, 788);  // how she came to carry this child
 					}
 					if (m.kids.size() > 2) TC(1150, 760, 17, Cl(255, 215, 232, 1.0f), std::format("ほかに {}人の子", m.kids.size() - 2));
 				}
@@ -13655,7 +13736,14 @@ namespace
 						static const int  kBit[] = { 12, 13, 9, 10, 8, 11, 14, 15 };
 						static const wchar_t* kFile[] = { L"mark_front.png", L"mark_anal.png", L"mark_mouth.png", L"mark_breast.png", L"mark_hand.png", L"mark_thigh.png", L"mark_inside.png", L"mark_condom.png" };
 						const auto& md = dir;
-						const wchar_t* plate = (bits >> 12) & 1u ? L"label_front.png" : (bits >> 13) & 1u ? L"label_anal.png" : (bits >> 9) & 1u ? L"label_mouth.png" : (bits & 0x0F00u) ? L"label_skin.png" : (!m.kids.empty() || m.carrying) ? L"label_front.png" : L"label_none.png";
+						std::uint8_t nowHow = 0;
+						{
+							int k2 = 0;
+							for (auto& e : Chron::g_ev) if (e.man == m.id && e.type == Chron::kConceive) ++k2, nowHow = e.pad;
+							(void)k2;
+						}
+						const wchar_t* howPlate[] = { L"", L"label_how1.png", L"label_how2.png", L"label_how3.png", L"label_how4.png", L"label_how5.png" };
+						const wchar_t* plate = nowHow >= 1 && nowHow <= 5 ? howPlate[nowHow] : (bits >> 12) & 1u ? L"label_front.png" : (bits >> 13) & 1u ? L"label_anal.png" : (bits >> 9) & 1u ? L"label_mouth.png" : (bits & 0x0F00u) ? L"label_skin.png" : (!m.kids.empty() || m.carrying) ? L"label_front.png" : L"label_none.png";
 						Img((md / plate).wstring(), 1214, 314, 1496, 386);
 						int open = 0;
 						for (int i = 0; i < 8; ++i) open += (bits >> kBit[i]) & 1u;
@@ -13838,32 +13926,55 @@ namespace
 			const char* title; const char* who; const char* type; std::uint32_t rgb; int diff;
 			const char* letter[5]; const char* sign;
 			int kind;  // 0 child, 1 seed bottles, 2 milk bottles
-			const char* races; const char* raceText; int sex; int days; int special;  // special 1 one night, 2 festival nights
+			const char* races; const char* raceText; int sex; int days;
+			int special;  // 1 one night, 2 festival nights, 3 by a bottle, 4 pure blood, 5 three bloods, 6 two of his, 7 a smith
 			int count, minTier, gold, fame; const char* gift; const char* twist;
+			const char* names;  // the father must be one of these (part of his name)
+			int trait;          // 0.18.53: the child must take this from his father (Chron trait id)
 		};
 		const Tpl kTpl[] = {
-			{ "氏族の剛き子", "ラルガシュバー砦 族長ヤマーズ", "跡継ぎ", 0x3f8f55, 3, { "「女よ。お前の胎のことは、砦にも聞こえている。", "　我が氏族は戦で多くの若者を失った。", "　剛き血を継ぐ子を、ひとり産んでくれ。", "　父は砦の男であれば誰でもよい。", "　産まれた子は氏族の子として育てよう」" }, "― 族長 ヤマーズ",
-				0, "オーク", "オーク", 0, 60, 0, 0, 0, 2000, 250, "氏族の友（砦で歓迎）", "子を託せば、砦の子として育てられる" },
+			{ "氏族の剛き子", "ラルガシュバー砦 族長ヤマーズ", "跡継ぎ・特性", 0x3f8f55, 3, { "「女よ。お前の胎のことは、砦にも聞こえている。", "　我が氏族は戦で多くの若者を失った。", "　剛き血を継ぐ子を、ひとり産んでくれ。", "　父は砦の男であれば誰でもよい。", "　産まれた子は氏族の子として育てよう」" }, "― 族長 ヤマーズ",
+				0, "オーク", "オーク", 0, 60, 0, 0, 0, 2000, 250, "氏族の友（砦で歓迎）", "「剛力」が出なければ、もう一人産んでもよい", "", 1 },
 			{ "バトルボーン家の跡継ぎ", "ホワイトラン バトルボーン家", "跡継ぎ・競争", 0x4f7fc4, 3, { "「帝国に忠実な、ノルドの男子が要る。", "　グレイ・メーン家より先に、だ。", "　あの家に負けるわけにはいかん。", "　礼は弾む。……他言は無用だ」", "" }, "― バトルボーン家 当主",
-				0, "ノルド", "ノルド", 1, 90, 0, 0, 0, 3000, 200, "屋敷の客間", "女の子だったときは、依頼は果たせない" },
-			{ "魔の血を継ぐ子", "ウィンターホールド大学", "特性・魔力", 0x9a4fc4, 3, { "「魔力の素質は、血に宿るという説がある。", "　エルフかブレトンの父をもつ子を、", "　ひとり、研究させてほしい。", "　もちろん、危険なことはしない」", "" }, "― 大学 召喚術の教授",
-				0, "アルトマー,ダンマー,ボズマー,ブレトン", "エルフかブレトン", 0, 80, 0, 0, 0, 2500, 250, "魔術の書", "" },
-			{ "砂漠の戦士の血", "アリクルの商隊", "遠い血", 0xc0612c, 2, { "「我らの隊は、子を残せぬまま砂に消えた男が多い。", "　レッドガードの血を、この地に残したい。", "　生まれた子は、隊で大切に育てる」", "", "" }, "― 商隊の長",
-				0, "レッドガード", "レッドガード", 0, 90, 0, 0, 0, 2000, 200, "砂漠の香油", "" },
-			{ "しなやかな毛並み", "リフテン 毛皮商", "遠い血", 0xb08a3c, 3, { "「カジートの子は、すばしこくて愛らしい。", "　商隊の跡継ぎに、ひとり欲しいんだ。", "　……もちろん、母親には礼をするよ」", "", "" }, "― 毛皮商",
-				0, "カジート", "カジート", 0, 90, 0, 0, 0, 2200, 200, "上等な毛皮", "" },
-			{ "沼の子", "ウィンドヘルム 灰色地区の長老", "遠い血", 0x3c8a8a, 3, { "「我らの民は、この街で数を減らしている。", "　アルゴニアンの子を、ひとり授けてほしい。", "　沼の神々も、きっとお喜びになる」", "", "" }, "― 灰色地区の長老",
-				0, "アルゴニアン", "アルゴニアン", 0, 90, 0, 0, 0, 2000, 200, "ヒストの樹液", "" },
+				0, "ノルド", "ノルド", 1, 90, 0, 0, 0, 3000, 200, "屋敷の客間", "女の子だったときは、依頼は果たせない", "", 0 },
+			{ "双つ星の子", "ウィンドヘルム シャッター・シールド家", "双子", 0x6a8fb0, 4, { "「娘を亡くし、家を継ぐ者がいない。", "　願わくは、ふたり。", "　港と商いを、二人で分けて継がせたい」", "", "" }, "― シャッター・シールド家",
+				0, "", "どの種族でも", 0, 120, 6, 0, 0, 4000, 300, "船の持ち分", "同じ男の子を、ふたり産むこと", "", 0 },
+			{ "和解の子", "ホワイトラン 両家の長", "和解", 0x8a6abf, 5, { "「長い争いに、終わりを。", "　両家の誰もが認める子が生まれれば、", "　剣を収めることができる」", "", "" }, "― 両家の長",
+				0, "", "バトルボーン家かグレイ・メーン家の男", 1, 150, 0, 0, 0, 5000, 300, "称号「和平の母」", "父の名で判定する", "バトルボーン,グレイ・メーン", 0 },
 			{ "予言の子", "マルカルス ディベラの巫女", "特別な夜", 0xe06a9a, 4, { "「次の“ディベラの祭り”の三夜に宿った子は、", "　女神の祝福を受けると予言されています。", "　その夜に、愛を交わしてください。", "　父となる方は、あなたが選んでよいのです」", "" }, "― ディベラの巫女",
-				0, "", "どの種族でも", 0, 15, 2, 0, 0, 3000, 300, "女神の加護", "その三夜を逃すと、次の祭りまで待つ" },
+				0, "", "どの種族でも", 0, 15, 2, 0, 0, 3000, 300, "女神の加護", "その三夜を逃すと、次の祭りまで待つ", "", 0 },
+			{ "獣の血", "同胞団 サークルの戦士", "特別な父", 0x7a5a3c, 4, { "「我らの血には獣が棲む。", "　その血を継ぐ子が、いつか同胞団を継ぐ。", "　サークルの男の夜に、来てくれ」", "", "" }, "― サークルの戦士",
+				0, "", "サークルの男", 0, 90, 0, 0, 0, 3000, 250, "同胞団の名声", "父の名で判定する（ファルカス・ヴィルカス・スコール・コドラク）", "ファルカス,ヴィルカス,スコール,コドラク", 0 },
 			{ "一夜の契り", "吟遊詩人大学 名家の歌い手", "一度きり", 0xc09a3c, 5, { "「旅立つ前に、一夜だけ。", "　その一夜に子が宿るなら、", "　それを運命と呼ぼう」", "", "" }, "― 名家の歌い手",
-				0, "", "どの種族でも", 0, 30, 1, 0, 0, 2000, 250, "彼の歌", "その男とは一夜だけ。二度交わると運命ではなくなる" },
-			{ "乳母の頼み", "ソリチュード 青の宮殿", "乳", 0xd4a04f, 2, { "「宮殿の赤子が、乳を飲まなくて困っています。", "　あなたの乳は、とても甘いと聞きました。", "　瓶に五本、届けていただけませんか」", "", "" }, "― 青の宮殿 乳母頭",
-				2, "", "", 0, 0, 0, 5, 0, 1500, 150, "宮殿の客人", "" },
+				0, "", "どの種族でも", 0, 20, 1, 0, 0, 2000, 250, "彼の歌", "その男とは一夜だけ。二度交わると運命ではなくなる", "", 0 },
+			{ "初乳を", "ソリチュード 青の宮殿 乳母頭", "乳母", 0xd4a04f, 2, { "「宮殿の赤子が、乳を飲まなくて困っています。", "　あなたの乳は、とても甘いと聞きました。", "　瓶に五本……初乳なら、一本で十分です」", "", "" }, "― 青の宮殿 乳母頭",
+				2, "", "", 0, 30, 8, 5, 0, 1500, 150, "宮殿の客人", "初乳なら 1本で達成", "", 0 },
+			{ "万血の誓い", "ディベラの大巫女", "長期・収集", 0xd06a8a, 5, { "「女神に誓いを。", "　一年のうちに、三つの違う血の子を。", "　あなたの胎は、多くの民をつなぐでしょう」", "", "" }, "― ディベラの大巫女",
+				0, "", "違う三つの種族", 0, 365, 5, 3, 0, 8000, 600, "称号「万血の母」", "受けてから産んだ子だけが数えられる", "", 0 },
+			{ "闇の才を継ぐ子", "闇の一党 聖域の主", "特性・秘密", 0x3a2a3a, 5, { "「聖域に、新しい血が要る。", "　一党の男の子を宿し、", "　闇に溶ける身のこなしを継がせなさい」", "", "" }, "― 聖域の主",
+				0, "", "闇の一党の男", 0, 120, 0, 0, 0, 5000, 200, "黒檀の短剣", "父の名で判定する（ナジール・アーンビョルン・フェスタス・シセロ・ヴィーザラ）", "ナジール,アーンビョルン,フェスタス,シセロ,ヴィーザラ", 2 },
+			{ "純血の誇り", "旅のアルトマー貴族", "種族の純血", 0xd4c06a, 4, { "「我が血に、混じりものは許されぬ。", "　アルトマーの男だけを、その胎に。", "　ほかの男の種が残っていてはならぬ」", "", "" }, "― アルトマーの貴族",
+				0, "アルトマー", "アルトマー", 0, 60, 4, 0, 0, 4000, 250, "サマーセットの宝石", "宿す前の三日、ほかの男を中に受け入れないこと", "", 0 },
+			{ "鍛冶の血", "ホワイトラン 老鍛冶師", "特性・弟子", 0x8a6a4a, 3, { "「わしには跡継ぎがおらん。", "　腕のいい鍛冶師の子を、ひとり。", "　槌を握る才を、継がせてやりたい」", "", "" }, "― 老鍛冶師",
+				0, "", "腕のいい鍛冶師", 0, 90, 7, 0, 0, 2500, 200, "鍛冶の道具一式", "父の鍛冶の腕（40以上）で判定する", "", 4 },
+			{ "病床の願い", "モーサル 病の夫を持つ妻", "時間との勝負", 0x6a7a8a, 4, { "「夫はもう長くありません。", "　あの人の種を、瓶に残しました。", "　どうか……あの人の子を」", "", "" }, "― 病の夫を持つ妻",
+				0, "", "種の瓶で", 0, 15, 3, 0, 0, 2000, 300, "夫婦の形見の指輪", "種の瓶を胎に注いで、身ごもること", "", 0 },
+			{ "人の血を守る子", "ドーンガード 砦の長", "特別な体質", 0x5a6a8a, 4, { "「吸血鬼の病に負けぬ血を。", "　砦の戦士の子に、病に強い体を継がせたい。", "　人の血を、未来へつなぐために」", "", "" }, "― 砦の長",
+				0, "", "ドーンガードの戦士", 0, 120, 0, 0, 0, 3500, 250, "クロスボウ", "父の名で判定する（イスラン・ガンマー・アグマエル・ドゥラク）", "イスラン,ガンマー,アグマエル,ドゥラク", 5 },
+			{ "魔の血を継ぐ子", "ウィンターホールド大学", "特性・魔力", 0x9a4fc4, 3, { "「魔力の素質は、血に宿るという説がある。", "　エルフかブレトンの父をもつ子を、", "　ひとり、研究させてほしい」", "", "" }, "― 大学 召喚術の教授",
+				0, "アルトマー,ダンマー,ボズマー,ブレトン", "エルフかブレトン", 0, 80, 0, 0, 0, 2500, 250, "魔術の書", "子が「魔力」を受け継ぐこと", "", 3 },
+			{ "砂漠の戦士の血", "アリクルの商隊", "遠い血", 0xc0612c, 2, { "「我らの隊は、子を残せぬまま砂に消えた男が多い。", "　レッドガードの血を、この地に残したい。", "　生まれた子は、隊で大切に育てる」", "", "" }, "― 商隊の長",
+				0, "レッドガード", "レッドガード", 0, 90, 0, 0, 0, 2000, 200, "砂漠の香油", "", "", 0 },
+			{ "しなやかな毛並み", "リフテン 毛皮商", "遠い血", 0xb08a3c, 3, { "「カジートの子は、すばしこくて愛らしい。", "　商隊の跡継ぎに、ひとり欲しいんだ。", "　……もちろん、母親には礼をするよ」", "", "" }, "― 毛皮商",
+				0, "カジート", "カジート", 0, 90, 0, 0, 0, 2200, 200, "上等な毛皮", "", "", 0 },
+			{ "沼の子", "ウィンドヘルム 灰色地区の長老", "遠い血", 0x3c8a8a, 3, { "「我らの民は、この街で数を減らしている。", "　アルゴニアンの子を、ひとり授けてほしい。", "　沼の神々も、きっとお喜びになる」", "", "" }, "― 灰色地区の長老",
+				0, "アルゴニアン", "アルゴニアン", 0, 90, 0, 0, 0, 2000, 200, "ヒストの樹液", "", "", 0 },
 			{ "種の収集家", "仲買人 ヴェイル", "種の瓶", 0x7a5a8a, 3, { "「血を比べる研究をしている。", "　違う種族の男の種を、三本。", "　濃いものほどありがたい」", "", "" }, "― 仲買人 ヴェイル",
-				1, "", "違う種族の", 0, 0, 0, 3, 50, 3000, 200, "仲買人の得意先", "" },
+				1, "", "違う種族の", 0, 0, 0, 3, 50, 3000, 200, "仲買人の得意先", "", "", 0 },
 			{ "濃い種を求む", "マルカルス 銀血家", "種の瓶", 0x8a8aa8, 4, { "「我が家の娘のために、最も濃い種を。", "　いちばん濃い瓶を、一本だけでいい。", "　金に糸目はつけん」", "", "" }, "― 銀血家の家令",
-				1, "", "どの種族でも", 0, 0, 0, 1, 100, 2500, 150, "銀血家の後ろ盾", "" },
+				1, "", "どの種族でも", 0, 0, 0, 1, 100, 2500, 150, "銀血家の後ろ盾", "", "", 0 },
+			{ "乳母の頼み", "ソリチュード 貴族の屋敷", "乳", 0xe0a87a, 2, { "「奥さまの乳が出なくて……。", "　甘い乳を、瓶に八本。", "　お屋敷の皆で、感謝いたします」", "", "" }, "― 屋敷の家政婦",
+				2, "", "", 0, 45, 0, 8, 0, 2200, 150, "屋敷の客人", "", "", 0 },
 		};
 		constexpr int kTplN = static_cast<int>(std::size(kTpl));
 		enum St : std::uint8_t { kNone = 0, kOffer, kActive, kConceived, kReady, kDone, kFailed, kDeclined };
@@ -13881,6 +13992,21 @@ namespace
 		static const char* kRank[] = { "名もなき家", "知られた家", "名家", "旧家", "名門", "血統の宗家" };
 		static const int   kRankAt[] = { 0, 300, 1000, 2500, 5000, 10000 };
 		int Rank() { int r = 0; for (int i = 0; i < 6; ++i) if (g.fame >= kRankAt[i]) r = i; return r; }
+		bool NameOk(const Tpl& t, RE::FormID a_man)
+		{
+			if (!t.names || !*t.names) return true;
+			auto a = RE::TESForm::LookupByID<RE::Actor>(a_man);
+			const std::string n = a && a->GetName() ? a->GetName() : "";
+			if (n.empty()) return false;
+			const std::string all = t.names;
+			std::size_t p = 0;
+			while (p < all.size()) {
+				const auto q = std::min(all.find(',', p), all.size());
+				if (n.find(all.substr(p, q - p)) != std::string::npos) return true;
+				p = q + 1;
+			}
+			return false;
+		}
 		bool RaceOk(const Tpl& t, RE::FormID a_man)
 		{
 			if (!*t.races) return true;
@@ -13932,7 +14058,7 @@ namespace
 		}
 		bool CanBring(const Tpl& t)
 		{
-			if (t.kind == 2) return MilkHave() >= t.count;
+			if (t.kind == 2) return MilkHave() >= t.count || (t.special == 8 && CountItem(Own(PoolData::kMilkFirst)) > 0);
 			if (t.kind == 1) return static_cast<int>(SeedHave(t).size()) >= t.count;
 			return false;
 		}
@@ -13992,6 +14118,7 @@ namespace
 				}
 				return;
 			}
+			if (r.state == kReady && t.kind == 0 && !r.kid) { r.how = 2; Reward(r, false); return; }
 			if (r.state == kReady && t.kind == 0) {
 				if (a_btn == 0) {
 					if (auto kid = RE::TESForm::LookupByID<RE::Actor>(r.kid)) CallMethod(static_cast<RE::TESObjectREFR*>(kid), "ObjectReference", "Disable", nullptr, false);
@@ -14009,6 +14136,10 @@ namespace
 				auto pc = RE::PlayerCharacter::GetSingleton();
 				if (t.kind == 2) {
 					int left = t.count;
+					if (t.special == 8 && CountItem(Own(PoolData::kMilkFirst)) > 0) {  // one bottle of first milk is enough
+						if (auto o = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(PoolData::kMilkFirst))) pc->RemoveItem(o, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+						left = 0;
+					}
 					for (auto id : Shelf::kMilk) {
 						auto o = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(id));
 						const int n = std::min(left, CountItem(Own(id)));
@@ -14035,15 +14166,23 @@ namespace
 			for (auto& r : g.req) {
 				if (r.state != kActive || r.tpl >= kTplN) continue;
 				const auto& t = kTpl[r.tpl];
-				if (t.kind != 0 || !RaceOk(t, a_father)) continue;
+				if (t.kind != 0 || t.special == 5 || !RaceOk(t, a_father) || !NameOk(t, a_father)) continue;
 				if (t.special == 2 && (now < r.win || now > r.win + 3.0f)) continue;
+				if (t.special == 3 && Chron::g_lastHow != 3) continue;  // it must come from a bottle
+				if (t.special == 4 && std::any_of(Chron::g_lastIn.begin(), Chron::g_lastIn.end(), [&](auto& x) { return x.first != a_father && now - x.second < 3.0f; })) continue;
+				if (t.special == 7) {
+					auto f = RE::TESForm::LookupByID<RE::Actor>(a_father);
+					if (!f || f->AsActorValueOwner()->GetBaseActorValue(RE::ActorValue::kSmithing) < 40.0f) continue;
+				}
+				if (t.special == 6 && r.father && r.father != a_father) continue;  // both from the same man
+				if (t.special == 6 && r.father == a_father && r.state == kConceived) continue;
 				if (t.special == 1) {
 					auto c = Chron::C(a_father, false);
 					if (c && c->scenes > 1) continue;
 				}
+				if (!(t.special == 6 && r.father == a_father)) r.kidsBefore = static_cast<std::uint16_t>(KidsOf(a_father));
 				r.state = kConceived;
 				r.father = a_father;
-				r.kidsBefore = static_cast<std::uint16_t>(KidsOf(a_father));
 				Womb::Push("♥ 依頼の子を宿した ♥", std::string("『") + t.title + "』 ― あとは、産むだけ", Womb::Col(255, 150, 200, 1.0f));
 				break;
 			}
@@ -14055,7 +14194,8 @@ namespace
 			if (now >= g.nextOffer) {
 				int open = 0;
 				for (auto& r : g.req) open += r.state >= kOffer && r.state <= kReady;
-				if (open < 4) Offer();
+				if (open < 6) Offer();
+				if (open < 2) Offer();  // the first letters come two at a time
 				static std::mt19937 rng{ std::random_device{}() };
 				g.nextOffer = now + 2.0f + static_cast<float>(rng() % 3);
 			}
@@ -14068,9 +14208,37 @@ namespace
 					g.fame = std::max(0, g.fame - 50);
 					Notify(std::string("依頼『") + t.title + "』の期限が過ぎた（名声 -50）");
 				}
-				if (r.state == kConceived && KidsOf(r.father) > r.kidsBefore) {
+				if (r.state == kActive && t.special == 5) {  // three different bloods since she took the vow
+					std::vector<std::string> races;
+					for (auto& e : Chron::g_ev) {
+						if (e.type != Chron::kBirth || e.day < r.accepted) continue;
+						auto m = RE::TESForm::LookupByID<RE::Actor>(e.man);
+						const std::string rn = m && m->GetRace() ? RaceName(m->GetRace()) : std::string();
+						if (!rn.empty() && std::find(races.begin(), races.end(), rn) == races.end()) races.push_back(rn);
+					}
+					if (races.size() >= 3) {
+						r.state = kReady, r.kid = 0;
+						Womb::Push("♥ 万血の誓い ♥", "三つの血の子を、その胎から", Womb::Col(255, 150, 200, 1.0f));
+					}
+					continue;
+				}
+				if (r.state == kConceived && t.special == 6 && KidsOf(r.father) == r.kidsBefore + 1) {
+					// the first of the two: she must carry his child once more
+					static std::vector<RE::FormID> told;
+					if (std::find(told.begin(), told.end(), r.father) == told.end()) told.push_back(r.father), Womb::Push("♥ ひとり目 ♥", "同じ人の子を、もうひとり", Womb::Col(255, 180, 210, 1.0f));
+					continue;
+				}
+				if (r.state == kConceived && KidsOf(r.father) > r.kidsBefore + (t.special == 6 ? 1 : 0)) {
 					r.kid = NewestKid(r.father);
 					bool ok = true;
+					if (t.trait) {
+						const auto tr = Chron::RollTrait(r.kid, r.father);
+						if (tr != t.trait) {
+							r.state = kActive, r.father = 0;  // the request stays open: she may try again
+							Notify(std::format("生まれた子は「{}」を継がなかった。依頼『{}』はまだ続いている", Chron::TraitName(t.trait), t.title));
+							continue;
+						}
+					}
 					if (t.sex) {
 						bool girl = false;
 						for (auto& sl : g_slots) if (sl.actor == r.kid) if (auto npc = RE::TESForm::LookupByID<RE::TESNPC>(sl.base)) girl = npc->GetSex() == RE::SEX::kFemale;
@@ -14198,10 +14366,18 @@ namespace
 				std::vector<C> cs;
 				if (t.kind == 0) {
 					std::string man = *t.races ? std::string("父が") + t.raceText + "であること" : std::string("父は、あなたが選んでよい");
+					if (t.names && *t.names) man = std::string("父が") + t.raceText + "であること";
 					if (t.special == 1) man = "その男とは、一夜だけで身ごもること";
-					cs.push_back({ man, r.state >= kConceived && r.state != kFailed });
-					cs.push_back({ "身ごもること（受精を確認）", r.state >= kConceived && r.state != kFailed });
+					if (t.special == 3) man = "種の瓶を胎に注いで、身ごもること";
+					if (t.special == 4) man = "アルトマーの男の子を。宿す前の三日、ほかの男を中に入れないこと";
+					if (t.special == 5) man = "受けてから、違う三つの種族の男の子を産むこと";
+					if (t.special == 6) man = "同じ男の子を、ふたり産むこと";
+					if (t.special == 7) man = "父が腕のいい鍛冶師（鍛冶 40以上）であること";
+					const bool got = t.special == 5 ? (r.state == kReady || r.state == kDone) : (r.state >= kConceived && r.state != kFailed);
+					cs.push_back({ man, got });
+					if (t.special != 5) cs.push_back({ "身ごもること（受精を確認）", got });
 					cs.push_back({ t.sex == 1 ? "男の子を産むこと" : t.sex == 2 ? "女の子を産むこと" : "子を産むこと", r.state == kReady || r.state == kDone });
+					if (t.trait) cs.push_back({ std::string("子が父から「") + Chron::TraitName(static_cast<std::uint8_t>(t.trait)) + "」を受け継ぐこと", r.state == kReady || r.state == kDone });
 					if (t.special == 2) cs.push_back({ r.state == kOffer ? "祭りの三夜（受けてから12日目〜）に身ごもること" : std::format("祭りの三夜（{}〜）に身ごもること", Chron::DateOf(r.win)), r.state >= kConceived && r.state != kFailed });
 					else cs.push_back({ r.state == kActive ? std::format("期限までに身ごもること（あと {} 日）", std::max(0, static_cast<int>(r.deadline - now))) : std::format("期限までに身ごもること（{}日）", t.days), r.state >= kConceived && r.state != kFailed });
 				} else if (t.kind == 2) {
