@@ -1083,6 +1083,7 @@ namespace
 
 	void CollectDna();
 	namespace Chron { void Inside(RE::FormID a_who); void Conceived(); void Seed(RE::FormID a_who); void How(RE::FormID a_who, std::uint8_t a_how); }
+	namespace Birth { void Born(); void Tick(); }
 	namespace Kin { void OnConceive(RE::FormID a_father); void Open(); void Tick(); void Reset(); void Write(SKSE::SerializationInterface* a_ser); void Read(SKSE::SerializationInterface* a_ser, std::uint32_t a_len); }
 
 	void BodyToggle();
@@ -6181,6 +6182,7 @@ namespace
 		} else if (a_st == 6) {
 			Womb::Push("妊娠後期", "もうすぐ会える", pink);
 		} else if (a_st == 8 && a_last == 7) {
+			Birth::Born();  // 0.18.53: the child comes out, joined by the cord
 			Womb::Push("生まれた", "胎が、ゆっくりと元に戻っていく", gold);
 		}
 	}
@@ -6791,6 +6793,464 @@ namespace
 	}
 
 	// main thread: which model should be in her now, attach / swap / remove it
+	// ------------------------------------------------------------------ 0.18.53: the birth, as it is
+	// The waters break first (a gush down her legs, strings of fluid, a spreading pool), then the child comes out onto
+	// the floor between her legs, wet, still joined to her by the cord; the cord hangs and sways by our own rope
+	// physics, both of its ends held. The afterbirth follows with blood, the cord is cut, and the scene clears.
+	namespace Birth
+	{
+		using P3 = RE::NiPoint3;
+		struct Piece { RE::NiPointer<RE::NiAVObject> node; P3 pos, vel; float life = 0, size = 1, max = 3; int kind = 0; bool floor = false; };
+		struct Pool { RE::NiPointer<RE::NiAVObject> node; P3 pos; float r = 1, target = 1; int kind = 0; float yaw = 0; };
+		struct Rope { std::vector<P3> p, q; std::vector<RE::NiPointer<RE::NiAVObject>> seg; float rest = 2.2f; bool pinA = true, pinB = true; int kind = 0; float grow = 0; };
+		struct State
+		{
+			int    phase = 0;  // 0 nothing, 1 waters broken, 2 born, 3 afterbirth out, 4 cut, 5 fading
+			float  t = 0, total = 0;
+			std::string kind = "human";
+			RE::NiPointer<RE::NiNode>     box;   // our own node: its world is the identity, so a child's local is its world
+			RE::NiPointer<RE::NiAVObject> baby, placenta;
+			P3     babyPos, placentaPos, floorUp{ 0, 0, 1 };
+			RE::NiMatrix3 babyRot;
+			float  floorZ = 0, drip = 0, fade = 1;
+			Rope   cord;
+			std::vector<Rope> strands;
+			std::vector<Piece> drops;
+			std::vector<Pool> pools;
+			bool   broke = false;  // the waters broke this pregnancy
+		};
+		State g;
+		std::map<std::string, RE::NiPointer<RE::NiNode>> g_tpl;  // loaded models, cloned for each use
+		std::mt19937 g_rng{ std::random_device{}() };
+		float Rnd(float a, float b) { return std::uniform_real_distribution<float>(a, b)(g_rng); }
+		const char* kFiles[] = { "drop_amnio", "drop_mix", "drop_blood", "pool_amnio", "pool_mix", "pool_blood", "sseg_amnio", "sseg_mix", "sseg_blood", "cord_seg", "placenta" };
+		// what the baby's navel is, in its own model (game units), per model kind
+		P3 Navel(const std::string& k)
+		{
+			static const std::map<std::string, P3> m = { { "human", { -0.882f, 3.281f, 5.387f } }, { "human2", { -0.854f, 3.227f, 5.42f } }, { "nordhalf", { -1.179f, 2.472f, 5.796f } },
+				{ "orc", { -0.313f, 3.075f, 4.339f } }, { "orc2", { -4.79f, -3.788f, 1.753f } }, { "elf", { -2.458f, 1.345f, -1.84f } }, { "rgnord", { 2.288f, 3.89f, 11.339f } },
+				{ "argonian", { -0.784f, 3.922f, -3.181f } }, { "khajiit", { -0.784f, 3.922f, -3.181f } } };
+			auto it = m.find(k);
+			return it == m.end() ? P3{ 0, 3, 4 } : it->second;
+		}
+		void Load(const std::string& a_name)
+		{
+			if (g_tpl.count(a_name)) return;
+			g_tpl[a_name] = nullptr;
+			const std::string path = "BFHeredity\\Birth\\" + a_name + ".nif";
+			std::thread([path, a_name] {
+				RE::NiPointer<RE::NiNode>        model;
+				RE::BSModelDB::DBTraits::ArgsType args{};
+				const bool ok = RE::BSModelDB::Demand(path.c_str(), model, args) == RE::BSResource::ErrorCode::kNone && model;
+				SKSE::GetTaskInterface()->AddTask([a_name, model, ok, path] {
+					if (ok) g_tpl[a_name] = model;
+					else Log("birth: cannot load {}", path);
+				});
+			}).detach();
+		}
+		void Preload(const std::string& a_kind)
+		{
+			for (auto f : kFiles) Load(f);
+			Load("newborn_" + a_kind);
+		}
+		RE::NiPointer<RE::NiAVObject> Make(const std::string& a_name)
+		{
+			auto it = g_tpl.find(a_name);
+			if (it == g_tpl.end() || !it->second || !g.box) return nullptr;
+			auto c = it->second->Clone();
+			auto o = c ? netimmerse_cast<RE::NiAVObject*>(c) : nullptr;
+			if (!o) return nullptr;
+			RE::NiPointer<RE::NiAVObject> p(o);
+			g.box->AttachChild(o, true);
+			return p;
+		}
+		void Drop(RE::NiPointer<RE::NiAVObject>& a_o)
+		{
+			if (a_o && a_o->parent) a_o->parent->DetachChild2(a_o.get());
+			a_o.reset();
+		}
+		RE::NiMatrix3 Look(const P3& a_z, const P3& a_up = { 0, 0, 1 })  // a rotation whose local +Z points along a_z
+		{
+			P3 z = a_z;
+			const float l = z.Length();
+			z = l > 1e-5f ? z / l : P3{ 0, 0, 1 };
+			P3 x = a_up.Cross(z);
+			if (x.Length() < 1e-3f) x = P3{ 1, 0, 0 }.Cross(z);
+			x = x / x.Length();
+			const P3      y = z.Cross(x);
+			RE::NiMatrix3 m;
+			m.entry[0][0] = x.x, m.entry[1][0] = x.y, m.entry[2][0] = x.z;
+			m.entry[0][1] = y.x, m.entry[1][1] = y.y, m.entry[2][1] = y.z;
+			m.entry[0][2] = z.x, m.entry[1][2] = z.y, m.entry[2][2] = z.z;
+			return m;
+		}
+		void Place(RE::NiAVObject* a_o, const P3& a_pos, const RE::NiMatrix3& a_rot, float a_scale)
+		{
+			if (!a_o) return;
+			a_o->local.translate = a_pos;
+			a_o->local.rotate = a_rot;
+			a_o->local.scale = a_scale;
+		}
+		// her birth canal: the 3BA vagina bone when there is one, else below the pelvis
+		bool Canal(RE::Actor* a_pc, P3& a_pos, P3& a_out)
+		{
+			auto root = a_pc ? a_pc->Get3D(false) : nullptr;
+			if (!root) return false;
+			const auto& rw = root->world;
+			const P3     fwd = rw.rotate * P3{ 0, 1, 0 };
+			for (const char* n : { "VaginaB1", "Clitoral1", "NPC Pelvis [Pelv]" }) {
+				if (auto o = root->GetObjectByName(n)) {
+					a_pos = o->world.translate;
+					if (std::string_view(n) == "NPC Pelvis [Pelv]") a_pos += rw.rotate * P3{ 0, 2.0f, -7.0f };
+					else if (std::string_view(n) == "Clitoral1") a_pos += rw.rotate * P3{ 0, -1.5f, -2.0f };
+					// the way out: down and forward along her pelvis
+					a_out = (o->world.rotate * P3{ 0, 0, -1 }) * 0.7f + fwd * 0.5f;
+					a_out = a_out / std::max(0.01f, a_out.Length());
+					return true;
+				}
+			}
+			return false;
+		}
+		void Spill(int a_kind, int a_n, float a_speed)  // a burst of drops from her
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			P3   at, out;
+			if (!Canal(pc, at, out)) return;
+			static const char* kDrop[] = { "drop_amnio", "drop_mix", "drop_blood" };
+			for (int i = 0; i < a_n && g.drops.size() < 220; ++i) {
+				Piece d;
+				d.node = Make(kDrop[a_kind]);
+				if (!d.node) return;
+				d.kind = a_kind;
+				d.pos = at + P3{ Rnd(-0.6f, 0.6f), Rnd(-0.6f, 0.6f), Rnd(-0.4f, 0.4f) };
+				d.vel = out * (a_speed * Rnd(0.4f, 1.1f)) + P3{ Rnd(-12, 12), Rnd(-12, 12), Rnd(-8, 4) };
+				d.size = Rnd(0.18f, a_kind == 2 ? 0.45f : 0.38f);
+				d.max = Rnd(1.5f, 3.5f);
+				g.drops.push_back(d);
+			}
+		}
+		void Strand(int a_kind)  // a string of fluid that hangs from her, stretches and lets a bead go
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			P3   at, out;
+			if (!Canal(pc, at, out) || g.strands.size() >= 6) return;
+			static const char* kSeg[] = { "sseg_amnio", "sseg_mix", "sseg_blood" };
+			Rope r;
+			r.kind = a_kind;
+			r.rest = 0.4f;
+			r.pinB = false;
+			for (int i = 0; i <= 6; ++i) r.p.push_back(at + P3{ 0, 0, -0.05f * i }), r.q.push_back(r.p.back());
+			for (int i = 0; i < 6; ++i) {
+				auto s = Make(kSeg[a_kind]);
+				if (!s) return;
+				r.seg.push_back(s);
+			}
+			g.strands.push_back(std::move(r));
+		}
+		Pool* PoolAt(int a_kind, const P3& a_at)
+		{
+			for (auto& p : g.pools)
+				if (p.kind == a_kind && (P3{ p.pos.x - a_at.x, p.pos.y - a_at.y, 0 }).Length() < p.r + 6.0f) return &p;
+			static const char* kPool[] = { "pool_amnio", "pool_mix", "pool_blood" };
+			Pool p;
+			p.node = Make(kPool[a_kind]);
+			if (!p.node) return nullptr;
+			p.kind = a_kind;
+			p.pos = { a_at.x, a_at.y, g.floorZ + 0.08f + 0.03f * a_kind + 0.01f * g.pools.size() };
+			p.r = 1.0f;
+			p.target = 2.0f;
+			p.yaw = Rnd(0, 6.283f);
+			g.pools.push_back(p);
+			return &g.pools.back();
+		}
+		void Ropes(Rope& r, float dt, const P3* a_a, const P3* a_b)
+		{
+			const std::size_t n = r.p.size();
+			if (n < 2) return;
+			const P3 grav{ 0, 0, -686.0f };
+			for (std::size_t i = 0; i < n; ++i) {
+				const P3 cur = r.p[i];
+				r.p[i] = r.p[i] + (r.p[i] - r.q[i]) * 0.985f + grav * (dt * dt) * (r.kind == 9 ? 1.0f : 0.35f);
+				r.q[i] = cur;
+			}
+			for (int it = 0; it < 14; ++it) {
+				if (a_a) r.p[0] = *a_a;
+				if (a_b && r.pinB) r.p[n - 1] = *a_b;
+				for (std::size_t i = 0; i + 1 < n; ++i) {
+					P3          d = r.p[i + 1] - r.p[i];
+					const float l = d.Length();
+					if (l < 1e-5f) continue;
+					const float  k = (l - r.rest) / l;
+					const bool   fa = i == 0 && a_a, fb = i + 1 == n - 1 && a_b && r.pinB;
+					const float  wa = fa ? 0.0f : (fb ? 1.0f : 0.5f), wb = fb ? 0.0f : (fa ? 1.0f : 0.5f);
+					r.p[i] += d * (k * wa);
+					r.p[i + 1] -= d * (k * wb);
+				}
+				for (auto& p : r.p) if (p.z < g.floorZ + 0.55f) p.z = g.floorZ + 0.55f;  // it lies on the floor
+			}
+			if (a_a) r.p[0] = *a_a;
+			if (a_b && r.pinB) r.p[n - 1] = *a_b;
+			for (std::size_t i = 0; i < r.seg.size() && i + 1 < n; ++i) {
+				const P3    d = r.p[i + 1] - r.p[i];
+				const float l = d.Length();
+				const float sc = r.kind == 9 ? std::clamp(l / 2.2f, 0.75f, 1.6f) : std::clamp(l, 0.05f, 3.0f);
+				Place(r.seg[i].get(), r.p[i], Look(d), sc);
+			}
+		}
+		void Clear()
+		{
+			for (auto& d : g.drops) Drop(d.node);
+			for (auto& p : g.pools) Drop(p.node);
+			for (auto& r : g.strands) for (auto& s : r.seg) Drop(s);
+			for (auto& s : g.cord.seg) Drop(s);
+			Drop(g.baby);
+			Drop(g.placenta);
+			if (g.box && g.box->parent) g.box->parent->DetachChild2(g.box.get());
+			const bool broke = g.broke;
+			g = State{};
+			g.broke = broke;
+		}
+		bool Box()
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			auto root = pc ? pc->Get3D(false) : nullptr;
+			auto rn = root ? root->AsNode() : nullptr;
+			if (!rn) return false;
+			if (!g.box) {
+				g.box = RE::NiPointer<RE::NiNode>(RE::NiNode::Create(0));
+				g.box->name = "BFHBirth";
+			}
+			if (g.box->parent != rn) {
+				if (g.box->parent) g.box->parent->DetachChild2(g.box.get());
+				rn->AttachChild(g.box.get(), true);
+			}
+			// make the box's world the identity, whatever her root is
+			const auto& pw = rn->world;
+			const auto  inv = pw.rotate.Transpose();
+			const float s = pw.scale > 0 ? pw.scale : 1.0f;
+			g.box->local.rotate = inv;
+			g.box->local.scale = 1.0f / s;
+			g.box->local.translate = (inv * (P3{ 0, 0, 0 } - pw.translate)) / s;
+			return true;
+		}
+		void WaterBreak()
+		{
+			if (g.broke || g.phase) return;
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc || !Box()) return;
+			g.broke = true;
+			g.phase = 1;
+			g.t = 0;
+			g.floorZ = pc->GetPosition().z;
+			Womb::Push("破水", "温かいものが、脚のあいだから一気にあふれ出した", Womb::Col(200, 230, 255, 1.0f));
+			Face(9, 70, 50);
+			Voice(pc, Heat::kMild);
+			Blush(25.0f);
+			Log("birth: the waters broke");
+		}
+		void Born()
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc || !Box()) return;
+			if (g.phase == 0) g.floorZ = pc->GetPosition().z;
+			g.phase = 2;
+			g.t = 0;
+			P3 at, out;
+			if (!Canal(pc, at, out)) at = pc->GetPosition() + P3{ 0, 0, 40 };
+			const auto& rw = pc->Get3D(false)->world;
+			P3          fwd = rw.rotate * P3{ 0, 1, 0 };
+			fwd.z = 0;
+			fwd = fwd / std::max(0.01f, fwd.Length());
+			// on the floor just in front of her opening, lying on its back, the head away from her
+			g.babyPos = P3{ at.x, at.y, g.floorZ } + fwd * 16.0f + P3{ 0, 0, 5.5f };
+			const P3 up{ 0, 0, 1 };
+			const P3 side = fwd.Cross(up);
+			RE::NiMatrix3 m;  // model x -> side, y -> up (belly up), z -> -fwd (head points away)
+			m.entry[0][0] = side.x, m.entry[1][0] = side.y, m.entry[2][0] = side.z;
+			m.entry[0][1] = up.x, m.entry[1][1] = up.y, m.entry[2][1] = up.z;
+			m.entry[0][2] = -fwd.x, m.entry[1][2] = -fwd.y, m.entry[2][2] = -fwd.z;
+			g.babyRot = m;
+			g.baby = Make("newborn_" + g.kind);
+			if (!g.baby) g.baby = Make("newborn_human");
+			Place(g.baby.get(), g.babyPos, g.babyRot, 1.0f);
+			// the cord: from inside her to the child's navel, about 50 cm
+			const P3 nav = g.babyPos + g.babyRot * Navel(g.kind);
+			g.cord = Rope{};
+			g.cord.kind = 9;
+			g.cord.rest = 2.2f;
+			const int n = 16;
+			for (int i = 0; i <= n; ++i) {
+				const float t = static_cast<float>(i) / n;
+				P3          p = at + (nav - at) * t;
+				p.z -= std::sin(t * 3.1416f) * 6.0f;
+				g.cord.p.push_back(p);
+				g.cord.q.push_back(p);
+			}
+			for (int i = 0; i < n; ++i)
+				if (auto s = Make("cord_seg")) g.cord.seg.push_back(s);
+			Spill(1, 70, 90.0f);
+			Spill(2, 18, 60.0f);
+			Womb::Push("♥ 生まれた ♥", "濡れた小さな体が、へその緒でまだあなたとつながっている", Womb::Col(255, 200, 225, 1.0f));
+			Face(13, 80, 30);
+			Log("birth: the child ({}) is out, the cord {} pieces", g.kind, g.cord.seg.size());
+		}
+		void Afterbirth()
+		{
+			if (g.phase != 2) return;
+			g.phase = 3;
+			g.t = 0;
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			P3   at, out;
+			if (!Canal(pc, at, out)) return;
+			g.placenta = Make("placenta");
+			g.placentaPos = at;
+			Spill(2, 45, 70.0f);
+			Spill(1, 20, 50.0f);
+			Womb::Push("後産", "胎盤が、ずるりと押し出された", Womb::Col(230, 120, 140, 1.0f));
+		}
+		void Cut()
+		{
+			if (g.phase != 3 && g.phase != 2) return;
+			g.phase = 4;
+			g.t = 0;
+			// the cord is cut a hand's width from the child: the piece on its side stays, the rest goes slack
+			const std::size_t n = g.cord.p.size();
+			if (n > 4) {
+				Rope stub;
+				stub.kind = 9;
+				stub.rest = g.cord.rest;
+				stub.pinB = true;
+				for (std::size_t i = n - 3; i < n; ++i) stub.p.push_back(g.cord.p[i]), stub.q.push_back(g.cord.q[i]);
+				for (std::size_t i = n - 3; i + 1 < n; ++i) stub.seg.push_back(g.cord.seg[i]);
+				g.cord.seg.resize(n - 3);
+				g.cord.p.resize(n - 2);
+				g.cord.q.resize(n - 2);
+				g.cord.pinB = false;
+				g.strands.push_back(std::move(stub));  // kept as a rope pinned to the navel only
+				g.strands.back().pinA = false;
+			}
+			Womb::Push("へその緒を切った", "小さな体が、はじめてひとりになった", Womb::Col(255, 220, 160, 1.0f));
+			Spill(2, 8, 20.0f);
+		}
+		void Tick()
+		{
+			static float s_last = 0.0f;
+			const float  now = RealSeconds();
+			float        dt = s_last > 0.0f ? now - s_last : 0.05f;
+			s_last = now;
+			if (!g.phase) return;
+			if (auto ui = RE::UI::GetSingleton(); ui && ui->GameIsPaused()) return;
+			dt = std::clamp(dt, 0.001f, 0.05f);
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc || !Box()) { Clear(); return; }
+			g.t += dt;
+			g.total += dt;
+			P3 at, out;
+			const bool canal = Canal(pc, at, out);
+			// the flow over time
+			if (g.phase == 1) {
+				if (g.t < 2.5f) Spill(0, 6, 140.0f), (static_cast<int>(g.t * 10) % 5 == 0 ? Strand(0) : void());
+				else if ((g.drip -= dt) <= 0) g.drip = Rnd(0.3f, 1.2f), Spill(0, 1, 15.0f), (Rnd(0, 1) < 0.25f ? Strand(0) : void());
+				if (g.t > 90.0f) g.phase = 5, g.t = 0;  // a long wait: the waters stop
+			} else if (g.phase == 2) {
+				if ((g.drip -= dt) <= 0) g.drip = Rnd(0.2f, 0.7f), Spill(Rnd(0, 1) < 0.6f ? 1 : 2, 1, 12.0f), (Rnd(0, 1) < 0.2f ? Strand(1) : void());
+				if (g.t > 25.0f) Afterbirth();
+			} else if (g.phase == 3) {
+				// the afterbirth slides out and down onto the floor
+				const float k = std::clamp(g.t / 2.5f, 0.0f, 1.0f);
+				P3          dest = at + out * 10.0f;
+				dest.z = g.floorZ + 1.3f;
+				const P3 pos = (canal ? at : g.placentaPos) * (1 - k) + dest * k;
+				g.placentaPos = pos;
+				Place(g.placenta.get(), pos, Look(P3{ 0, 0, 1 }), 0.25f + 0.75f * k);
+				if ((g.drip -= dt) <= 0) g.drip = Rnd(0.3f, 0.9f), Spill(2, 1, 10.0f);
+				if (g.t > 14.0f) Cut();
+			} else if (g.phase == 4) {
+				if (g.t > 30.0f) g.phase = 5, g.t = 0;
+			} else if (g.phase == 5) {
+				g.fade = 1.0f - std::clamp(g.t / 6.0f, 0.0f, 1.0f);
+				if (g.fade <= 0.0f) { Clear(); return; }
+			}
+			// the cord
+			if (!g.cord.p.empty()) {
+				const P3  nav = g.babyPos + g.babyRot * Navel(g.kind);
+				const P3* a = g.phase == 3 || g.phase == 4 ? &g.placentaPos : (canal ? &at : nullptr);
+				Ropes(g.cord, dt, a, g.cord.pinB ? &nav : nullptr);
+			}
+			// strings of fluid: they stretch under their bead and let it go
+			for (auto& r : g.strands) {
+				if (r.kind == 9) {  // the cord's stub on the child
+					const P3 nav = g.babyPos + g.babyRot * Navel(g.kind);
+					std::reverse(r.p.begin(), r.p.end()), std::reverse(r.q.begin(), r.q.end());
+					Ropes(r, dt, &nav, nullptr);
+					std::reverse(r.p.begin(), r.p.end()), std::reverse(r.q.begin(), r.q.end());
+					continue;
+				}
+				r.rest = std::min(2.2f, r.rest + dt * 0.9f);
+				Ropes(r, dt, canal ? &at : nullptr, nullptr);
+				r.grow += dt;
+			}
+			for (auto it = g.strands.begin(); it != g.strands.end();) {
+				if (it->kind != 9 && (it->grow > Rnd(1.5f, 3.5f) || it->p.back().z <= g.floorZ + 0.6f)) {
+					Piece d;  // the bead falls
+					static const char* kDrop[] = { "drop_amnio", "drop_mix", "drop_blood" };
+					d.node = Make(kDrop[it->kind]);
+					d.pos = it->p.back();
+					d.vel = (it->p.back() - it->q.back()) * 30.0f;
+					d.size = 0.5f;
+					d.kind = it->kind;
+					if (d.node) g.drops.push_back(d);
+					for (auto& s : it->seg) Drop(s);
+					it = g.strands.erase(it);
+				} else ++it;
+			}
+			// drops fall, splash and feed the pools
+			for (auto it = g.drops.begin(); it != g.drops.end();) {
+				auto& d = *it;
+				d.vel.z -= 686.0f * dt;
+				d.vel = d.vel * (1.0f - 0.6f * dt);
+				d.pos += d.vel * dt;
+				d.life += dt;
+				if (d.pos.z <= g.floorZ + 0.15f || d.life > d.max) {
+					if (auto p = PoolAt(d.kind, d.pos)) {
+						p->target = std::min(d.kind == 0 ? 34.0f : d.kind == 1 ? 26.0f : 18.0f, p->target + d.size * (d.kind == 2 ? 0.5f : 0.7f));
+						// the pool creeps toward where it is fed
+						p->pos.x += (d.pos.x - p->pos.x) * 0.02f, p->pos.y += (d.pos.y - p->pos.y) * 0.02f;
+					}
+					Drop(d.node);
+					it = g.drops.erase(it);
+					continue;
+				}
+				Place(d.node.get(), d.pos, Look(P3{ 0, 0, 0 } - d.vel), d.size * std::clamp(1.0f + d.vel.Length() / 400.0f, 1.0f, 1.8f) * g.fade);
+				++it;
+			}
+			for (auto& p : g.pools) {
+				p.r += (p.target - p.r) * std::min(1.0f, dt * 0.8f);
+				RE::NiMatrix3 m;
+				m.entry[0][0] = std::cos(p.yaw), m.entry[0][1] = -std::sin(p.yaw), m.entry[1][0] = std::sin(p.yaw), m.entry[1][1] = std::cos(p.yaw), m.entry[2][2] = 1;
+				Place(p.node.get(), p.pos, m, p.r * (g.phase == 5 ? g.fade : 1.0f));
+			}
+			if (g.baby) Place(g.baby.get(), g.babyPos, g.babyRot, g.phase == 5 ? std::max(0.01f, g.fade) : 1.0f);
+			if (g.phase == 5) {
+				for (auto& s : g.cord.seg) if (s) s->local.scale *= g.fade;
+				if (g.placenta) g.placenta->local.scale *= g.fade;
+			}
+			RE::NiUpdateData ud;
+			g.box->Update(ud);
+		}
+		// from the womb's state: the waters break in the last hours, the child comes when the state turns
+		void OnWomb(int a_st, float a_daysIn, const std::string& a_kind)
+		{
+			if (a_st == 7) {
+				g.kind = a_kind.empty() ? g.kind : a_kind;
+				Preload(g.kind);
+				if (!g.broke && a_daysIn > Womb::Length(7) - 0.08f) WaterBreak();  // about two hours before
+			} else if (a_st < 5) {
+				g.broke = false;
+			}
+		}
+	}
+
 	void UpdateFetus()
 	{
 		auto pc = RE::PlayerCharacter::GetSingleton();
@@ -6806,6 +7266,7 @@ namespace
 			dadRace = Womb::g_data.fatherRace;
 		}
 		std::string want;
+		Birth::OnWomb(st, daysIn, st >= 5 && st <= 7 ? FetusVariant(look, dadId, dadRace, pc) : std::string());
 		if (g_settings.fetusModel && st >= 5 && st <= 7) {
 			const int step = st == 5 ? (daysIn < Womb::Length(5) * 0.5f ? 1 : 2) : 3;
 			{
@@ -16584,7 +17045,7 @@ namespace
 			std::thread([] {
 				for (;;) {
 					std::this_thread::sleep_for(50ms);
-					SKSE::GetTaskInterface()->AddTask([] { Cutin::Poll(); FetusPose(); Shime::Tick(0.05f); Sfx::Update(0.05f); });
+					SKSE::GetTaskInterface()->AddTask([] { Cutin::Poll(); FetusPose(); Birth::Tick(); Shime::Tick(0.05f); Sfx::Update(0.05f); });
 				}
 			}).detach();
 			BuildSlots();
