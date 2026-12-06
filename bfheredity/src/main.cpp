@@ -1725,6 +1725,7 @@ namespace
 	namespace Oil { void Open(); int Mask(); void Tick(); void Init(); void Load(); void Touch(RE::Actor* a_him, std::uint32_t a_act, std::uint32_t& a_told, bool a_bare); }
 	namespace Offer { void Init(); bool Key(std::uint32_t a_code); void OpenFor(RE::FormID a_who); }
 	namespace SpTitle { void Tick(); void Load(); }
+	namespace Kept { void OnRaw(RE::FormID a); void OnInside(RE::FormID a, bool a_anal); void OnSceneEnd(RE::FormID a); void Offer(RE::FormID a); bool IsHim(RE::FormID a); bool PunishNow(); void Tick(); void Load(); void Init(); std::vector<std::string> Cert(RE::FormID a_man, const std::string& a_her); std::string Title(); }
 	void SureConceive(RE::FormID a_who, const char* a_why);
 	float g_virOverride = -1.0f;  // OCum's stored share for the next GiveDnaBF (-1 = ask Beeing Female)
 	bool  g_dnaToPlayer = false;  // the next GiveDnaBF puts the bottle straight into her bag (condom contents)
@@ -8596,6 +8597,7 @@ namespace
 			const bool anal = (f & kAnal) && !(f & kVag);
 			g_insideKind = anal ? 2 : 1;
 			Bare::Finish(a_who, anal);  // 0.18.54
+			Kept::OnInside(a_who, anal);
 			if (!anal && g_spankRawWho.load()) {  // 0.18.54: the title counts only his seed from that very scene
 				if (g_sceneNo.load() == g_spankScene && a_who == g_spankRawWho.load()) g_spankSeeded = true;
 				else g_spankRawWho = 0, g_spankSeeded = false;  // a later seed: no longer that night's child
@@ -10383,6 +10385,7 @@ namespace
 			{
 				static int s_n = 0;
 				if (++s_n % 10 == 0) SpTitle::Tick();
+				if (s_n % 5 == 0) Kept::Tick();
 			}
 			Lact::Tick();
 			Bite::Tick();
@@ -13305,6 +13308,7 @@ namespace
 				static const char* k[] = { "紅桃の小娘", "打たれ咲きの孕み娘", "孕み尻の姫君" };
 				v.push_back({ k[sb >= 5 ? 2 : sb >= 3 ? 1 : 0], 100, sb >= 5 ? 2 : sb >= 3 ? 1 : 0 });
 			}
+			if (auto kt = Kept::Title(); !kt.empty()) v.push_back({ kt, 90, -1 });
 			const auto& r = Body::g_rec;
 			auto tier = [&](int n, int a, int b, int c) { return n >= c ? 2 : n >= b ? 1 : n >= a ? 0 : -1; };
 			if (int t = tier(r.spanked, 20, 100, 300); t >= 0) {
@@ -15023,6 +15027,7 @@ namespace
 							top.push_back(std::format("生のまま受け入れたこと{}回（最後は{}）。", raw, Chron::DateOf(last)));
 						}
 						for (auto& d : Persona::Diary(ps, raw, !m.kids.empty() || m.carrying, me)) top.push_back(d);
+						if (auto cert = Kept::Cert(m.id, me); !cert.empty()) top = cert;  // 0.18.54: the 身請け証文 takes the place
 						rec.insert(rec.begin(), top.begin(), top.end());
 					}
 					for (std::size_t i = 0; i < rec.size() && i < 5; ++i) T(978, 904 + i * 46.0f, 22, INK, rec[i]);
@@ -16638,6 +16643,7 @@ namespace
 						s_gen = a_gen, s_who = him->GetFormID();
 						const bool first = Chron::Count(him->GetFormID(), Chron::kRaw) == 0;
 						Chron::Add(him->GetFormID(), Chron::kRaw);
+						Kept::OnRaw(him->GetFormID());
 						Bare::Enter(him, first);
 					}
 					Bare::During(him);
@@ -16665,9 +16671,9 @@ namespace
 					Notify(std::string(him->GetDisplayFullName() ? him->GetDisplayFullName() : "彼") + "「……わかった。このままでいい」");
 				}
 				g_watched += 2.0f;
-				if (g_settings.autoSpank && g_watched >= g_nextSpank && (act & (Stud::kVag | Stud::kAnal | Stud::kThigh))) {  // 0.18.54: he spanks her
+				if ((g_settings.autoSpank || Kept::PunishNow()) && g_watched >= g_nextSpank && (act & (Stud::kVag | Stud::kAnal | Stud::kThigh))) {  // 0.18.54: he spanks her
 					static std::mt19937 srng{ std::random_device{}() };
-					g_nextSpank = g_watched + static_cast<float>(4 + srng() % 7);
+					g_nextSpank = g_watched + (Kept::PunishNow() ? static_cast<float>(2 + srng() % 3) : static_cast<float>(4 + srng() % 7));
 					++g_slaps;
 					auto pc = RE::PlayerCharacter::GetSingleton();
 					Spank::Hit(Spank::kButt, 0.09f);
@@ -16871,6 +16877,11 @@ namespace
 		void End()
 		{
 			Rear::g_scene = false;
+			if (!g_men.empty()) {  // 0.18.54: 身請け - his nights counted; or his offer
+				const RE::FormID hid = g_men.front();
+				if (Kept::IsHim(hid)) Kept::OnSceneEnd(hid);
+				else Later(8.0f, [hid] { Kept::Offer(hid); });
+			}
 			if (!g_men.empty()) {  // 0.18.53: his portrait for the book, the first time
 				const RE::FormID hid = g_men.front();
 				if (!std::filesystem::exists(Book::ManFace(hid)))
@@ -17765,6 +17776,278 @@ namespace
 		}
 	}
 
+
+	// ------------------------------------------------------------------ 0.18.54: 身請け - a middle-aged or old man buys her for his nights
+	// He offers gold after they have been bare together a few times. Then every night she is called to his bed; she goes and is
+	// taken there. A night she skips, he takes back: the next time she comes near him, he spanks her while he breeds her - on his
+	// own, no asking. Everything is counted for the 身請け証文 in her book. When he dies, the contract is undone.
+	namespace Kept
+	{
+		struct S
+		{
+			RE::FormID him = 0;
+			float      since = 0, ended = -1, price = 0;
+			int        nights = 0, raw = 0, front = 0, back = 0, skipped = 0, punished = 0;
+			int        callNight = -1, attended = -1, lastPaid = -1, declines = 0;
+			float      offeredAt = -100;
+			bool       punish = false;
+		};
+		S                  g;
+		std::atomic<bool>* g_win = nullptr;
+		std::atomic<RE::FormID> g_offerTo{ 0 };
+		std::atomic<int>   g_offerPrice{ 0 };
+		bool               g_punishNow = false;  // the scene on now is his punishment
+		int                g_sel = 0;
+		const char* kKeys[] = { "Him", "Since", "Ended", "Price", "Nights", "Raw", "Front", "Back", "Skipped", "Punished", "CallNight", "Attended", "LastPaid", "Declines", "OfferedAt", "Punish" };
+		RE::TESForm* Pc() { return RE::PlayerCharacter::GetSingleton(); }
+		void Save()
+		{
+			const float v[] = { static_cast<float>(g.him), g.since, g.ended, g.price, float(g.nights), float(g.raw), float(g.front), float(g.back), float(g.skipped), float(g.punished),
+				float(g.callNight), float(g.attended), float(g.lastPaid), float(g.declines), g.offeredAt, g.punish ? 1.0f : 0.0f };
+			for (int i = 0; i < 16; ++i) {
+				if (i == 0) CallStatic("StorageUtil", "SetFormValue", nullptr, Pc(), std::string("BFH.Kept.Him"), static_cast<RE::TESForm*>(g.him ? RE::TESForm::LookupByID(g.him) : nullptr));
+				else CallStatic("StorageUtil", "SetFloatValue", nullptr, Pc(), std::string("BFH.Kept.") + kKeys[i], v[i]);
+			}
+		}
+		void Load()
+		{
+			g = S{};
+			CallStatic("StorageUtil", "GetFormValue", [](const RE::BSScript::Variable& v) { auto f = AsForm(v); g.him = f ? f->GetFormID() : 0; }, Pc(), std::string("BFH.Kept.Him"), static_cast<RE::TESForm*>(nullptr));
+			for (int i = 1; i < 16; ++i) {
+				CallStatic("StorageUtil", "GetFloatValue", [i](const RE::BSScript::Variable& v) {
+					const float x = v.IsFloat() ? v.GetFloat() : 0.0f;
+					switch (i) {
+					case 1: g.since = x; break;
+					case 2: g.ended = x; break;
+					case 3: g.price = x; break;
+					case 4: g.nights = int(x); break;
+					case 5: g.raw = int(x); break;
+					case 6: g.front = int(x); break;
+					case 7: g.back = int(x); break;
+					case 8: g.skipped = int(x); break;
+					case 9: g.punished = int(x); break;
+					case 10: g.callNight = int(x); break;
+					case 11: g.attended = int(x); break;
+					case 12: g.lastPaid = int(x); break;
+					case 13: g.declines = int(x); break;
+					case 14: g.offeredAt = x; break;
+					case 15: g.punish = x > 0.5f; break;
+					}
+				}, Pc(), std::string("BFH.Kept.") + kKeys[i], i == 2 ? -1.0f : i == 10 || i == 11 || i == 12 ? -1.0f : i == 14 ? -100.0f : 0.0f);
+			}
+		}
+		bool Active() { return g.him && g.ended < 0.0f; }
+		bool IsHim(RE::FormID a) { return Active() && a == g.him; }
+		int  NightId() { return static_cast<int>(std::floor(DaysNow() - 0.25)); }
+		float Hour() { auto c = RE::Calendar::GetSingleton(); return c ? c->GetHour() : 12.0f; }
+		bool Night() { const float h = Hour(); return h >= 20.0f || h < 5.0f; }
+		std::string Name() { auto a = RE::TESForm::LookupByID<RE::Actor>(g.him); return a && a->GetDisplayFullName() ? a->GetDisplayFullName() : "彼"; }
+		void Start(bool a_punish)
+		{
+			auto him = RE::TESForm::LookupByID<RE::Actor>(g.him);
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!him || !pc || !Ladies::g_men.empty()) return;
+			const auto p = Persona::Of(g.him);
+			static std::mt19937 rng{ std::random_device{}() };
+			const float backCh = 0.2f + std::clamp(Body::g_rec.sensHip / 200.0f, 0.0f, 0.3f) + (a_punish ? 0.25f : 0.0f);
+			const bool back = Rear::Belt() == 1 || (Rear::Belt() == 0 && std::uniform_real_distribution<float>(0, 1)(rng) < backCh);
+			g_punishNow = a_punish;
+			Body::g_rawWho = g.him;  // his bed: no rubber
+			const std::string n = Name();
+			if (a_punish) {
+				Notify(n + "「……昨夜は、どこにいた？　……尻を出せ」");
+				Later(2.0f, [n] { Notify(n + "「待たせた分、叩きながらたっぷり注いでやる」"); });
+				Blush(40.0f);
+			} else if (back) {
+				Notify(n + (p.age == 3 ? "「ほっほ……今夜はこっちじゃ。こっちの穴も、すっかりわしに慣れたのう」" : "「今夜はこっちだ。……ほら、力を抜け。毎晩ほぐしてやってるだろう」"));
+			} else {
+				Notify(n + (p.age == 3 ? "「ほっほ……若い胎は、今夜もよう吸い付く。わしの種を一滴残らず飲め」" : "「ほら、自分で開け。……毎晩これだ、すっかり俺の形になったな」"));
+			}
+			Escalate::Warp({ him, pc }, back ? "analsex" : "vaginalsex", true, g.him);
+			Log("kept: night with {:08X} ({}{})", g.him, back ? "behind" : "front", a_punish ? ", punishment" : "");
+		}
+		// ---- hooks
+		void OnRaw(RE::FormID a) { if (IsHim(a)) ++g.raw, Save(); }
+		void OnInside(RE::FormID a, bool a_anal)
+		{
+			if (!IsHim(a)) return;
+			(a_anal ? g.back : g.front)++;
+			Later(3.0f, [a_anal] {
+				Notify(a_anal ? "……後ろの奥に、どくどくって……熱いのが、お腹の中まで……" : "……どくどく、奥に……今夜も、たっぷり……溢れて、シーツまで……");
+			});
+			Save();
+		}
+		void OnSceneEnd(RE::FormID a)
+		{
+			if (!IsHim(a)) return;
+			const int nid = NightId();
+			if (g_punishNow) {
+				g_punishNow = false;
+				g.punish = false;
+				++g.punished;
+				Later(4.0f, [n = Name()] { Notify(n + "「……次にすっぽかしたら、もっと赤くしてやる」"); });
+			}
+			if (Night() && g.attended != nid) {
+				g.attended = nid;
+				++g.nights;
+				Later(6.0f, [] { Notify("……もう、この人の寝床の匂いで眠くなる……"); });
+			}
+			Save();
+		}
+		bool PunishNow() { return g_punishNow; }
+		// ---- the offer (after a scene with a man old enough)
+		void Offer(RE::FormID a)
+		{
+			if (Active() || !g_win) return;
+			const auto p = Persona::Of(a);
+			if (p.age < 2 || Chron::Count(a, Chron::kRaw) < 3) return;
+			if (DaysNow() - g.offeredAt < 3.0f) return;
+			auto him = RE::TESForm::LookupByID<RE::Actor>(a);
+			if (!him || him->IsDead()) return;
+			g.offeredAt = DaysNow();
+			const int price = (1500 + static_cast<int>(him->GetLevel()) * 80) * (10 + g.declines * 5) / 10;
+			g_offerTo = a;
+			g_offerPrice = price;
+			Save();
+			const std::string n = him->GetDisplayFullName() ? him->GetDisplayFullName() : "彼";
+			Notify(n + (p.age == 3 ? "「……わしの蓄えをやろう。その代わり、残りの夜は全部わしにくれ」" : "「……金はいくらでも出す。お前を身請けしたい。今日から、俺のものになれ」"));
+			Later(1.5f, [] { if (g_win) g_win->store(true); });
+		}
+		void Accept()
+		{
+			const RE::FormID a = g_offerTo.exchange(0);
+			if (!a) return;
+			const int price = g_offerPrice.load();
+			g = S{ .him = a, .since = static_cast<float>(DaysNow()), .ended = -1.0f, .price = static_cast<float>(price) };
+			g.offeredAt = static_cast<float>(DaysNow());
+			Gold(price);
+			Blush(40.0f);
+			Notify(std::format("……{}ゴールドで、身請けされた。今日から、夜は全部……{}のもの", price, Name()));
+			Womb::Push(std::format("♥ 身請け ― {}の女 ♥", Name()).c_str(), "毎晩、お呼びがかかる。行かなければ、叩かれながら種付けされる", Womb::Col(255, 190, 120, 1.0f));
+			Save();
+		}
+		void Decline()
+		{
+			g_offerTo = 0;
+			++g.declines;
+			Notify("「……少し、考えさせて」");
+			Save();
+		}
+		// ---- every few seconds
+		void Tick()
+		{
+			if (!Active()) return;
+			auto him = RE::TESForm::LookupByID<RE::Actor>(g.him);
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc) return;
+			if (!him || him->IsDead()) {  // his death undoes it
+				g.ended = static_cast<float>(DaysNow());
+				Save();
+				Womb::Push("身請けの契約が解けた", std::format("{}の死をもって。胎の奥には、なお彼の種の名残が熱を持つ", Name()).c_str(), Womb::Col(200, 170, 190, 1.0f));
+				Log("kept: ended ({:08X} died)", g.him);
+				return;
+			}
+			const int nid = NightId();
+			// morning: was she there last night? her allowance
+			if (g.callNight >= 0 && nid > g.callNight && g.attended != g.callNight && !g.punish) {
+				g.punish = true;
+				++g.skipped;
+				Notify("……昨夜、行かなかった。……次に会ったら、きっと……");
+				Save();
+			}
+			if (g.lastPaid != nid && Hour() >= 6.0f && Hour() < 12.0f) {
+				g.lastPaid = nid;
+				Gold(60 + static_cast<int>(him->GetLevel()) * 2);
+				Save();
+			}
+			// evening: the call
+			if (Hour() >= 20.0f && g.callNight != nid) {
+				g.callNight = nid;
+				Save();
+				Notify(std::format("……今夜も、{}からお呼びがかかった。脚の間が、もう勝手に濡れている", Name()));
+			}
+			// near him: his bed at night, or his punishment at any hour - he starts it himself
+			if (!Ladies::g_men.empty() || pc->IsInCombat() || RE::UI::GetSingleton()->GameIsPaused()) return;
+			if (him->GetPosition().GetDistance(pc->GetPosition()) > 260.0f) return;
+			static float s_next = 0.0f;
+			if (RealSeconds() < s_next) return;
+			if (g.punish) {
+				s_next = RealSeconds() + 60.0f;
+				Start(true);
+			} else if (Night() && g.callNight == nid && g.attended != nid) {
+				s_next = RealSeconds() + 60.0f;
+				Start(false);
+			}
+		}
+		// ---- the certificate in her book (his page)
+		std::vector<std::string> Cert(RE::FormID a_man, const std::string& a_her)
+		{
+			std::vector<std::string> r;
+			if (g.him != a_man) return r;
+			int kids = 0, other = 0;
+			for (auto& e : Chron::g_ev) {
+				if (e.type != Chron::kConceive || e.day < g.since || (g.ended >= 0 && e.day > g.ended)) continue;
+				(e.man == a_man ? kids : other)++;
+			}
+			const auto p = Persona::Of(a_man);
+			r.push_back(std::format("{}、{}ゴールドで身請けされ、{}夜その寝床に脚を開いた。", a_her, static_cast<int>(g.price), g.nights));
+			r.push_back(std::format("膜を隔てず受け入れること{}度。{}男の種を、奥へ注がれること{}度。", g.raw, Persona::AgeWord(p.age), g.front));
+			if (g.back) r.push_back(std::format("後ろの穴に種を溜め込まれること{}度。", g.back));
+			if (g.skipped) r.push_back(std::format("すっぽかした夜{}度。その度、尻を打たれながら種付けされた。", g.skipped));
+			if (kids || other) r.push_back(std::format("宿した子{}人{}。", kids, other ? std::format("（ほかに不義の子{}人）", other) : std::string()));
+			if (g.ended >= 0) r.push_back(std::format("{}の死をもって、この身請けは解かれる。", Name()));
+			return r;
+		}
+		std::string Title()
+		{
+			if (!g.him) return {};
+			return Active() ? Name() + "の身請け娘" : std::string("身請けされた過去を持つ娘");
+		}
+		// ---- the offer window
+		void __stdcall Render()
+		{
+			const auto vp = KKMenu::MainViewportSize();
+			if (vp.x <= 0) return;
+			const float s = vp.y / 1080.0f, w = 520.0f * s, rowH = 40.0f * s, head = 96.0f * s, h = head + rowH * 2 + 16.0f * s;
+			const KKMenu::ImVec2 pos{ vp.x * 0.5f - w * 0.5f, vp.y * 0.5f - h * 0.5f };
+			KKMenu::SetNextWindowPos(pos);
+			KKMenu::SetNextWindowSize(KKMenu::ImVec2{ w, h });
+			if (!KKMenu::BeginFlags("##BFH_Kept", 431)) { KKMenu::End(); return; }
+			auto dl = KKMenu::WindowDrawList();
+			const auto mouse = KKMenu::MousePos();
+			const bool click = KKMenu::MouseClicked();
+			KKMenu::AddRectFilled(dl, pos, KKMenu::ImVec2{ pos.x + w, pos.y + h }, Womb::Col(30, 8, 22, 0.94f));
+			KKMenu::AddRect(dl, pos, KKMenu::ImVec2{ pos.x + w, pos.y + h }, Womb::Col(230, 180, 90, 0.95f), 2.0f * s);
+			SharpText(dl, KKMenu::ImVec2{ pos.x + 18.0f * s, pos.y + 14.0f * s }, 24.0f * s, Womb::Col(255, 215, 150, 1.0f), "♥ 身請けの申し出");
+			SharpText(dl, KKMenu::ImVec2{ pos.x + 18.0f * s, pos.y + 54.0f * s }, 19.0f * s, Womb::Col(255, 235, 240, 1.0f), std::format("身請け金 {} ゴールド ― 毎晩、彼の寝床へ", g_offerPrice.load()));
+			static const char* kRow[] = { "「……はい。今夜から、あなたの女に」", "「……少し、考えさせて」" };
+			if (KKMenu::KeyPressed(516) || KKMenu::KeyPressed(515)) g_sel ^= 1;
+			int chosen = -1;
+			for (int r = 0; r < 2; ++r) {
+				const float y = pos.y + head + rowH * r;
+				const bool  hov = mouse.x >= pos.x && mouse.x <= pos.x + w && mouse.y >= y && mouse.y < y + rowH;
+				if (hov) g_sel = r;
+				if (r == g_sel) KKMenu::AddRectFilled(dl, KKMenu::ImVec2{ pos.x + 6.0f * s, y + 2.0f * s }, KKMenu::ImVec2{ pos.x + w - 6.0f * s, y + rowH - 2.0f * s }, Womb::Col(200, 120, 60, 0.85f));
+				SharpText(dl, KKMenu::ImVec2{ pos.x + 22.0f * s, y + 8.0f * s }, 21.0f * s, Womb::Col(255, 245, 250, 1.0f), kRow[r]);
+				if (hov && click) chosen = r;
+			}
+			if (KKMenu::KeyPressed(525) || KKMenu::KeyPressed(615)) chosen = g_sel;
+			if (KKMenu::KeyPressed(526)) chosen = 1;
+			KKMenu::End();
+			if (chosen >= 0) {
+				if (g_win) g_win->store(false);
+				SKSE::GetTaskInterface()->AddTask([chosen] { if (chosen == 0) Accept(); else Decline(); });
+			}
+		}
+		void Init()
+		{
+			if (KKMenu::Installed()) {
+				g_win = KKMenu::AddWindow(Render);
+				if (g_win) g_win->store(false);
+			}
+		}
+	}
+
 	void QuickPickRear() { Quick::Pick(8); }
 	void QuickPickIdx(int a_i) { Quick::Pick(a_i); }  // 0.18.53: her belt steers him  // 0.18.53: the plug is out, he takes her from behind
 
@@ -18444,6 +18727,7 @@ namespace
 				Rear::Init();
 				Oil::Init();
 				Offer::Init();
+				Kept::Init();
 				Self::Init();
 				Kin::Init();
 				Labor::Init();
@@ -18509,6 +18793,7 @@ namespace
 				Spank::Load();
 				Oil::Load();
 				SpTitle::Load();
+				Kept::Load();
 				Shelf::Load();
 				Lact::Load();
 				LoadSettings(false);
