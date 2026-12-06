@@ -77,6 +77,7 @@ namespace
 		float         condomFreshDays = 0.5f;   // a used condom kept without a vial dries out after this many days
 		float         potionVial = 0.5f;        // chance a drunk potion leaves its empty vial behind
 		float         lactHours = 24.0f;        // 0.18.24: how long one injection keeps her milk flowing (not with child)
+		std::uint32_t photoShoot = 28, photoCancel = 14, photoPose = 199, photoBigger = 201, photoSmaller = 209, photoShoot2 = 258;  // 0.18.46: photo mode keys (MCM)
 		std::uint32_t bookKey = 0;              // 0.18.43: 血統の書
 		std::uint32_t shelfKey = 0;             // 0.18.42: 種の標本棚・乳の棚
 		std::uint32_t previewKey = 0;           // 0.18.32: optional key: aim at an NPC and press for a try-on child (0 = MCM only)
@@ -218,6 +219,18 @@ namespace
 				g_settings.sweatAmount = static_cast<float>(std::atof(val.c_str()));
 			} else if (key == "bsweatbridge") {
 				g_settings.sweatBridge = b();
+			} else if (key == "iphotoshoot") {
+				g_settings.photoShoot = static_cast<std::uint32_t>(std::strtoul(val.c_str(), nullptr, 0));
+			} else if (key == "iphotoshoot2") {
+				g_settings.photoShoot2 = static_cast<std::uint32_t>(std::strtoul(val.c_str(), nullptr, 0));
+			} else if (key == "iphotocancel") {
+				g_settings.photoCancel = static_cast<std::uint32_t>(std::strtoul(val.c_str(), nullptr, 0));
+			} else if (key == "iphotopose") {
+				g_settings.photoPose = static_cast<std::uint32_t>(std::strtoul(val.c_str(), nullptr, 0));
+			} else if (key == "iphotobigger") {
+				g_settings.photoBigger = static_cast<std::uint32_t>(std::strtoul(val.c_str(), nullptr, 0));
+			} else if (key == "iphotosmaller") {
+				g_settings.photoSmaller = static_cast<std::uint32_t>(std::strtoul(val.c_str(), nullptr, 0));
 			} else if (key == "ibookkey") {
 				g_settings.bookKey = static_cast<std::uint32_t>(std::strtoul(val.c_str(), nullptr, 0));
 			} else if (key == "ishelfkey") {
@@ -1061,6 +1074,9 @@ namespace
 		{
 			for (auto e = a_event ? *a_event : nullptr; e; e = e->next) {
 				auto b = e->AsButtonEvent();
+				if (b && b->IsDown() && b->GetDevice() == RE::INPUT_DEVICE::kMouse && PhotoKey(256 + b->GetIDCode())) {  // 0.18.46: mouse buttons too (MCM numbers them 256+)
+					continue;
+				}
 				if (!b || b->GetDevice() != RE::INPUT_DEVICE::kKeyboard || !b->IsDown()) {
 					continue;
 				}
@@ -13471,29 +13487,50 @@ namespace
 		}
 		bool Key(std::uint32_t a_code)
 		{
-			if (!g_on) return false;
-			switch (a_code) {
-			case 28:  // Enter: take it
-			case 156: {
+			if (!g_on || a_code == 0) return false;
+			const auto& st = g_settings;
+			if (a_code == st.photoShoot || a_code == st.photoShoot2 || (a_code == 156 && st.photoShoot == 28)) {  // take it
 				const auto r = Rect();
 				QueueSnap(Path(), r[0], r[1], r[2], r[3]);
 				SKSE::GetTaskInterface()->AddTask([] { Later(0.4f, [] { End(true); }); });
 				return true;
 			}
-			case 14:  // Backspace: give up
+			if (a_code == st.photoCancel) {
 				SKSE::GetTaskInterface()->AddTask([] { End(false); });
 				return true;
-			case 26:  // [ smaller
+			}
+			if (a_code == st.photoSmaller) {
 				g_size = std::max(0.2f, g_size - 0.05f);
 				return true;
-			case 27:  // ] larger
+			}
+			if (a_code == st.photoBigger) {
 				g_size = std::min(1.0f, g_size + 0.05f);
 				return true;
-			case 199:  // Home: the next pose
+			}
+			if (a_code == st.photoPose) {
 				SKSE::GetTaskInterface()->AddTask([] { Pose((g_pose + 1) % 3); });
 				return true;
-			default:
-				return false;
+			}
+			return false;
+		}
+		std::string KeyName(std::uint32_t c)
+		{
+			switch (c) {
+			case 28: return "Enter";
+			case 14: return "Backspace";
+			case 199: return "Home";
+			case 207: return "End";
+			case 201: return "PageUp";
+			case 209: return "PageDown";
+			case 210: return "Insert";
+			case 211: return "Delete";
+			case 256: return "左クリック";
+			case 257: return "右クリック";
+			case 258: return "ホイール押し込み";
+			case 259: return "マウス4";
+			case 260: return "マウス5";
+			case 0: return "なし";
+			default: return std::format("キー{}", c);
 			}
 		}
 		inline void __stdcall Hud()
@@ -13518,7 +13555,10 @@ namespace
 			}
 			static const char* kWhat[] = { "立ち絵", "顔", "奥の宮", "紅の唇", "双丘", "秘め花", "秘め蕾", "茂み" };
 			const std::string l1 = std::format("♥ 撮影：{}　　ポーズ：{}", kWhat[std::clamp(g_kind, 0, 7)], kPose[g_pose]);
-			const char*       l2 = "マウス：向き　ホイール：距離　歩いて位置合わせ　［ ］：枠の大きさ　Home：ポーズを変える　Enter：撮る　Backspace：やめる";
+			const auto&       st = g_settings;
+			const std::string l2s = std::format("マウス：向き　ホイール：距離　歩いて位置合わせ　{}／{}：枠の大小　{}：ポーズ　{}・{}：撮る　{}：やめる（キーは MCM で変更できる）",
+				KeyName(st.photoBigger), KeyName(st.photoSmaller), KeyName(st.photoPose), KeyName(st.photoShoot), KeyName(st.photoShoot2), KeyName(st.photoCancel));
+			const char* l2 = l2s.c_str();
 			KKMenu::AddRectFilled(dl, KKMenu::ImVec2{ 0, vp.y - 78 * s }, KKMenu::ImVec2{ vp.x, vp.y }, Womb::Col(20, 6, 14, 0.8f));
 			KKMenu::AddText(dl, 20 * s, KKMenu::ImVec2{ 30 * s, vp.y - 70 * s }, Womb::Col(255, 210, 230, 1.0f), l1.c_str());
 			KKMenu::AddText(dl, 16 * s, KKMenu::ImVec2{ 30 * s, vp.y - 38 * s }, Womb::Col(255, 240, 245, 0.9f), l2);
