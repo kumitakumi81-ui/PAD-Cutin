@@ -12459,30 +12459,39 @@ namespace
 			// 0.18.50: her title, grown by what she has lived (shown after her race on both kinds of page)
 			// 0.18.50: her title. It grows slowly with what she has lived (experience, lovers, children) and takes its colour from
 			// what her body knows best, so two women seldom carry the same one. She stays a 小娘 for a long while.
+			// 0.18.50: her title. It grows slowly with what she has lived; each word has a few variants, picked by her name and
+			// the season (a new pick every 10 days), so the same woman keeps her title for a while and two women seldom match.
 			const std::string herTitle = [&]() -> std::string {
 				const auto& r = Body::g_rec;
 				const int kids = g_kidsTotal;
 				const int men = static_cast<int>(g_men.size());
 				const int xp = r.front * 3 + r.rear * 3 + r.lipsGave * 2 + r.sumata + r.climax + r.milked + r.spanked / 3;
+				std::uint32_t seed = 2166136261u;
+				for (const char* c = me.c_str(); *c; ++c) seed = (seed ^ static_cast<std::uint8_t>(*c)) * 16777619u;
+				if (auto cal = RE::Calendar::GetSingleton()) seed ^= static_cast<std::uint32_t>(cal->GetDaysPassed() / 10.0f) * 2654435761u;
+				auto V = [&](std::initializer_list<const char*> l, std::uint32_t salt) -> std::string {
+					const std::uint32_t h = (seed ^ (salt * 0x9E3779B9u)) * 2246822519u;
+					return *(l.begin() + (h >> 7) % l.size());
+				};
 				// what her body knows best (only once she has some experience)
 				std::string pre;
 				if (xp >= 140) {
 					int best = 0;
-					auto pick = [&](int v, int need, const char* w) { if (v >= need && v > best) { best = v; pre = w; } };
-					pick(r.lipsGave, 15, "唇自慢の");
-					pick(r.rear, 15, "裏口好きの");
-					pick(r.milked, 12, "乳の張った");
-					pick(r.spanked, 30, "叩かれたがりの");
-					pick(r.sumata, 15, "太もも上手の");
-					pick(static_cast<int>(r.sensBreast), 85, "胸の弱い");
-					pick(static_cast<int>(r.sensHip), 85, "腰の弱い");
-					pick(r.climax, 120, "果てやすい");
+					auto pick = [&](int v, int need, std::string w) { if (v >= need && v > best) { best = v; pre = std::move(w); } };
+					pick(r.lipsGave, 15, V({ "唇自慢の", "舌の巧い", "口づけ上手の" }, 1));
+					pick(r.rear, 15, V({ "裏口好きの", "後ろの好きな", "尻で誘う" }, 2));
+					pick(r.milked, 12, V({ "乳搾られの", "乳を捧げる", "乳の張った" }, 3));
+					pick(r.spanked, 30, V({ "叩かれたがりの", "お仕置き好きの", "赤い尻の" }, 4));
+					pick(r.sumata, 15, V({ "太もも上手の", "腿で挟む", "焦らし上手の" }, 5));
+					pick(static_cast<int>(r.sensBreast), 85, V({ "胸の弱い", "胸で鳴く", "先の敏い" }, 6));
+					pick(static_cast<int>(r.sensHip), 85, V({ "腰の弱い", "腰砕けの", "抱かれ上手の" }, 7));
+					pick(r.climax, 120, V({ "果てやすい", "すぐ蕩ける", "感じやすい" }, 8));
 				}
 				// her body (a grown woman's): what she carries now first, then what her figure and her life have made of it
 				std::string ripe;
 				{
 					float weight = 50.0f, height = 1.0f;
-					if (auto b = pc ? pc->GetActorBase() : nullptr) weight = b->weight, height = b->height;
+					if (auto bs = pc ? pc->GetActorBase() : nullptr) weight = bs->weight, height = bs->height;
 					float arousal = 0.0f;
 					{
 						std::scoped_lock l(Womb::g_lock);
@@ -12491,31 +12500,37 @@ namespace
 					auto av = pc ? pc->AsActorValueOwner() : nullptr;
 					const float fit = av ? std::max({ av->GetBaseActorValue(RE::ActorValue::kHeavyArmor), av->GetBaseActorValue(RE::ActorValue::kTwoHanded), av->GetBaseActorValue(RE::ActorValue::kOneHanded) }) : 0.0f;
 					const bool  milk = Lact::On() && Lact::Full() >= 0.6f;
-					if (Lact::Pregnant()) ripe = "身重の";
-					else if (arousal >= 85.0f) ripe = "火照った";
-					else if (milk && weight >= 60.0f) ripe = "乳の重い";
-					else if (kids >= 6) ripe = "産み熟れた";
-					else if (kids >= 3) ripe = "熟れた";
-					else if (weight >= 88.0f) ripe = "肉感的な";
-					else if (weight >= 72.0f) ripe = "豊満な";
-					else if (weight >= 55.0f && fit >= 60.0f) ripe = "肉付きのいい";
-					else if (fit >= 60.0f) ripe = "引き締まった";
-					else if (height >= 1.04f) ripe = "すらりとした";
-					else if (weight <= 15.0f) ripe = "華奢な";
-					else if (milk) ripe = "乳の重い";
+					if (Lact::Pregnant()) ripe = V({ "身重の", "腹の膨らんだ", "お腹の大きな" }, 11);
+					else if (arousal >= 85.0f) ripe = V({ "火照った", "上気した", "とろけた" }, 12);
+					else if (milk && weight >= 60.0f) ripe = V({ "乳の重い", "胸の張った", "乳を湛えた" }, 13);
+					else if (kids >= 6) ripe = V({ "産み熟れた", "腰の据わった", "母の匂いの" }, 14);
+					else if (kids >= 3) ripe = V({ "熟れた", "脂ののった", "色づいた" }, 15);
+					else if (weight >= 88.0f) ripe = V({ "肉感的な", "むっちりした", "肉置きの豊かな" }, 16);
+					else if (weight >= 72.0f) ripe = V({ "豊満な", "たわわな", "ふくよかな" }, 17);
+					else if (weight >= 55.0f && fit >= 60.0f) ripe = V({ "肉付きのいい", "張りのある", "健やかな" }, 18);
+					else if (fit >= 60.0f) ripe = V({ "引き締まった", "鍛えられた", "しなやかな" }, 19);
+					else if (height >= 1.04f) ripe = V({ "すらりとした", "脚の長い", "背の高い" }, 20);
+					else if (weight <= 15.0f) ripe = V({ "華奢な", "細身の", "ほっそりした" }, 21);
+					else if (milk) ripe = V({ "乳の重い", "胸の張った", "乳を湛えた" }, 13);
 				}
 				// where she has spent her nights most: village, city, inn, her own house, the road
-				const char* place = "旅の娘";
+				int where = 4;
 				{
-					static const char* kPlace[] = { "村娘", "町娘", "酒場娘", "箱入り娘", "旅の娘", "旅の娘" };
-					int best = -1, bi = 4;
+					int best = 0;
 					for (int i = 0; i < 6; ++i) {
-						if (r.place[i] > best) best = r.place[i], bi = i;
+						if (r.place[i] > best) best = r.place[i], where = i;
 					}
-					if (best > 0) place = kPlace[bi];
+				}
+				std::string place;
+				switch (where) {
+				case 0: place = V({ "村娘", "田舎娘", "粉ひき娘", "羊飼い娘" }, 31); break;
+				case 1: place = V({ "町娘", "都の娘", "看板娘", "下町娘" }, 32); break;
+				case 2: place = V({ "酒場娘", "給仕娘", "宿屋の娘", "酌婦" }, 33); break;
+				case 3: place = V({ "箱入り娘", "お屋敷の娘", "深窓の娘" }, 34); break;
+				default: place = V({ "旅の娘", "流れ者", "渡り鳥", "根なし草" }, 35); break;
 				}
 				// what she is by trade, once she has grown into it (her best skill, 40 and above)
-				const char* trade = nullptr;
+				std::string trade;
 				if (pc) {
 					auto av = pc->AsActorValueOwner();
 					struct T { RE::ActorValue v; int g; };
@@ -12523,38 +12538,48 @@ namespace
 						{ RE::ActorValue::kDestruction, 1 }, { RE::ActorValue::kConjuration, 1 }, { RE::ActorValue::kAlteration, 1 }, { RE::ActorValue::kIllusion, 1 }, { RE::ActorValue::kRestoration, 1 },
 						{ RE::ActorValue::kSneak, 2 }, { RE::ActorValue::kLockpicking, 2 }, { RE::ActorValue::kPickpocket, 2 }, { RE::ActorValue::kLightArmor, 2 },
 						{ RE::ActorValue::kArchery, 3 }, { RE::ActorValue::kSpeech, 4 }, { RE::ActorValue::kSmithing, 5 }, { RE::ActorValue::kAlchemy, 6 }, { RE::ActorValue::kEnchanting, 1 } };
-					static const char* kTrade[] = { "女傭兵", "魔女", "女盗賊", "女狩人", "女商人", "鍛冶屋の娘", "薬師の娘" };
 					float top = 0.0f;
+					int   g = -1;
 					for (auto& k : kSk) {
 						const float v = av ? av->GetBaseActorValue(k.v) : 0.0f;
-						if (v >= 40.0f && v > top) top = v, trade = kTrade[k.g];
+						if (v >= 40.0f && v > top) top = v, g = k.g;
+					}
+					switch (g) {
+					case 0: trade = V({ "女傭兵", "女剣士", "女戦士", "女騎士" }, 41); break;
+					case 1: trade = V({ "魔女", "女魔術師", "見習い魔女", "呪い師" }, 42); break;
+					case 2: trade = V({ "女盗賊", "女スリ", "盗賊娘", "闇の女" }, 43); break;
+					case 3: trade = V({ "女狩人", "弓使い", "森の女" }, 44); break;
+					case 4: trade = V({ "女商人", "口達者な娘", "商家の娘" }, 45); break;
+					case 5: trade = V({ "鍛冶屋の娘", "鉄打ち娘" }, 46); break;
+					case 6: trade = V({ "薬師の娘", "薬草娘", "錬金娘" }, 47); break;
+					default: break;
 					}
 				}
 				// her stage by experience and lovers, slowly: the noun of her title
 				const std::string noun = Body::Virgin() || xp < 60 ? std::string("小娘")
-				                       : xp < 260 ? std::string(place)
-				                       : (xp < 420 || men < 4) ? std::string(trade ? trade : place)
-				                       : (xp < 650 || men < 7) ? std::string("蝶")
-				                       : (xp < 1000 || men < 12) ? std::string("女狐")
-				                       : (xp < 1400 || men < 15) ? std::string("娼婦")
-				                                                 : std::string("妖婦");
+				                       : xp < 260 ? place
+				                       : (xp < 420 || men < 4) ? (trade.empty() ? place : trade)
+				                       : (xp < 650 || men < 7) ? V({ "蝶", "夜の花", "遊び女", "浮かれ女" }, 51)
+				                       : (xp < 1000 || men < 12) ? V({ "女狐", "女郎蜘蛛", "毒婦", "泥棒猫" }, 52)
+				                       : (xp < 1400 || men < 15) ? V({ "娼婦", "高級娼婦", "情婦", "傾城" }, 53)
+				                                                 : V({ "妖婦", "魔性の女", "女王蜂", "淫婦" }, 54);
 				const std::string body = noun == "小娘" ? std::string() : ripe;
-				auto with = [&](const char* fallback) { return (pre.empty() ? std::string(fallback) : pre) + body + noun; };
+				auto with = [&](const std::string& fallback) { return (pre.empty() ? fallback : pre) + body + noun; };
 				// children colour the same noun: 孕まされた小娘, 産み落とした村娘, 孕み癖のついた娼婦...
-				if (kids >= 10 && men >= 5) return std::string("一族を孕んだ") + body + noun;
-				if (kids >= 6 && men >= 4) return std::string("種を選ぶ") + body + noun;
-				if (kids >= 3) return std::string("孕み癖のついた") + body + noun;
-				if (kids >= 1) return std::string("産み落とした") + body + noun;
-				if (r.conceive >= 1) return std::string("孕まされた") + body + noun;
-				if (Body::Virgin()) return xp >= 20 ? "唇だけ知った小娘" : "生意気な小娘";
-				if (xp < 60) return "背伸びした小娘";
-				if (xp < 140) return with("火遊びを覚えた");
-				if (xp < 260) return with("夜を知った");
-				if (xp < 420 || men < 4) return with("色を覚えた");
-				if (xp < 650 || men < 7) return with("宵の");
-				if (xp < 1000 || men < 12) return with("種あさりの");
-				if (xp < 1400 || men < 15) return with("名うての");
-				return with("傾国の");
+				if (kids >= 10 && men >= 5) return V({ "一族を孕んだ", "血脈の", "氏族を産んだ" }, 61) + body + noun;
+				if (kids >= 6 && men >= 4) return V({ "種を選ぶ", "血を集める", "子種に目の肥えた" }, 62) + body + noun;
+				if (kids >= 3) return V({ "孕み癖のついた", "よく孕む", "子だくさんの" }, 63) + body + noun;
+				if (kids >= 1) return V({ "産み落とした", "子持ちの", "一児をもうけた" }, 64) + body + noun;
+				if (r.conceive >= 1) return V({ "孕まされた", "種を宿した", "仕込まれた", "腹に子を抱えた" }, 65) + body + noun;
+				if (Body::Virgin()) return xp >= 20 ? V({ "唇だけ知った", "口づけを覚えた" }, 71) + "小娘" : V({ "生意気な", "強がりな", "世間知らずの", "すまし顔の", "跳ねた" }, 72) + "小娘";
+				if (xp < 60) return V({ "背伸びした", "味を覚えたての", "知ったかぶりの", "浮ついた" }, 73) + "小娘";
+				if (xp < 140) return with(V({ "火遊びを覚えた", "味をしめた", "夜更かしの" }, 74));
+				if (xp < 260) return with(V({ "夜を知った", "噂の", "男好きのする", "目の離せない" }, 75));
+				if (xp < 420 || men < 4) return with(V({ "色を覚えた", "色香の漂う", "艶っぽい", "男泣かせの" }, 76));
+				if (xp < 650 || men < 7) return with(V({ "宵の", "夜咲きの", "月下の", "夜を舞う" }, 77));
+				if (xp < 1000 || men < 12) return with(V({ "種あさりの", "男喰いの", "底なしの", "手練れの" }, 78));
+				if (xp < 1400 || men < 15) return with(V({ "名うての", "評判の", "高嶺の", "指名の絶えない" }, 79));
+				return with(V({ "傾国の", "魔性の", "伝説の", "国を傾ける" }, 80));
 			}();
 			const std::string myRace = (pc && pc->GetRace() ? RaceName(pc->GetRace()) : std::string()) + "　『" + herTitle + "』";
 			// her card (both kinds of page)
