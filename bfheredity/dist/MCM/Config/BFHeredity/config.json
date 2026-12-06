@@ -383,6 +383,33 @@
           }
         },
         {
+          "id": "bSfx:Scene",
+          "text": "擬音を出す",
+          "type": "toggle",
+          "help": "OStim の場面で、叩く・揉む・吸う・揺れる・母乳などに合わせて、描き文字の擬音（ぱしんっ・むにゅ・ぷるんっ など）を出す。同時に3つまで",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "bSfxBody:Scene",
+          "text": "擬音を体の場所に出す",
+          "type": "toggle",
+          "help": "オンなら音が起きた体の場所（お尻・胸・腰）の横に、点線でつないで出す。オフなら画面の右側にまとめて出す",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "bPopArt:Scene",
+          "text": "知らせのポップを描き文字にする",
+          "type": "toggle",
+          "help": "「孕」「卵」「快」などのポップを、描き文字の絵で出す。オフなら今までの文字",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
           "id": "bReactVoice:Scene",
           "text": "叩かれたり強く吸われたりしたら声が出る",
           "type": "toggle",
@@ -427,6 +454,15 @@
           "text": "体の記録を開くキー",
           "type": "keymap",
           "help": "「その身に刻まれしもの」（体の記録）の画面を開け閉めする。初期は K。F1 の BF Heredity → 体の記録 からも開ける",
+          "valueOptions": {
+            "sourceType": "ModSettingInt"
+          }
+        },
+        {
+          "id": "iShelfKey:Scene",
+          "text": "種の標本棚・乳の棚を開くキー",
+          "type": "keymap",
+          "help": "集めた種の瓶を眺めて胎に注いだり、母乳を搾って瓶にしたりする画面を開く。F1 メニューの BF Heredity からも開ける",
           "valueOptions": {
             "sourceType": "ModSettingInt"
           }
@@ -892,7 +928,8 @@
               "事後のへたり込み（SL Too Tired To Move）",
               "危険日のカットイン",
               "今の格好の段階を調べる",
-              "叩かれた跡・指の跡・吸い跡を付ける（声も出る）"
+              "叩かれた跡・指の跡・吸い跡を付ける（声も出る）",
+              "擬音とポップを出してみる"
             ],
             "sourceType": "ModSettingInt"
           }
