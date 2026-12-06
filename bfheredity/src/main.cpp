@@ -13443,7 +13443,7 @@ namespace
 					int done = 0, next = -1;
 					for (int i = 0; i < 9; ++i) { if (st[i].on) ++done; else if (next < 0) next = i; }
 					Heading(std::format("ROUTE {:02} ・ {}", g_page, m.name), std::format("― 契りの道筋 ―　{} / 9", done));
-					const float px[] = { 700, 1000, 1300, 1600, 1600, 1300, 1000, 700, 1150 }, py[] = { 360, 360, 360, 360, 640, 640, 640, 640, 940 };
+					const float px[] = { 760, 1166, 1572, 1572, 1166, 760, 760, 1166, 1572 }, py[] = { 340, 340, 340, 640, 640, 640, 940, 940, 940 };
 					for (int i = 0; i + 1 < 9; ++i) KKMenu::AddLine(dl, P(px[i], py[i]), P(px[i + 1], py[i + 1]), st[i + 1].on ? GOLD : Cl(120, 110, 90, 0.5f), 5.0f * s);
 					const float pulse = 0.5f + 0.5f * std::sin(RealSeconds() * 4.0f);
 					for (int i = 0; i < 9; ++i) {
@@ -13499,8 +13499,8 @@ namespace
 						const bool  hov = on && In(x0, y0, x1, y1);
 						if (on) {
 							KKMenu::AddRectFilled(dl, P(x0, y0), P(x1, y1), Cl(110, 16, 56, 1.0f));
-							KKMenu::AddCircleFilled(dl, P(x0 + 90, y0 + 70), 90 * s, Cl(214, 62, 128, 0.55f), 40);
-							KKMenu::AddCircleFilled(dl, P(x0 + 70, y0 + 55), 40 * s, Cl(255, 170, 210, 0.45f), 30);
+							KKMenu::AddCircleFilled(dl, P(x0 + 135, y0 + 80), 72 * s, Cl(214, 62, 128, 0.55f), 40);
+							KKMenu::AddCircleFilled(dl, P(x0 + 112, y0 + 60), 30 * s, Cl(255, 170, 210, 0.45f), 30);
 							TC((x0 + x1) * 0.5f, y0 + 86, 56, Cl(255, 255, 255, hov ? 1.0f : 0.9f), "♥");
 							KKMenu::AddRectFilled(dl, P(x0, y1 - 46), P(x1, y1), Cl(0, 0, 0, 0.6f));
 							T(x0 + 14, y1 - 38, 21, WHITE, Chron::Title(kCg[i]));
