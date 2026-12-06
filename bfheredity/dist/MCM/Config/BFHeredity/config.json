@@ -313,9 +313,9 @@
         },
         {
           "id": "bSweatBridge:Scene",
-          "text": "OStim でも汗をかく（Wet Function Redux）",
+          "text": "行為で汗のしずく（DripSim）",
           "type": "toggle",
-          "help": "Wet Function Redux は本来 SexLab の場面でしか汗をかかない。これをオンにすると、OStim の場面でも同じように汗が増え、イくたびに一段と濡れる。場面のあとも汗は残り、Wet Function の設定どおりに乾いていく",
+          "help": "OStim の場面の間、DripSim で肌にだんだん汗の玉が浮かび、イくたびにどっと噴き出して流れ落ちる。場面のあとも汗は残り、へたり込んでいる間も滴り、DripSim の設定どおりに乾いていく",
           "valueOptions": {
             "sourceType": "ModSettingBool"
           }
