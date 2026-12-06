@@ -13037,7 +13037,7 @@ namespace
 				if (kids >= 6 && men >= 4) return V({ "種を選ぶ", "血を集める", "子種に目の肥えた" }, 62) + body + noun;
 				if (kids >= 3) return V({ "孕み癖のついた", "よく孕む", "子だくさんの" }, 63) + body + noun;
 				if (kids >= 1) return V({ "産み落とした", "子持ちの", "一児をもうけた" }, 64) + body + noun;
-				if (Rear::g_r.maxHours >= 6.0f && V({ "a", "b" }, 66) == "a") return V({ "栓をした", "種を抱えた", "栓の外せない", "中に溜めた", "後ろに種を抱いた" }, 67) + body + noun;  // 0.18.53
+				if (Rear::g_r.maxHours >= 6.0f && V({ "a", "b" }, 66) == "a") return V({ "尻に種を溜めた", "尻穴に注がれた", "後ろに白濁を抱えた", "尻で種を運ぶ", "白濁を溜めこんだ", "尻穴を種で満たした", "後ろの種壺の" }, 67) + body + noun;  // 0.18.53
 				if (r.conceive >= 1) return V({ "孕まされた", "種を宿した", "仕込まれた", "腹に子を抱えた" }, 65) + body + noun;
 				if (Body::Virgin()) return xp >= 20 ? V({ "唇だけ知った", "口づけを覚えた" }, 71) + "小娘" : V({ "生意気な", "お堅い", "身持ちの固い", "気位の高い", "うぶな", "男を知らない" }, 72) + "小娘";
 				if (xp < 60) return V({ "背伸びした", "味を覚えたての", "知ったかぶりの", "浮ついた" }, 73) + "小娘";
@@ -13067,7 +13067,7 @@ namespace
 				if (g_men.size() >= 5) herTags.push_back("子種の蒐集家");
 				if (Shelf::g_made >= 10) herTags.push_back("乳を捧げし者");
 				if (Body::g_rec.conceive >= 3) herTags.push_back("孕み上手");
-				if (Rear::g_r.maxHours >= 6.0f) herTags.push_back("栓をしたまま過ごす女");
+				if (Rear::g_r.maxHours >= 6.0f) herTags.push_back(Rear::g_r.totalMl >= 100.0f ? "尻の種壺" : "尻に種を溜める女");
 			}
 			if (g_page == 0) {
 				Img((dir / L"cover.jpg").wstring(), 0, 0, 1800, 1300);
