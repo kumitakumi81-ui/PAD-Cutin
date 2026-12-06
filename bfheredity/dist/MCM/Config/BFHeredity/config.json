@@ -383,6 +383,15 @@
           }
         },
         {
+          "id": "bReactVoice:Scene",
+          "text": "叩かれたり強く吸われたりしたら声が出る",
+          "type": "toggle",
+          "help": "OStim でお尻を叩かれている間は鋭い声、強く吸われると甘い声、揉まれると小さな声が、数秒おきに出る（SexLab の声を使う）",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
           "id": "bTiredAfter:Scene",
           "text": "事後にへたり込む",
           "type": "toggle",
@@ -882,7 +891,8 @@
               "お試しの子供を消す",
               "事後のへたり込み（SL Too Tired To Move）",
               "危険日のカットイン",
-              "今の格好の段階を調べる"
+              "今の格好の段階を調べる",
+              "叩かれた跡・指の跡・吸い跡を付ける（声も出る）"
             ],
             "sourceType": "ModSettingInt"
           }
