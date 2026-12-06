@@ -3050,6 +3050,7 @@ namespace
 	inline std::int64_t SweatNowMs() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 	namespace Ladies { void Start(); void Climax(); void End(); }
 	namespace Rear { bool Hold(); void Fill(RE::FormID a_who); void OnEquip(RE::FormID a_item, bool a_on); }
+	namespace RearPull { void Notice(); void Pull(bool a_byHim); }
 	namespace Allure { int Level(); void Tick(); void SceneHim(RE::Actor* him); }
 	namespace Sfx { void Climax(); void Tick(); void Update(float a_dt); }
 	namespace Lact { bool On(); float Full(); float HoursLeft(); bool Pregnant(); void Inject(); void Climax(); void Tick(); void Load(); void Reset(); bool Fan(RE::Actor* a); }
@@ -8175,6 +8176,9 @@ namespace
 		};
 		Rec  g_r;
 		bool g_plugNow = false;
+		bool g_scene = false;    // her OStim scene is on (OStim's undressing must not take the plug off)
+		bool g_pulling = false;  // RearPull is taking it out
+		float g_openUntil = 0.0f;  // real seconds: after the plug came out she stays open; he wants in
 		float g_hours = 0.0f;  // of the plug just taken out
 		float g_ml = 0.0f;
 		RE::FormID g_owner = 0;
@@ -8317,7 +8321,15 @@ namespace
 				}
 				return;
 			}
-			if (g_r.ml < 0.5f || Plugged()) return;
+			if (g_pulling || Plugged()) return;
+			if (g_scene) {  // OStim stripped it: put it back, it comes out only when he (or she) pulls it
+				const RE::FormID it = a_item;
+				Later(0.6f, [it] {
+					if (auto f = RE::TESForm::LookupByID(it)) CallMethod(static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()), "Actor", "EquipItem", nullptr, f, false, true);
+				});
+				return;
+			}
+			if (g_r.ml < 0.5f) return;
 			g_hours = g_r.plugSince >= 0.0f ? std::max(0.0f, (GameDays() - g_r.plugSince) * 24.0f) : 0.0f;
 			g_ml = g_r.ml;
 			g_owner = g_r.owner;
@@ -14121,6 +14133,7 @@ namespace
 				if (sheathed) m *= 0.85f;  // through the rubber he feels a little less
 				else if (g_raw) m *= 1.3f;  // and bare, after it, much more
 				if ((act & Stud::kAnal) && !(act & Stud::kVag)) m *= 1.15f;  // behind, she is tight
+				if ((act & Stud::kAnal) && Rear::g_openUntil > RealSeconds()) m *= 1.25f;  // 0.18.53: opened by the plug, he can't hold back
 				CallStatic("OActor", "SetExcitementMultiplier", nullptr, him, m);
 				if (act & (Stud::kVag | Stud::kAnal)) Stud::Flag(him->GetFormID(), 4);  // 0.18.52: he has really been inside her
 				if (g_settings.autoCondom && !g_condomTried && !sheathed && !g_raw && (act & (Stud::kVag | Stud::kAnal)) && Body::g_rawWho.load() != him->GetFormID() && BestCondom()) {
@@ -14218,6 +14231,9 @@ namespace
 			g_askingNow = false;
 			g_sheathedNow = false;
 			g_askUntil = -1.0f;
+			Rear::g_scene = true;
+			Rear::g_openUntil = 0.0f;
+			Later(15.0f, [gen] { if (gen == g_gen) RearPull::Notice(); });  // 0.18.53: he finds the plug
 			for (int i = 0; i < 4; ++i) {
 				Later(0.8f + 0.2f * i, [i, gen] {
 					CallStatic("OThread", "GetActor", [gen](const RE::BSScript::Variable& v) {
@@ -14264,6 +14280,7 @@ namespace
 		}
 		void End()
 		{
+			Rear::g_scene = false;
 			if (g_settings.manTraits && !g_men.empty()) {  // 0.18.51: how she won him decides how rich his seed is
 				if (auto him = RE::TESForm::LookupByID<RE::Actor>(g_men.front())) {
 					const auto  p = Stud::Of(him);
@@ -14308,6 +14325,90 @@ namespace
 	// to him next (the scene jumps there with the same two, no hunting through OStim's menus), and while he wears a condom,
 	// having it off. Mouse, or ↑↓ Enter, Esc closes. While it is open it has the input, so nothing reaches the game. It
 	// opens by itself when he asks to take the condom off, or when he won't finish through it.
+	void QuickPickRear();
+
+	// 0.18.53: the plug she came in with. He notices it a little into the scene; he pulls it out (or she does), and what is
+	// left is open - he wants in there, and the scene moves behind on its own.
+	namespace RearPull
+	{
+		RE::TESObjectARMO* WornPlug()
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc) return nullptr;
+			auto inv = pc->GetInventory([](RE::TESBoundObject& o) { return o.IsArmor(); });
+			for (auto& [obj, data] : inv) {
+				if (data.second && data.second->IsWorn() && Rear::IsPlug(obj)) return obj->As<RE::TESObjectARMO>();
+			}
+			return nullptr;
+		}
+		void Notice()
+		{
+			static std::mt19937 rng{ std::random_device{}() };
+			if (!WornPlug() || Ladies::g_men.empty()) return;
+			const std::string name = Rear::HisName(Ladies::g_men.front());
+			static const char* kL[] = { "「……ん？　尻に何か入れてるな」", "「栓なんかして……誰のために開けておいたんだ？」", "「こんなものを咥えたまま、俺のところに来たのか」" };
+			Notify(name + kL[rng() % 3]);
+			if (Rear::g_r.ml >= 0.5f) Notify(name + "「……中に、溜めてるのか。誰のをだ」");
+			Blush(20.0f);
+			Face(13, 50, 20);
+			Notify("（行為メニューで「栓を抜いてもらう」「自分で栓を抜く」）");
+		}
+		void Pull(bool a_byHim)
+		{
+			auto arm = WornPlug();
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!arm || !pc) return;
+			RE::Actor* him = Ladies::g_men.empty() ? nullptr : RE::TESForm::LookupByID<RE::Actor>(Ladies::g_men.front());
+			const std::string name = Ladies::g_men.empty() ? std::string("彼") : Rear::HisName(Ladies::g_men.front());
+			static std::mt19937 rng{ std::random_device{}() };
+			if (a_byHim) {
+				static const char* kH[] = { "「……抜くぞ。力を抜け」", "「ゆっくり抜いてやる。……ほら」", "「自分で入れたんだろう？　なら、俺が抜いてやる」" };
+				Notify(name + kH[rng() % 3]);
+			} else {
+				Notify("「……見てて。自分で、抜くから……っ」");
+			}
+			Face(13, 70, 20);
+			Later(1.4f, [arm, a_byHim, name] {
+				auto pc = RE::PlayerCharacter::GetSingleton();
+				Rear::g_pulling = true;
+				CallMethod(static_cast<RE::Actor*>(pc), "Actor", "UnequipItem", nullptr, static_cast<RE::TESForm*>(arm), false, true);
+				Later(0.3f, [name] {
+					Rear::g_pulling = false;
+					static std::mt19937 rng{ std::random_device{}() };
+					const float ml = Rear::g_r.ml;
+					const float hrs = Rear::g_r.plugSince >= 0.0f ? std::max(0.0f, (GameDays() - Rear::g_r.plugSince) * 24.0f) : 0.0f;
+					Blush(35.0f);
+					if (ml >= 0.5f) {  // what she was carrying runs out in front of him
+						Rear::g_r.maxHours = std::max(Rear::g_r.maxHours, hrs);
+						if (hrs >= 0.5f) ++Rear::g_r.times;
+						Rear::g_owner = Rear::g_r.owner;
+						Rear::g_hours = hrs;
+						Rear::g_ml = ml;
+						Rear::g_r.ml = 0.0f;
+						Rear::g_r.plugSince = -1.0f;
+						Rear::Effect(std::clamp(ml / 30.0f + hrs / 8.0f, 0.3f, 1.6f), true);
+					}
+					Womb::Pop("開", "♥", Womb::Col(255, 150, 200, 1.0f));
+					static const char* kT[] = { "♥ ちゅぽっ ♥", "♥ くぱぁ…… ♥", "♥ ぽっかり ♥" };
+					Womb::Push(kT[rng() % 3], "……栓の抜けた跡が、ひくつきながら開いたまま閉じない", Womb::Col(255, 120, 180, 1.0f));
+					Later(2.0f, [name] {
+						static std::mt19937 rng{ std::random_device{}() };
+						static const char* kH[] = { "「……開いたままだ。入れてくれって言ってるようなもんだな」", "「ひくついてるぞ。……もう待てない」", "「こんなに開けて……ここに欲しいんだろう？」" };
+						Notify(name + kH[rng() % 3]);
+						Rear::g_openUntil = RealSeconds() + 180.0f;
+						if (!Ladies::g_men.empty()) {
+							if (auto him = RE::TESForm::LookupByID<RE::Actor>(Ladies::g_men.front())) {
+								CallStatic("OActor", "ModifyExcitement", nullptr, him, 15.0f, false);
+							}
+						}
+						Later(2.0f, [] { QuickPickRear(); });  // he takes her from behind
+					});
+				});
+			});
+			(void)him;
+		}
+	}
+
 	namespace Quick
 	{
 		struct Item { const char* label; const char* action; };
@@ -14366,6 +14467,10 @@ namespace
 				rows.push_back({ "「だめ。このまま」", 4, 0 });
 			}
 			for (int i = 0; i < static_cast<int>(std::size(kItems)); ++i) rows.push_back({ kItems[i].label, 0, i });
+			if (!asking && RearPull::WornPlug()) {
+				rows.push_back({ "栓を抜いてもらう", 5, 0 });
+				rows.push_back({ "自分で栓を抜く", 6, 0 });
+			}
 			if (sheathed && !asking) {
 				rows.push_back({ "避妊具を外させる", 1, 0 });
 				rows.push_back({ "自分で避妊具を外す", 2, 0 });
@@ -14412,6 +14517,8 @@ namespace
 					case 2: Ladies::SelfOff(); break;
 					case 3: Ladies::Answer(true); break;
 					case 4: Ladies::Answer(false); break;
+					case 5: RearPull::Pull(true); break;
+					case 6: RearPull::Pull(false); break;
 					default: break;
 					}
 				});
@@ -14425,6 +14532,7 @@ namespace
 			}
 		}
 	}
+	void QuickPickRear() { Quick::Pick(8); }  // 0.18.53: the plug is out, he takes her from behind
 
 	// 0.18.37: sweat as real beads with DripSim (its soak plugin listens for the mod events DripSim_Wet / DripSim_Soak,
 	// strength 0..1). During her OStim scene the skin gets wetter step by step, each climax adds a burst of beads, and when
