@@ -6860,6 +6860,118 @@ namespace
 		}).detach();
 	}
 
+
+	// 0.18.53: keep the child inside her. Her skinned body around the belly is read (bind pose x the bones' current
+	// pose, the way the GPU draws it), the widest sphere that fits inside it near the belly is found, and the child is
+	// moved to its centre and made no bigger than it (with a margin), so it never shows through her skin.
+	namespace FetusFit
+	{
+		struct Fit { RE::NiPoint3 c; float r = 0.0f; double at = -100.0; bool ok = false; };
+		Fit g_fit;
+		float Half(std::uint16_t h)
+		{
+			const std::uint32_t sgn = (h & 0x8000u) << 16, e = (h >> 10) & 0x1F, m = h & 0x3FF;
+			std::uint32_t f;
+			if (e == 0) f = m ? 0 : sgn;  // tiny numbers do not matter here
+			else if (e == 31) f = sgn | 0x7F800000u | (m << 13);
+			else f = sgn | ((e + 112) << 23) | (m << 13);
+			if (e == 0) return 0.0f;
+			float o;
+			std::memcpy(&o, &f, 4);
+			return o;
+		}
+		void Collect(RE::Actor* a_actor, const RE::NiPoint3& a_near, float a_rad, std::vector<RE::NiPoint3>& a_out)
+		{
+			auto root = a_actor ? a_actor->Get3D(false) : nullptr;
+			if (!root) return;
+			const float r2 = a_rad * a_rad;
+			RE::BSVisit::TraverseScenegraphGeometries(root, [&](RE::BSGeometry* a_geo) -> RE::BSVisit::BSVisitControl {
+				auto& rd = a_geo->GetGeometryRuntimeData();
+				auto  si = rd.skinInstance.get();
+				if (!si || !si->skinData || !si->skinPartition || !si->bones || a_geo->GetAppCulled()) return RE::BSVisit::BSVisitControl::kContinue;
+				auto sp = si->skinPartition.get();
+				if (sp->vertexCount < 2000 || sp->numPartitions == 0) return RE::BSVisit::BSVisitControl::kContinue;
+				auto& part = sp->partitions[0];
+				if (!part.buffData || !part.buffData->rawVertexData) return RE::BSVisit::BSVisitControl::kContinue;
+				const std::uint32_t nb = si->skinData->GetBoneCount();
+				bool belly = false;
+				for (std::uint32_t i = 0; i < nb && !belly; ++i) belly = si->bones[i] && si->bones[i]->name == "NPC Belly";
+				if (!belly) return RE::BSVisit::BSVisitControl::kContinue;  // only the body that carries the belly
+				auto desc = part.vertexDesc;
+				if (!desc.HasFlag(RE::BSGraphics::Vertex::VF_SKINNED)) return RE::BSVisit::BSVisitControl::kContinue;
+				const std::uint32_t stride = static_cast<std::uint32_t>(desc.desc & 0xF) * 4;
+				const bool          full = desc.HasFlag(RE::BSGraphics::Vertex::VF_FULLPREC);
+				const std::uint32_t skinOff = desc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_SKINNING);
+				if (stride < 16 || nb > 256) return RE::BSVisit::BSVisitControl::kContinue;
+				std::vector<RE::NiTransform> T(nb);
+				for (std::uint32_t i = 0; i < nb; ++i) T[i] = si->bones[i] ? si->bones[i]->world * si->skinData->GetBoneDataSkinToBone(i) : RE::NiTransform{};
+				const std::uint8_t* raw = part.buffData->rawVertexData;
+				for (std::uint32_t v = 0; v < sp->vertexCount; ++v) {
+					const std::uint8_t* p = raw + static_cast<std::size_t>(v) * stride;
+					RE::NiPoint3 b;
+					if (full) std::memcpy(&b, p, 12);
+					else {
+						std::uint16_t h[3];
+						std::memcpy(h, p, 6);
+						b = { Half(h[0]), Half(h[1]), Half(h[2]) };
+					}
+					std::uint16_t w[4];
+					std::memcpy(w, p + skinOff, 8);
+					const std::uint8_t* idx = p + skinOff + 8;
+					RE::NiPoint3 o{ 0, 0, 0 };
+					float        ws = 0.0f;
+					for (int k = 0; k < 4; ++k) {
+						const float wk = Half(w[k]);
+						if (wk <= 0.0f || idx[k] >= nb) continue;
+						o += (T[idx[k]] * b) * wk;
+						ws += wk;
+					}
+					if (ws < 0.5f) continue;
+					o = o / ws;
+					const RE::NiPoint3 d = o - a_near;
+					if (d.x * d.x + d.y * d.y + d.z * d.z < r2) a_out.push_back(o);
+				}
+				return RE::BSVisit::BSVisitControl::kContinue;
+			});
+		}
+		// the widest sphere inside the points around a_c0, its centre kept within a_drift of a_c0
+		bool Inscribe(const std::vector<RE::NiPoint3>& a_pts, const RE::NiPoint3& a_c0, float a_drift, RE::NiPoint3& a_c, float& a_r)
+		{
+			if (a_pts.size() < 200) return false;
+			auto nearest = [&](const RE::NiPoint3& c, RE::NiPoint3& q) {
+				float best = 1e30f;
+				for (auto& p : a_pts) {
+					const float d = (p - c).SqrLength();
+					if (d < best) best = d, q = p;
+				}
+				return std::sqrt(best);
+			};
+			RE::NiPoint3 c = a_c0, q;
+			float        d = nearest(c, q), step = d * 0.5f + 1.0f;
+			RE::NiPoint3 bestC = c;
+			float        bestD = d;
+			for (int it = 0; it < 40 && step > 0.05f; ++it) {
+				RE::NiPoint3 dir = c - q;
+				const float  len = dir.Length();
+				if (len < 1e-4f) break;
+				dir = dir / len;
+				RE::NiPoint3 n = c + dir * step;
+				const RE::NiPoint3 off = n - a_c0;
+				if (off.Length() > a_drift) n = a_c0 + off * (a_drift / off.Length());
+				RE::NiPoint3 nq;
+				const float  nd = nearest(n, nq);
+				if (nd > bestD) {
+					bestD = nd, bestC = n, c = n, q = nq, d = nd;
+				} else {
+					step *= 0.5f;
+				}
+			}
+			a_c = bestC;
+			a_r = bestD;
+			return true;
+		}
+	}
+
 	// often: keep it upright in her own frame, at the offset from the belly bone
 	void FetusPose()
 	{
@@ -6892,6 +7004,32 @@ namespace
 		n->local.scale = std::clamp(g_settings.fetusScale, 0.05f, 5.0f) * (bl / ps);  // the nif of each step is already its size (0.45 / 0.7 / 1.0)
 		RE::NiUpdateData ud;
 		n->Update(ud);
+		// 0.18.53: never out of her: fit it inside the body around the belly (measured again every second)
+		{
+			auto&        f = FetusFit::g_fit;
+			const double now = RealSeconds();
+			if (now - f.at > 1.0) {
+				f.at = now;
+				std::vector<RE::NiPoint3> pts;
+				pts.reserve(8000);
+				const RE::NiPoint3 c0 = n->worldBound.center;
+				const float        R = std::max(12.0f, n->worldBound.radius * 3.0f);
+				FetusFit::Collect(pc, c0, R, pts);
+				RE::NiPoint3 c;
+				float        r = 0.0f;
+				f.ok = FetusFit::Inscribe(pts, c0, std::max(3.0f, n->worldBound.radius), c, r);
+				if (f.ok) f.c = c, f.r = r;
+			}
+			if (f.ok && f.r > 0.5f) {
+				const float room = f.r * 0.9f;  // a margin of flesh between the child and her skin
+				const float have = n->worldBound.radius * 0.82f;  // the curled child fills its bounding sphere only partly
+				if (have > room && have > 0.01f) n->local.scale *= room / have;
+				n->Update(ud);
+				const RE::NiPoint3 shift = f.c - n->worldBound.center;  // and its middle where the room is
+				n->local.translate += (inv * shift) / ps;
+				n->Update(ud);
+			}
+		}
 	}
 
 	void CheckOvulation()
