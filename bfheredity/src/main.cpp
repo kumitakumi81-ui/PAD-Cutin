@@ -8417,8 +8417,8 @@ namespace
 					continue;
 				}
 				if (auto nm = a->GetDisplayFullName(); nm && std::string_view(nm) == kPreviewName) {
-					CallMethod(static_cast<RE::TESObjectREFR*>(a), "ObjectReference", "Disable", nullptr, false);
-					CallMethod(static_cast<RE::TESObjectREFR*>(a), "ObjectReference", "Delete", nullptr);
+					CallMethod(static_cast<RE::TESObjectREFR*>(a.get()), "ObjectReference", "Disable", nullptr, false);
+					CallMethod(static_cast<RE::TESObjectREFR*>(a.get()), "ObjectReference", "Delete", nullptr);
 					continue;  // a try-on child left in a save: remove it, never take it for a birth
 				}
 				auto& s = g_slots[it->second];
