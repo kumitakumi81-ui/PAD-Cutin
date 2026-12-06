@@ -1724,6 +1724,7 @@ namespace
 	inline double DaysNow() { auto c = RE::Calendar::GetSingleton(); return c ? c->GetDaysPassed() : 0.0; }
 	namespace Oil { void Open(); int Mask(); void Tick(); void Init(); void Load(); void Touch(RE::Actor* a_him, std::uint32_t a_act, std::uint32_t& a_told, bool a_bare); }
 	namespace Offer { void Init(); bool Key(std::uint32_t a_code); }
+	namespace SpTitle { void Tick(); void Load(); }
 	void SureConceive(RE::FormID a_who, const char* a_why);
 	float g_virOverride = -1.0f;  // OCum's stored share for the next GiveDnaBF (-1 = ask Beeing Female)
 	bool  g_dnaToPlayer = false;  // the next GiveDnaBF puts the bottle straight into her bag (condom contents)
@@ -10375,6 +10376,10 @@ namespace
 			Hair::Tick();
 			Spank::Tick();
 			Oil::Tick();
+			{
+				static int s_n = 0;
+				if (++s_n % 10 == 0) SpTitle::Tick();
+			}
 			Lact::Tick();
 			Bite::Tick();
 			Sweat::Life();
@@ -13282,6 +13287,67 @@ namespace
 		}
 	}
 
+
+	// ------------------------------------------------------------------ 0.18.54: her special titles (gold), apart from her everyday one
+	// From what was done to her and how her body is now: spanked, groped, sucked - how often, how sensitive, how it looks today.
+	namespace SpTitle
+	{
+		struct T { std::string name; int prio; int bit; };  // bit: announced once (StorageUtil BFH.SpTitles)
+		inline std::atomic<int> g_seen{ -1 };
+		inline std::vector<T> All()
+		{
+			std::vector<T> v;
+			if (const int sb = g_spankBred.load(); sb > 0) {
+				static const char* k[] = { "紅桃の小娘", "打たれ咲きの孕み娘", "孕み尻の姫君" };
+				v.push_back({ k[sb >= 5 ? 2 : sb >= 3 ? 1 : 0], 100, sb >= 5 ? 2 : sb >= 3 ? 1 : 0 });
+			}
+			const auto& r = Body::g_rec;
+			auto tier = [&](int n, int a, int b, int c) { return n >= c ? 2 : n >= b ? 1 : n >= a ? 0 : -1; };
+			if (int t = tier(r.spanked, 20, 100, 300); t >= 0) {
+				static const char* k[] = { "お仕置き好きの娘", "叩かれ慣れた桃尻娘", "百叩きの姫君" };
+				v.push_back({ k[t], 40 + t * 10, 3 + t });
+			}
+			if (int t = tier(r.groped, 20, 100, 300); t >= 0) {
+				static const char* k[] = { "揉まれ育ちの娘", "揉みしだかれ乳の娘", "揉まれ尽くした豊乳姫" };
+				v.push_back({ k[t], 40 + t * 10, 6 + t });
+			}
+			if (int t = tier(r.sucked, 20, 100, 300); t >= 0) {
+				static const char* k[] = { "吸われ癖の娘", "吸われ乳首の娘", "乳吸われ姫" };
+				v.push_back({ k[t], 40 + t * 10, 9 + t });
+			}
+			if (r.sensHip >= 70.0f) v.push_back({ "叩けば鳴く尻の娘", 55, 12 });
+			if (r.sensBreast >= 70.0f) v.push_back({ "触れれば果てる胸の娘", 55, 13 });
+			// how she looks today (no announcement)
+			if (Spank::Level(Spank::kButt) >= 0.7f) v.push_back({ "今日は真っ赤なお尻", 70, -1 });
+			if (Spank::Level(Spank::kSuck) >= 0.6f) v.push_back({ "吸い痕だらけの胸", 68, -1 });
+			if (Spank::Level(Spank::kGrope) >= 0.6f) v.push_back({ "揉み痕の残る胸", 62, -1 });
+			std::stable_sort(v.begin(), v.end(), [](const T& a, const T& b) { return a.prio > b.prio; });
+			return v;
+		}
+		// now and then: a title newly earned is announced once
+		void Tick()
+		{
+			if (g_seen.load() < 0) return;
+			int seen = g_seen.load();
+			for (auto& t : All()) {
+				if (t.bit < 0 || (seen >> t.bit) & 1) continue;
+				seen |= 1 << t.bit;
+				Womb::Push(std::format("♥ 特殊称号「{}」 ♥", t.name).c_str(), "体に刻まれたものが、ひとつの名になった", Womb::Col(255, 200, 120, 1.0f));
+				Blush(20.0f);
+				break;  // one at a time
+			}
+			if (seen != g_seen.load()) {
+				g_seen = seen;
+				CallStatic("StorageUtil", "SetIntValue", nullptr, static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton()), std::string("BFH.SpTitles"), static_cast<std::int32_t>(seen));
+			}
+		}
+		void Load()
+		{
+			g_seen = -1;
+			CallStatic("StorageUtil", "GetIntValue", [](const RE::BSScript::Variable& v) { g_seen = v.IsInt() ? v.GetSInt() : 0; }, static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton()), std::string("BFH.SpTitles"), static_cast<std::int32_t>(0));
+		}
+	}
+
 	// 0.18.24: milk. The injection (母乳分泌促進剤) makes her breasts fill and leak for a while; while she is with child (BF state 7/8)
 	// it simply flows. Sucked, she is drunk from; at her climax her nipples spurt (Lactis, if installed) and run with milk.
 	namespace Lact
@@ -14531,9 +14597,10 @@ namespace
 				Her(false, 60, 290, 496, 1226);
 				T(582, 270, 28, INK, me);
 				T(582 + 28.0f * Chars(me.c_str()) + 14, 280, 17, SUB, myRace);
-				if (const int sb = g_spankBred.load(); sb > 0) {  // 0.18.54: her special title, in gold
-					static const char* kSp[] = { "紅桃の小娘", "打たれ咲きの孕み娘", "孕み尻の姫君" };
-					PillG(582, 222, std::string("★ ") + kSp[sb >= 5 ? 2 : sb >= 3 ? 1 : 0], 214, 160, 48);
+				{  // 0.18.54: her special titles, in gold (up to three)
+					float gx = 582.0f;
+					const auto sp = SpTitle::All();
+					for (std::size_t i = 0; i < sp.size() && i < 3; ++i) gx += PillG(gx, 222, std::string("★ ") + sp[i].name, 214, 160, 48) + 10.0f;
 				}
 				for (std::size_t i = 0; i < herLines.size(); ++i) T(582, 336 + i * 29.0f, 19, INK, herLines[i]);
 				Tags(578, 346 + herLines.size() * 29.0f + 10, herTags, Cl(214, 70, 130, 1.0f));
@@ -14826,9 +14893,10 @@ namespace
 				// her card and his
 				T(582, 270, 28, INK, me);
 				T(582 + 28.0f * 3 + 14, 280, 17, SUB, myRace);
-				if (const int sb = g_spankBred.load(); sb > 0) {  // 0.18.54: her special title, in gold
-					static const char* kSp[] = { "紅桃の小娘", "打たれ咲きの孕み娘", "孕み尻の姫君" };
-					PillG(582, 222, std::string("★ ") + kSp[sb >= 5 ? 2 : sb >= 3 ? 1 : 0], 214, 160, 48);
+				{  // 0.18.54: her special titles, in gold (up to three)
+					float gx = 582.0f;
+					const auto sp = SpTitle::All();
+					for (std::size_t i = 0; i < sp.size() && i < 3; ++i) gx += PillG(gx, 222, std::string("★ ") + sp[i].name, 214, 160, 48) + 10.0f;
 				}
 				for (std::size_t i = 0; i < herLines.size() && i < 3; ++i) T(582, 336 + i * 29.0f, 19, INK, herLines[i]);
 				Tags(578, 346 + std::min<std::size_t>(3, herLines.size()) * 29.0f + 10, std::vector<std::string>(herTags.begin(), herTags.begin() + std::min<std::size_t>(4, herTags.size())), Cl(214, 70, 130, 1.0f));
@@ -18427,6 +18495,7 @@ namespace
 				Stash::Load();
 				Spank::Load();
 				Oil::Load();
+				SpTitle::Load();
 				Shelf::Load();
 				Lact::Load();
 				LoadSettings(false);
