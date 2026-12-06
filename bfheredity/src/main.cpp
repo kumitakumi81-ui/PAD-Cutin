@@ -12433,7 +12433,19 @@ namespace
 			g_page = std::clamp(g_page, 0, pages - 1);
 			auto pc = RE::PlayerCharacter::GetSingleton();
 			const std::string me = pc && pc->GetName() ? pc->GetName() : "あなた";
-			const std::string myRace = pc && pc->GetRace() ? RaceName(pc->GetRace()) : std::string();
+			// 0.18.50: her title, grown by what she has lived (shown after her race on both kinds of page)
+			const std::string herTitle = [&]() -> std::string {
+				const int kids = g_kidsTotal;
+				const int men = static_cast<int>(g_men.size());
+				if (kids >= 5 && men >= 3) return "血統の母";
+				if (kids >= 3) return "子沢山の母";
+				if (kids >= 1) return "孕みの女";
+				if (Body::g_rec.conceive >= 1) return "孕みの女";
+				if (men >= 3) return "艶めく女";
+				if (!Body::Virgin()) return "目覚めた娘";
+				return "初心な娘";
+			}();
+			const std::string myRace = (pc && pc->GetRace() ? RaceName(pc->GetRace()) : std::string()) + "　『" + herTitle + "』";
 			// her card (both kinds of page)
 			std::vector<std::string> herLines, herTags;
 			{
@@ -12718,10 +12730,77 @@ namespace
 			x.lift = std::uniform_real_distribution<float>(-0.4f, 0.6f)(g_rng);
 			g_live.push_back(x);
 		}
+		// 0.18.49: a mark over the try-on child, so it can be found (an arrow at the edge of the screen when it is out of sight)
+		std::atomic<float> g_mkX{ -1.0f }, g_mkY{ -1.0f }, g_mkDist{ 0.0f };
+		std::atomic<bool>  g_mkOn{ false }, g_mkEdge{ false };
+		void MarkUpdate()
+		{
+			auto a = g_previewRef ? RE::TESForm::LookupByID<RE::Actor>(g_previewRef) : nullptr;
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			auto cam = RE::Main::WorldRootCamera();
+			if (!a || !pc || !cam || a->IsDisabled()) {
+				g_mkOn = false;
+				return;
+			}
+			RE::NiPoint3 w = a->GetPosition();
+			w.z += 75.0f;
+			if (auto r = a->Get3D()) {
+				if (auto h = r->GetObjectByName("NPC Head [Head]")) w = h->world.translate, w.z += 22.0f;
+			}
+			g_mkDist = pc->GetPosition().GetDistance(a->GetPosition()) / 70.0f;  // metres
+			float sx = 0, sy = 0, sz = 0;
+			auto& rd = Cam(cam);
+			RE::NiCamera::WorldPtToScreenPt3(rd.worldToCam, Port(cam), w, sx, sy, sz, 1e-5f);
+			float x = sx, y = 1.0f - sy;
+			bool  edge = false;
+			if (sz <= 0.0f) {  // behind the camera: mirror it and push it to the edge
+				x = 1.0f - x;
+				y = 1.0f - y;
+				edge = true;
+			}
+			if (x < 0.04f || x > 0.96f || y < 0.06f || y > 0.94f) edge = true;
+			if (edge) {
+				const float dx = x - 0.5f, dy = y - 0.5f, m = std::max(std::abs(dx) / 0.45f, std::abs(dy) / 0.42f);
+				if (m > 0.0001f) {
+					x = 0.5f + dx / m;
+					y = 0.5f + dy / m;
+				}
+			}
+			g_mkX = x;
+			g_mkY = y;
+			g_mkEdge = edge;
+			g_mkOn = true;
+		}
+		void MarkDraw()
+		{
+			if (!g_mkOn.load()) return;
+			auto       dl = KKMenu::ForegroundDrawList();
+			const auto vp = KKMenu::MainViewportSize();
+			if (!dl || vp.x <= 0) return;
+			const float s = vp.y / 1080.0f;
+			const float x = g_mkX.load() * vp.x, y = g_mkY.load() * vp.y;
+			const float bob = std::sin(g_clock.load() * 4.0f) * 5.0f * s;
+			const auto  pink = Womb::Col(255, 110, 170, 0.95f), white = Womb::Col(255, 255, 255, 0.95f);
+			if (g_mkEdge.load()) {  // an arrow at the edge, pointing to it
+				const float dx = x - vp.x * 0.5f, dy = y - vp.y * 0.5f, len = std::max(1.0f, std::sqrt(dx * dx + dy * dy));
+				const float ux = dx / len, uy = dy / len, r = 22.0f * s;
+				KKMenu::AddTriangleFilled(dl, KKMenu::ImVec2{ x + ux * r, y + uy * r }, KKMenu::ImVec2{ x - ux * r * 0.6f - uy * r * 0.8f, y - uy * r * 0.6f + ux * r * 0.8f },
+					KKMenu::ImVec2{ x - ux * r * 0.6f + uy * r * 0.8f, y - uy * r * 0.6f - ux * r * 0.8f }, pink);
+				const auto t = std::format("お試しの子 {:.0f}m", g_mkDist.load());
+				KKMenu::AddText(dl, 20.0f * s, KKMenu::ImVec2{ std::clamp(x - ux * 60.0f * s - 60.0f * s, 8.0f, vp.x - 160.0f * s), std::clamp(y - uy * 50.0f * s - 10.0f * s, 8.0f, vp.y - 30.0f * s) }, white, t.c_str());
+			} else {  // a heart pin over its head
+				KKMenu::AddTriangleFilled(dl, KKMenu::ImVec2{ x - 13.0f * s, y - 30.0f * s + bob }, KKMenu::ImVec2{ x + 13.0f * s, y - 30.0f * s + bob }, KKMenu::ImVec2{ x, y - 8.0f * s + bob }, pink);
+				KKMenu::AddCircleFilled(dl, KKMenu::ImVec2{ x - 7.0f * s, y - 32.0f * s + bob }, 8.0f * s, pink, 16);
+				KKMenu::AddCircleFilled(dl, KKMenu::ImVec2{ x + 7.0f * s, y - 32.0f * s + bob }, 8.0f * s, pink, 16);
+				const auto t = std::format("お試しの子 {:.0f}m", g_mkDist.load());
+				KKMenu::AddText(dl, 20.0f * s, KKMenu::ImVec2{ x - 55.0f * s, y - 70.0f * s + bob }, white, t.c_str());
+			}
+		}
 		void Update(float a_dt)  // game thread, every 50 ms: where the anchors are on screen
 		{
 			g_clock = g_clock.load() + a_dt;
 			Womb::g_popArt = g_settings.popArt;
+			MarkUpdate();
 			std::scoped_lock l(g_lock);
 			if (g_live.empty()) return;
 			auto pc = RE::PlayerCharacter::GetSingleton();
@@ -12780,6 +12859,7 @@ namespace
 				std::erase_if(g_live, [now](const Live& x) { return now - x.born > x.life; });
 				v = g_live;
 			}
+			MarkDraw();
 			if (v.empty()) return;
 			auto       dl = KKMenu::ForegroundDrawList();
 			const auto vp = KKMenu::MainViewportSize();
@@ -13038,7 +13118,7 @@ namespace
 					Camera(r, 4.0f, true, 0.0f, 1u << 0);  // round to the child's face
 				}
 			});
-			Later(180.0f, [id] {
+			Later(600.0f, [id] {  // 0.18.49: 10 minutes (was 3)
 				if (g_previewRef == id) Clear();
 			});
 			std::string him = a_him->GetDisplayFullName() ? a_him->GetDisplayFullName() : "相手";
