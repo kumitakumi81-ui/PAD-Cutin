@@ -80,7 +80,7 @@ namespace
 		std::uint32_t previewKey = 0;           // 0.18.32: optional key: aim at an NPC and press for a try-on child (0 = MCM only)
 		bool          ladiesFirst = true;       // 0.18.36: hold his climax until she has come this many times
 		int           ladiesCount = 2;
-		bool          sweatBridge = true;       // 0.18.35: Wet Function Redux sweat during / after OStim scenes
+		bool          sweatBridge = true;       // 0.18.37: DripSim sweat beads during / after OStim scenes
 		bool          tiredAfter = true;        // 0.18.33: SL Too Tired To Move pose after a scene she climaxed in
 		int           tiredClimax = 2;          // climaxes in one scene needed for it
 		int           testFilm = 0;             // 0.18.30: MCM テスト page - which scene to play once the menu closes
@@ -11674,133 +11674,54 @@ namespace
 	// 0.18.33: after a scene she climaxed in enough times, SL Too Tired To Move's exhausted pose (its own animations and
 	// expressions; the sweat / cum marks of Wet Function and OCum stay on as they are). Its own trigger only listens to
 	// SexLab, so for OStim BFH calls its global SLTTTMCoreData.runPose on the player.
-	// 0.18.35: Wet Function Redux makes skin sweat only in SexLab scenes. For OStim, BFH feeds it the same way SexLab does:
-	// its ability on the actors, its per-actor "sexLabRate" while the scene runs, a bump at each climax. The sweat then
-	// stays after the scene and dries by Wet Function's own rules (and with SL Too Tired To Move's pose on top).
-	// 0.18.36: ladies first. The men in her scene can't climax (OActor.StallClimax) until she has come the set number of
-	// times; she gets a little more excitement meanwhile. Never longer than 4 minutes, so a scene can't get stuck.
-	namespace Ladies
-	{
-		std::vector<RE::FormID> g_men;
-		int                     g_her = 0;
-		std::uint32_t           g_gen = 0;
-		void Free()
-		{
-			for (auto id : g_men) {
-				if (auto a = RE::TESForm::LookupByID<RE::Actor>(id)) {
-					CallStatic("OActor", "PermitClimax", nullptr, a);
-				}
-			}
-			if (!g_men.empty()) {
-				CallStatic("OActor", "SetExcitementMultiplier", nullptr, static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()), 1.0f);
-				Log("ladies first: released {} man/men after {} climax(es)", g_men.size(), g_her);
-			}
-			g_men.clear();
-		}
-		void Start()
-		{
-			LoadSettings(false);
-			g_men.clear();
-			g_her = 0;
-			const auto gen = ++g_gen;
-			if (!g_settings.ladiesFirst) {
-				return;
-			}
-			for (int i = 0; i < 4; ++i) {
-				Later(0.8f + 0.2f * i, [i, gen] {
-					CallStatic("OThread", "GetActor", [gen](const RE::BSScript::Variable& v) {
-						auto f = AsForm(v);
-						auto a = f ? f->As<RE::Actor>() : nullptr;
-						if (!a || a->IsPlayerRef()) {
-							return;
-						}
-						auto base = a->GetActorBase();
-						if (!base || base->IsFemale()) {
-							return;
-						}
-						const RE::FormID id = a->GetFormID();
-						SKSE::GetTaskInterface()->AddTask([id, gen] {
-							auto him = RE::TESForm::LookupByID<RE::Actor>(id);
-							if (!him || gen != g_gen || std::find(g_men.begin(), g_men.end(), id) != g_men.end()) {
-								return;
-							}
-							g_men.push_back(id);
-							CallStatic("OActor", "StallClimax", nullptr, him);
-							CallStatic("OActor", "SetExcitementMultiplier", nullptr, static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()), 1.35f);
-							Log("ladies first: holding {:08X}", id);
-						});
-					}, static_cast<std::int32_t>(0), static_cast<std::int32_t>(i));
-				});
-			}
-			Later(240.0f, [gen] {
-				if (gen == g_gen) Free();
-			});
-		}
-		void Climax()
-		{
-			++g_her;
-			if (!g_men.empty() && g_her >= std::max(1, g_settings.ladiesCount)) {
-				Free();
-			}
-		}
-		void End()
-		{
-			++g_gen;
-			Free();
-		}
-	}
-
+	// 0.18.37: sweat as real beads with DripSim (its soak plugin listens for the mod events DripSim_Wet / DripSim_Soak,
+	// strength 0..1). During her OStim scene the skin gets wetter step by step, each climax adds a burst of beads, and when
+	// the scene ends one more so the drops still run down her during SL Too Tired To Move's pose; DripSim dries them.
 	namespace Sweat
 	{
-		std::vector<RE::FormID> g_on;
-		RE::TESQuest* Q() { return RE::TESDataHandler::GetSingleton()->LookupForm<RE::TESQuest>(0x800, "WetFunction.esp"); }
-		void Add(RE::Actor* a)
+		std::uint32_t g_gen = 0;
+		int           g_k = 0;
+		bool Present() { return std::filesystem::exists("Data/SKSE/Plugins/DripSimSoak.dll"); }
+		void Send(const char* a_ev, float a_strength)
 		{
-			auto q = Q();
-			if (!q || !a || std::find(g_on.begin(), g_on.end(), a->GetFormID()) != g_on.end()) {
+			SKSE::ModCallbackEvent ev{ a_ev, "", std::clamp(a_strength, 0.0f, 1.0f), RE::PlayerCharacter::GetSingleton() };
+			SKSE::GetModCallbackEventSource()->SendEvent(&ev);
+			Log("sweat: {} {:.2f}", a_ev, a_strength);
+		}
+		void Tick(std::uint32_t a_gen)
+		{
+			if (a_gen != g_gen) {
 				return;
 			}
-			g_on.push_back(a->GetFormID());
-			CallMethod(q, "WetFunctionMCM", "AutoApply", nullptr, a, 24.0f, true, true);
-			CallStatic("StorageUtil", "SetFloatValue", nullptr, static_cast<RE::TESForm*>(a), std::string("WetFunction_Actor_sexLabRate"), 6.0f);
-			Log("sweat: on {:08X}", a->GetFormID());
+			++g_k;
+			Send("DripSim_Wet", 0.15f + 0.07f * static_cast<float>(g_k));
+			Later(25.0f, [a_gen] { Tick(a_gen); });
 		}
 		void Start()
 		{
 			LoadSettings(false);
-			g_on.clear();
-			if (!g_settings.sweatBridge || !Q()) {
+			const auto gen = ++g_gen;
+			g_k = 0;
+			if (!g_settings.sweatBridge || !Present()) {
 				return;
 			}
-			for (int i = 0; i < 3; ++i) {
-				Later(1.0f + 0.3f * i, [i] {
-					CallStatic("OThread", "GetActor", [](const RE::BSScript::Variable& v) {
-						auto f = AsForm(v);
-						auto a = f ? f->As<RE::Actor>() : nullptr;
-						if (a) {
-							const RE::FormID id = a->GetFormID();
-							SKSE::GetTaskInterface()->AddTask([id] { Add(RE::TESForm::LookupByID<RE::Actor>(id)); });
-						}
-					}, static_cast<std::int32_t>(0), static_cast<std::int32_t>(i));
-				});
-			}
+			Later(20.0f, [gen] { Tick(gen); });
 		}
 		void Climax(RE::Actor* a)
 		{
-			auto q = Q();
-			if (!q || !a || !g_settings.sweatBridge) {
+			if (!a || !a->IsPlayerRef() || !g_settings.sweatBridge || !Present()) {
 				return;
 			}
-			CallMethod(q, "WetFunctionMCM", "BumpWetness", nullptr, a, 1.5f);
+			Send("DripSim_Soak", 0.3f + 0.08f * static_cast<float>(g_k));
 		}
 		void End()
 		{
-			for (auto id : g_on) {
-				if (auto a = RE::TESForm::LookupByID<RE::Actor>(id)) {
-					CallStatic("StorageUtil", "UnsetFloatValue", nullptr, static_cast<RE::TESForm*>(a), std::string("WetFunction_Actor_sexLabRate"));
-				}
+			const bool was = g_k > 0;
+			++g_gen;
+			if (was && g_settings.sweatBridge && Present()) {
+				Later(1.0f, [] { Send("DripSim_Soak", 0.45f); });
 			}
-			g_on.clear();
+			g_k = 0;
 		}
 	}
 
