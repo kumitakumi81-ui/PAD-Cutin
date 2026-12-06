@@ -12434,16 +12434,16 @@ namespace
 			auto pc = RE::PlayerCharacter::GetSingleton();
 			const std::string me = pc && pc->GetName() ? pc->GetName() : "あなた";
 			// 0.18.50: her title, grown by what she has lived (shown after her race on both kinds of page)
-			const std::string herTitle = [&]() -> std::string {  // 0.18.50: teasing titles for her (a grown woman called a 小娘), by what she has lived
+			const std::string herTitle = [&]() -> std::string {  // 0.18.50: teasing titles for her (a grown woman), by what she has lived
 				const int kids = g_kidsTotal;
 				const int men = static_cast<int>(g_men.size());
-				if (kids >= 5 && men >= 3) return "一族を背負う元小娘";
-				if (kids >= 3) return "産み慣れた元小娘";
-				if (kids >= 1 || Body::g_rec.conceive >= 1) return Lact::On() ? "乳をこぼす孕み小娘" : "孕まされた小娘";
-				if (men >= 5) return "種あさりの小娘";
-				if (men >= 3) return "夜遊びを覚えた小娘";
-				if (Lact::On()) return "胸を張らせた小娘";
-				if (!Body::Virgin()) return "背伸びした小娘";
+				if (kids >= 5 && men >= 3) return "血統の女帝";
+				if (kids >= 3) return "子だくさんの女傑";
+				if (kids >= 1 || Body::g_rec.conceive >= 1) return Lact::On() ? "乳をこぼす跳ねっ返り" : "孕まされたじゃじゃ馬";
+				if (men >= 5) return "種あさりの女狐";
+				if (men >= 3) return "夜の蝶";
+				if (Lact::On()) return "乳の張った看板娘";
+				if (!Body::Virgin()) return "火遊びを覚えたお嬢さん";
 				return "生意気な小娘";
 			}();
 			const std::string myRace = (pc && pc->GetRace() ? RaceName(pc->GetRace()) : std::string()) + "　『" + herTitle + "』";
