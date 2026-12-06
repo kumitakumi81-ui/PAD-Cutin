@@ -128,6 +128,9 @@ namespace
 		float         eggKillChance = 0.10f;    // a chaurus the player kills carries one
 		float         eggDays = 5.0f;           // days she carries them (without Estrus Unified)
 		std::int32_t  eggCount = 3;             // eggs she lays         // "collect" plays a SexLab / OStim solo scene (OStrands etc. draw it) instead of Soulgem Oven's animation
+		bool          autoCondom = true;        // 0.18.52: before he goes inside, she has him put on her best condom
+		bool          condomAsk = true;         // 0.18.52: a hard man who can't finish asks to take it off
+		std::uint32_t rawKey = 0x15;            // 0.18.52: she lets him / tells him to take it off (Y)
 		bool          assistUndress = true;     // 0.18.51: in a collection scene he takes his top off (SOS shows)
 		int           herAge = 22;              // 0.18.51: her age when the story began (18 and up)
 		bool          manTraits = true;         // 0.18.51: every man has his own stamina and weak spots
@@ -216,6 +219,12 @@ namespace
 				g_settings.ladiesFirst = b();
 			} else if (key == "iladiescount") {
 				g_settings.ladiesCount = std::atoi(val.c_str());
+			} else if (key == "bautocondom") {
+				g_settings.autoCondom = b();
+			} else if (key == "bcondomask") {
+				g_settings.condomAsk = b();
+			} else if (key == "irawkey") {
+				g_settings.rawKey = static_cast<std::uint32_t>(std::atoi(val.c_str()));
 			} else if (key == "bassistundress") {
 				g_settings.assistUndress = b();
 			} else if (key == "iherage") {
@@ -1072,6 +1081,7 @@ namespace
 	void QueueSnap(std::wstring a_path, float a_x0, float a_y0, float a_x1, float a_y1);  // 0.18.44: taken on the next frame
 	void PhotoStart(int a_kind);  // 0.18.46: free-angle photo of her (0 figure, 1 face, 2.. a body part)
 	bool PhotoKey(std::uint32_t a_code);
+	bool RawKeyHit();
 	std::atomic_bool g_photoSeduce{ false };
 	void ShelfToggle();
 	void BookToggle();
@@ -1092,6 +1102,9 @@ namespace
 				}
 				const auto code = b->GetIDCode();
 				if (PhotoKey(code)) {
+					continue;
+				}
+				if (g_settings.rawKey != 0 && code == g_settings.rawKey && RawKeyHit()) {  // 0.18.52
 					continue;
 				}
 				if (g_settings.videoTestKey != 0 && code == g_settings.videoTestKey) {
@@ -1445,6 +1458,13 @@ namespace
 			for (auto& k : g_know) if (!k.id) { k = Know{ a_id, 0, 0xFF }; return &k; }
 			return &g_know[a_id % g_know.size()];
 		}
+		inline int Lovers()  // men who have really been inside her (hands, breasts, thighs or a spanking don't count)
+		{
+			int n = 0;
+			for (auto& k : g_know) n += (k.id && (k.pad & 4)) ? 1 : 0;
+			return n;
+		}
+		inline void Flag(RE::FormID a_id, std::uint16_t a_bit) { if (auto k = Find(a_id, true)) k->id = a_id, k->pad |= a_bit; }  // 1 last raw, 2 a condom broke
 		inline void Learn(RE::FormID a_id, int a_kind, int a_tier)
 		{
 			auto k = Find(a_id, true);
@@ -5613,6 +5633,56 @@ namespace
 		}
 		return false;
 	}
+	// 0.18.52: TRX condoms by their material: how likely they are to break (they all feel the same). Stalhrim never breaks;
+	// the light (LT) ones are thinner and break half as often again.
+	int CondomGrade(RE::TESForm* a_c)
+	{
+		const std::string n = a_c && a_c->GetName() ? a_c->GetName() : "";
+		if (n.find("Stalhrim") != std::string::npos) return 4;
+		if (n.find("Ebony") != std::string::npos || n.find("Daedric") != std::string::npos) return 3;
+		if (n.find("Elven") != std::string::npos || n.find("Glass") != std::string::npos) return 2;
+		if (n.find("Quicksilver") != std::string::npos) return 1;
+		return 0;
+	}
+	bool CondomThin(RE::TESForm* a_c) { return a_c && a_c->GetName() && std::string(a_c->GetName()).find("(LT)") != std::string::npos; }
+	const char* CondomWord(RE::TESForm* a_c)
+	{
+		static const char* k[] = { "革の避妊具", "水銀の避妊具", "上等な避妊具", "黒檀の避妊具", "スタルリムの避妊具" };
+		return k[std::clamp(CondomGrade(a_c), 0, 4)];
+	}
+	RE::TESObjectARMO* WornCondom(RE::Actor* a)
+	{
+		if (!a) return nullptr;
+		auto inv = a->GetInventory([](RE::TESBoundObject& o) { return o.IsArmor(); });
+		for (auto& [obj, data] : inv) {
+			if (data.second && data.second->IsWorn() && IsCondom(obj)) return obj->As<RE::TESObjectARMO>();
+		}
+		return nullptr;
+	}
+	RE::TESBoundObject* BestCondom()
+	{
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		RE::TESBoundObject* best = nullptr;
+		int score = -1;
+		auto inv = pc->GetInventory([](RE::TESBoundObject& o) { return o.IsArmor(); });
+		for (auto& [obj, data] : inv) {
+			if (data.first <= 0 || !IsCondom(obj) || (data.second && data.second->IsWorn())) continue;
+			const int sc = CondomGrade(obj) * 2 + (CondomThin(obj) ? 0 : 1);
+			if (sc > score) score = sc, best = obj;
+		}
+		return best;
+	}
+	float BreakChance(RE::Actor* a_him)
+	{
+		auto c = WornCondom(a_him);
+		if (!c || g_settings.condomBreak <= 0.0f) return 0.0f;
+		static constexpr float kBase[] = { 0.06f, 0.04f, 0.02f, 0.01f, 0.0f };
+		float p = kBase[std::clamp(CondomGrade(c), 0, 4)];
+		if (CondomThin(c)) p *= 1.5f;
+		if (auto r = a_him->GetRace(); r && r->GetFormID() == 0x13747) p *= 1.5f;  // an orc: too tight a fit
+		if (Stud::Of(a_him).tier >= 2) p *= 1.2f;
+		return std::min(0.5f, p * g_settings.condomBreak / 0.03f);
+	}
 	// she hands him one of her condoms: he wears it, they do it, and afterwards he gives her what is in it
 	void BodyCountCondom();
 	// 0.18.18: the scene's undressing must not take it off: while he holds it, it stays on (checked every 2 s for a while)
@@ -5865,8 +5935,9 @@ namespace
 		}
 		static std::mt19937 s_rng{ std::random_device{}() };
 		const std::string who = a_him->GetDisplayFullName() ? a_him->GetDisplayFullName() : "?";
-		if (std::uniform_real_distribution<float>(0, 1)(s_rng) < g_settings.condomBreak) {
-			Notify("……避妊具が、破れていた");
+		if (std::uniform_real_distribution<float>(0, 1)(s_rng) < BreakChance(a_him)) {
+			Stud::Flag(a_him->GetFormID(), 2);
+			Notify(std::string("……") + CondomWord(WornCondom(a_him)) + "が、破れていた");
 			Face(9, 70, 30);
 			Blush(25.0f);
 			Log("condom: {} broke", who);
@@ -12559,7 +12630,7 @@ namespace
 			const std::string herTitle = [&]() -> std::string {
 				const auto& r = Body::g_rec;
 				const int kids = g_kidsTotal;
-				const int men = static_cast<int>(g_men.size());
+				const int men = std::max(Stud::Lovers(), Body::Virgin() ? 0 : 1);
 				const int xp = r.front * 3 + r.rear * 3 + r.lipsGave * 2 + r.sumata + r.climax + r.milked + r.spanked / 3;
 				std::uint32_t seed = 2166136261u;
 				for (const char* c = me.c_str(); *c; ++c) seed = (seed ^ static_cast<std::uint8_t>(*c)) * 16777619u;
@@ -12743,7 +12814,7 @@ namespace
 						static const char* kCup[] = { "A", "B", "C", "D", "E", "F", "G", "H", "I", "J" };
 						prof.push_back(std::format("{}歳　身長 {}cm", age, static_cast<int>(165.0f * hgt)));
 						prof.push_back(std::format("B{}({})　W{}　H{}", B, kCup[cupI], Wst, H));
-						prof.push_back(std::format("経験人数 {}人　{}", static_cast<int>(g_men.size()), Body::FirstLine()));
+						prof.push_back(std::format("経験人数 {}人　{}", std::max(Stud::Lovers(), Body::Virgin() ? 0 : 1), Body::FirstLine()));
 						prof.push_back(std::format("交わり {}回　絶頂 {}回", Body::g_rec.frontRecv + Body::g_rec.front + Body::g_rec.rear, Body::g_rec.climax));
 						prof.push_back(std::format("受精 {}回　出産 {}人", Body::g_rec.conceive, g_kidsTotal));
 						std::string now = Womb::Name(st);
@@ -12842,6 +12913,8 @@ namespace
 						if (k->tier != 0xFF) tags.push_back(Stud::TierName(k->tier));
 						for (int w = 0; w < 6; ++w)
 							if (k->mask & (1u << w)) tags.push_back(std::string("弱点：") + Stud::kActName[w]);
+						if (k->pad & 1) tags.push_back("最後は生で");
+						if (k->pad & 2) tags.push_back("ゴムが破れた夜");
 					}
 					const int love = std::clamp(1 + conc + (m.poured > 2 ? 1 : 0) + (m.milk ? 1 : 0) + (m.first ? 1 : 0), 1, 4);
 					std::string hearts = "相性 ";
@@ -13599,6 +13672,118 @@ namespace
 		float         g_edge = 0.0f;
 		bool          g_edgeTold = false, g_tierTold = false;
 		float         g_watched = 0.0f;
+		// 0.18.52: the condom, done like it is in life. When he is about to go inside she stops him; the scene drops to her
+		// hands for a few seconds while he puts it on (the camera on them), then goes back to where it was. Taking it off
+		// is the same pause the other way. A hard man who can't finish asks for it; she answers with the key (or not).
+		RE::FormID    g_autoCid = 0;
+		bool          g_condomTried = false, g_raw = false, g_asked = false, g_busyPause = false;
+		float         g_askUntil = -1.0f;
+		void Pause(RE::Actor* a_him, float a_secs, std::function<void()> a_mid)
+		{
+			if (!a_him || g_busyPause) {
+				if (a_mid) a_mid();
+				return;
+			}
+			g_busyPause = true;
+			const RE::FormID id = a_him->GetFormID();
+			CallStatic("OThread", "GetScene", [id, a_secs, a_mid](const RE::BSScript::Variable& v) {
+				const std::string back = v.IsString() ? std::string(v.GetString()) : std::string();
+				auto him = RE::TESForm::LookupByID<RE::Actor>(id);
+				if (!him) {
+					g_busyPause = false;
+					if (a_mid) a_mid();
+					return;
+				}
+				std::vector<RE::Actor*> actors{ him, RE::PlayerCharacter::GetSingleton() };
+				CallStatic("OLibrary", "GetRandomSceneWithAction", [id, back, a_secs, a_mid](const RE::BSScript::Variable& r) {
+					const std::string hands = r.IsString() ? std::string(r.GetString()) : std::string();
+					if (!hands.empty()) CallStatic("OThread", "WarpTo", nullptr, static_cast<std::int32_t>(0), hands, false);
+					if (auto him = RE::TESForm::LookupByID<RE::Actor>(id); him && g_settings.camera) Camera(him, a_secs + 0.5f, false, 0.0f, 1u << (49 - 30));
+					Face(13, 45, 12);
+					Later(a_secs, [back, a_mid] {
+						if (a_mid) a_mid();
+						if (!back.empty()) CallStatic("OThread", "WarpTo", nullptr, static_cast<std::int32_t>(0), back, false);
+						Face(-1, 0);
+						g_busyPause = false;
+					});
+				}, actors, std::string("handjob"));
+			}, static_cast<std::int32_t>(0));
+		}
+		void PutOn(RE::Actor* a_him)
+		{
+			auto c = BestCondom();
+			if (!a_him || !c) return;
+			const RE::FormID id = a_him->GetFormID(), cid = c->GetFormID();
+			const std::string name = a_him->GetDisplayFullName() ? a_him->GetDisplayFullName() : "彼";
+			const auto p = Stud::Of(a_him);
+			static std::mt19937 rng{ std::random_device{}() };
+			static const char* kHer[] = { "「……待って。これ、着けて」", "「……そのままは、だめ。ほら」", "「……先に、これを」" };
+			Notify(kHer[rng() % 3]);
+			Blush(10.0f);
+			Later(1.6f, [name, tier = p.tier] {
+				static const char* kEasy[] = { "「……ああ、わかった」", "「……用意がいいな」" };
+				static const char* kHard[] = { "「……ゴムは好きじゃないんだがな」", "「……仕方ない、着けてやる」" };
+				Notify(name + (tier >= 2 ? kHard[rng() % 2] : kEasy[rng() % 2]));
+			});
+			Pause(a_him, 4.5f, [id, cid, name] {
+				auto him = RE::TESForm::LookupByID<RE::Actor>(id);
+				auto pc = RE::PlayerCharacter::GetSingleton();
+				auto c = RE::TESForm::LookupByID<RE::TESBoundObject>(cid);
+				if (!him || !c || CountOf(pc, c) <= 0) return;
+				CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "RemoveItem", nullptr, static_cast<RE::TESForm*>(c), static_cast<std::int32_t>(1), true, static_cast<RE::TESObjectREFR*>(him));
+				Later(0.4f, [id, cid, name] {
+					auto him = RE::TESForm::LookupByID<RE::Actor>(id);
+					auto c = RE::TESForm::LookupByID(cid);
+					if (!him || !c) return;
+					CallMethod(him, "Actor", "EquipItem", nullptr, c, true, true);
+					g_autoCid = cid;
+					g_assistCondom = cid;
+					KeepCondomOn(id, cid, 120);
+					BodyCountCondom();
+					Notify(name + "は少しもたつきながら、" + CondomWord(c) + "を着けた");
+					Log("condom: {:08X} put on {:08X} before going in", id, cid);
+				});
+			});
+		}
+		void TakeOff(RE::Actor* a_him, bool a_heAsked)
+		{
+			auto c = WornCondom(a_him);
+			if (!a_him || !c || g_raw) return;
+			const RE::FormID id = a_him->GetFormID(), cid = c->GetFormID();
+			const std::string name = a_him->GetDisplayFullName() ? a_him->GetDisplayFullName() : "彼";
+			g_raw = true;
+			g_askUntil = -1.0f;
+			Notify(a_heAsked ? "「……いいよ。外して」" : "「……外して。そのままで、いいから」");
+			Blush(20.0f);
+			Pause(a_him, 3.5f, [id, cid, name] {
+				auto him = RE::TESForm::LookupByID<RE::Actor>(id);
+				auto c = RE::TESForm::LookupByID(cid);
+				if (g_assistCondom == cid) g_assistCondom = 0;  // KeepCondomOn lets go of it
+				g_autoCid = 0;
+				if (!him || !c) return;
+				CallMethod(him, "Actor", "UnequipItem", nullptr, c, false, true);
+				CallMethod(static_cast<RE::TESObjectREFR*>(him), "ObjectReference", "RemoveItem", nullptr, c, static_cast<std::int32_t>(1), true, static_cast<RE::TESObjectREFR*>(nullptr));
+				Stud::Flag(id, 1);
+				Notify(name + "は避妊具を外した。……ここからは、生で");
+				int st = -1;
+				{
+					std::scoped_lock l(Womb::g_lock);
+					st = Womb::g_data.state;
+				}
+				if (st == 1 || g_lastCycle.load() == 1) {
+					Womb::Pop("危", "！！", Womb::Col(255, 90, 150, 1.0f));
+					Womb::Push("♥ 今日は危険日 ♥", "……今日は、危ない日なのに", Womb::Col(255, 110, 170, 1.0f));
+				}
+				Log("condom: {:08X} took it off, raw from here", id);
+			});
+		}
+		void RawKey()
+		{
+			if (g_men.empty()) return;
+			auto him = RE::TESForm::LookupByID<RE::Actor>(g_men.front());
+			if (!him || !WornCondom(him)) return;
+			TakeOff(him, g_askUntil > 0.0f && g_watched <= g_askUntil);
+		}
 		void Watch(std::uint32_t a_gen)
 		{
 			Later(2.0f, [a_gen] {
@@ -13617,8 +13802,20 @@ namespace
 					else if (k == p.strong) strong = true;
 				}
 				const float pace = std::clamp(g_settings.manPace, 0.1f, 1.5f) * p.endure;
-				const float m = act == 0 ? pace * 0.25f : weak ? pace * 1.9f : strong ? pace * 0.45f : pace;
+				float m = act == 0 ? pace * 0.25f : weak ? pace * 1.9f : strong ? pace * 0.45f : pace;
+				const bool sheathed = WearsCondom(him);
+				if (sheathed) m *= 0.85f;  // through the rubber he feels a little less
+				else if (g_raw) m *= 1.3f;  // and bare, after it, much more
 				CallStatic("OActor", "SetExcitementMultiplier", nullptr, him, m);
+				if (act & (Stud::kVag | Stud::kAnal)) Stud::Flag(him->GetFormID(), 4);  // 0.18.52: he has really been inside her
+				if (g_settings.autoCondom && !g_condomTried && !sheathed && !g_raw && (act & (Stud::kVag | Stud::kAnal)) && Body::g_rawWho.load() != him->GetFormID() && BestCondom()) {
+					g_condomTried = true;
+					PutOn(him);
+				}
+				if (g_askUntil > 0.0f && g_watched > g_askUntil && !g_raw) {
+					g_askUntil = -1.0f;
+					Notify(std::string(him->GetDisplayFullName() ? him->GetDisplayFullName() : "彼") + "「……わかった。このままでいい」");
+				}
 				g_watched += 2.0f;
 				const std::string name = him->GetDisplayFullName() ? him->GetDisplayFullName() : "彼";
 				if (act != g_lastAct) {
@@ -13644,8 +13841,17 @@ namespace
 				}
 				// the edge: is he close while she gives him nothing?
 				const RE::FormID id = him->GetFormID();
-				CallStatic("OActor", "GetExcitement", [id, act](const RE::BSScript::Variable& v) {
+				const bool askable = g_settings.condomAsk && sheathed && !g_asked && !g_raw && p.tier >= 2 && g_watched >= 150.0f;
+				CallStatic("OActor", "GetExcitement", [id, act, askable](const RE::BSScript::Variable& v) {
 					const float ex = v.IsFloat() ? v.GetFloat() : (v.IsInt() ? static_cast<float>(v.GetSInt()) : 0.0f);
+					if (askable && ex < 60.0f && !g_asked) {
+						g_asked = true;
+						g_askUntil = g_watched + 12.0f;
+						auto him = RE::TESForm::LookupByID<RE::Actor>(id);
+						const std::string name = him && him->GetDisplayFullName() ? him->GetDisplayFullName() : "彼";
+						Notify(name + "「……なあ。これ、外してもいいか？」");
+						Notify(std::format("（{}で外させる／何もしなければ、このまま）", Shime::KeyName(g_settings.rawKey)));
+					}
 					if (ex >= 85.0f && act == 0) {
 						g_edge += 2.0f;
 						if (!g_edgeTold) {
@@ -13683,6 +13889,9 @@ namespace
 			g_watched = 0.0f;
 			Watch(gen);
 			Stud::g_conquer = 1.0f;
+			g_autoCid = 0;
+			g_condomTried = g_raw = g_asked = g_busyPause = false;
+			g_askUntil = -1.0f;
 			for (int i = 0; i < 4; ++i) {
 				Later(0.8f + 0.2f * i, [i, gen] {
 					CallStatic("OThread", "GetActor", [gen](const RE::BSScript::Variable& v) {
@@ -13739,6 +13948,17 @@ namespace
 					Log("man: {:08X} tier {} edge {:.0f}s -> x{:.2f}", him->GetFormID(), p.tier, g_edge, c);
 				}
 			}
+			if (const RE::FormID cid = std::exchange(g_autoCid, 0); cid && !g_men.empty()) {  // 0.18.52: afterwards he takes it off (what is in it goes to her bottle)
+				if (g_assistCondom == cid) g_assistCondom = 0;
+				const RE::FormID id = g_men.front();
+				Later(4.0f, [id, cid] {
+					auto him = RE::TESForm::LookupByID<RE::Actor>(id);
+					auto c = RE::TESForm::LookupByID(cid);
+					if (him && c && WearsCondom(him)) CallMethod(him, "Actor", "UnequipItem", nullptr, c, false, true);
+				});
+			}
+			g_condomTried = g_raw = g_asked = g_busyPause = false;
+			g_askUntil = -1.0f;
 			g_lastAct = 0xFFFFFFFFu;
 			g_edge = 0.0f;
 			g_edgeTold = g_tierTold = false;
@@ -14099,6 +14319,12 @@ namespace
 	}
 	void PhotoStart(int a_kind) { Photo::Start(a_kind); }
 	bool PhotoKey(std::uint32_t a_code) { return Photo::Key(a_code); }
+	bool RawKeyHit()
+	{
+		if (Ladies::g_men.empty()) return false;
+		SKSE::GetTaskInterface()->AddTask([] { Ladies::RawKey(); });
+		return true;
+	}
 
 	namespace Test
 	{
