@@ -290,6 +290,15 @@
           }
         },
         {
+          "id": "bSweatBridge:Scene",
+          "text": "OStim でも汗をかく（Wet Function Redux）",
+          "type": "toggle",
+          "help": "Wet Function Redux は本来 SexLab の場面でしか汗をかかない。これをオンにすると、OStim の場面でも同じように汗が増え、イくたびに一段と濡れる。場面のあとも汗は残り、Wet Function の設定どおりに乾いていく",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
           "id": "bTiredAfter:Scene",
           "text": "事後にへたり込む",
           "type": "toggle",
