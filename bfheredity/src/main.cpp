@@ -1083,6 +1083,7 @@ namespace
 
 	void CollectDna();
 	namespace Chron { void Inside(RE::FormID a_who); void Conceived(); void Seed(RE::FormID a_who); }
+	namespace Kin { void OnConceive(RE::FormID a_father); void Open(); void Tick(); void Reset(); void Write(SKSE::SerializationInterface* a_ser); void Read(SKSE::SerializationInterface* a_ser, std::uint32_t a_len); }
 
 	void BodyToggle();
 	void QueueSnap(std::wstring a_path, float a_x0, float a_y0, float a_x1, float a_y1);  // 0.18.44: taken on the next frame
@@ -8220,7 +8221,7 @@ namespace
 		}
 		void Conceived()
 		{
-			if (g_lastSeed) Add(g_lastSeed, kConceive);
+			if (g_lastSeed) Add(g_lastSeed, kConceive), Kin::OnConceive(g_lastSeed);
 		}
 		void Seed(RE::FormID a_who) { g_lastSeed = a_who; First(a_who, kPour); }
 		const char* Title(std::uint8_t t)
@@ -9298,6 +9299,7 @@ namespace
 			Guard::Tick();
 			Body::Tick();
 			Rear::Tick();
+			Kin::Tick();
 			Unstick::Tick();
 			Markers::Tick();
 			FhuCondom::Tick();
@@ -9479,6 +9481,7 @@ namespace
 		if (a_ser->OpenRecord('MCNT', 1)) {
 			a_ser->WriteRecordData(Chron::g_cnt);
 		}
+		Kin::Write(a_ser);
 		if (a_ser->OpenRecord('CHRN', 1)) {
 			const std::uint32_t n = static_cast<std::uint32_t>(Chron::g_ev.size());
 			a_ser->WriteRecordData(n);
@@ -9512,6 +9515,7 @@ namespace
 		Stud::g_know = {};
 		Rear::Reset();
 		Chron::Reset();
+		Kin::Reset();
 		Stash::Reset();
 		Spank::Reset();
 		Lact::Reset();
@@ -9579,6 +9583,10 @@ namespace
 			}
 			if (type == kSerBal) {
 				a_ser->ReadRecordData(g_bal);
+				continue;
+			}
+			if (type == 'KREQ') {
+				Kin::Read(a_ser, length);
 				continue;
 			}
 			if (type == 'MCNT') {
@@ -12875,6 +12883,7 @@ namespace
 		void __stdcall Menu()
 		{
 			if (KKMenu::Button("種の標本棚・乳の棚を開く")) Toggle();
+			if (KKMenu::Button("血統の依頼を開く")) SKSE::GetTaskInterface()->AddTask([] { Kin::Open(); });
 			KKMenu::TextWrapped("集めた種の瓶を眺めて胎に注いだり、空の小瓶で母乳を搾って瓶にしたりできる。MCM の「標本棚のキー」でも開ける。");
 		}
 	}
@@ -13385,6 +13394,12 @@ namespace
 					KKMenu::AddRectFilled(dl, P(150, 1180), P(410, 1216), hov ? Cl(226, 84, 146, 0.95f) : Cl(120, 30, 70, 0.85f));
 					TC(280, 1198, 18, Cl(255, 240, 245, 1.0f), "今の姿を撮り直す");
 					if (hov && click) SKSE::GetTaskInterface()->AddTask([] { Shoot(true); });
+					{  // 0.18.53: the request book
+						const bool hk = In(430, 1180, 690, 1216);
+						KKMenu::AddRectFilled(dl, P(430, 1180), P(690, 1216), hk ? Cl(226, 84, 146, 0.95f) : Cl(150, 90, 30, 0.9f));
+						TC(560, 1198, 18, Cl(255, 240, 245, 1.0f), "♥ 血統の依頼 ♥");
+						if (hk && click) SKSE::GetTaskInterface()->AddTask([] { Kin::Open(); });
+					}
 					for (int k = 0; k < 2; ++k) {  // 0.18.46: or pose and frame it yourself
 						const float x0 = 80.0f + k * 200.0f;
 						const bool  h2 = In(x0, 1130, x0 + 190, 1166);
@@ -13812,6 +13827,469 @@ namespace
 		}
 	}
 	void BookToggle() { Book::Toggle(); }
+	// 0.18.53: 血統の依頼 - clans, houses and brokers ask for her womb. A request arrives every few days; she takes it or turns
+	// it down in the painted request book (same art as the prototype). Child requests: conceive by the right kind of man
+	// before the deadline, give birth, then hand the child over (full reward) or only let him acknowledge it (half). Bottle
+	// requests: bring seed or milk bottles. Fame raises the house rank. Co-save 'KREQ'.
+	namespace Kin
+	{
+		struct Tpl
+		{
+			const char* title; const char* who; const char* type; std::uint32_t rgb; int diff;
+			const char* letter[5]; const char* sign;
+			int kind;  // 0 child, 1 seed bottles, 2 milk bottles
+			const char* races; const char* raceText; int sex; int days; int special;  // special 1 one night, 2 festival nights
+			int count, minTier, gold, fame; const char* gift; const char* twist;
+		};
+		const Tpl kTpl[] = {
+			{ "氏族の剛き子", "ラルガシュバー砦 族長ヤマーズ", "跡継ぎ", 0x3f8f55, 3, { "「女よ。お前の胎のことは、砦にも聞こえている。", "　我が氏族は戦で多くの若者を失った。", "　剛き血を継ぐ子を、ひとり産んでくれ。", "　父は砦の男であれば誰でもよい。", "　産まれた子は氏族の子として育てよう」" }, "― 族長 ヤマーズ",
+				0, "オーク", "オーク", 0, 60, 0, 0, 0, 2000, 250, "氏族の友（砦で歓迎）", "子を託せば、砦の子として育てられる" },
+			{ "バトルボーン家の跡継ぎ", "ホワイトラン バトルボーン家", "跡継ぎ・競争", 0x4f7fc4, 3, { "「帝国に忠実な、ノルドの男子が要る。", "　グレイ・メーン家より先に、だ。", "　あの家に負けるわけにはいかん。", "　礼は弾む。……他言は無用だ」", "" }, "― バトルボーン家 当主",
+				0, "ノルド", "ノルド", 1, 90, 0, 0, 0, 3000, 200, "屋敷の客間", "女の子だったときは、依頼は果たせない" },
+			{ "魔の血を継ぐ子", "ウィンターホールド大学", "特性・魔力", 0x9a4fc4, 3, { "「魔力の素質は、血に宿るという説がある。", "　エルフかブレトンの父をもつ子を、", "　ひとり、研究させてほしい。", "　もちろん、危険なことはしない」", "" }, "― 大学 召喚術の教授",
+				0, "アルトマー,ダンマー,ボズマー,ブレトン", "エルフかブレトン", 0, 80, 0, 0, 0, 2500, 250, "魔術の書", "" },
+			{ "砂漠の戦士の血", "アリクルの商隊", "遠い血", 0xc0612c, 2, { "「我らの隊は、子を残せぬまま砂に消えた男が多い。", "　レッドガードの血を、この地に残したい。", "　生まれた子は、隊で大切に育てる」", "", "" }, "― 商隊の長",
+				0, "レッドガード", "レッドガード", 0, 90, 0, 0, 0, 2000, 200, "砂漠の香油", "" },
+			{ "しなやかな毛並み", "リフテン 毛皮商", "遠い血", 0xb08a3c, 3, { "「カジートの子は、すばしこくて愛らしい。", "　商隊の跡継ぎに、ひとり欲しいんだ。", "　……もちろん、母親には礼をするよ」", "", "" }, "― 毛皮商",
+				0, "カジート", "カジート", 0, 90, 0, 0, 0, 2200, 200, "上等な毛皮", "" },
+			{ "沼の子", "ウィンドヘルム 灰色地区の長老", "遠い血", 0x3c8a8a, 3, { "「我らの民は、この街で数を減らしている。", "　アルゴニアンの子を、ひとり授けてほしい。", "　沼の神々も、きっとお喜びになる」", "", "" }, "― 灰色地区の長老",
+				0, "アルゴニアン", "アルゴニアン", 0, 90, 0, 0, 0, 2000, 200, "ヒストの樹液", "" },
+			{ "予言の子", "マルカルス ディベラの巫女", "特別な夜", 0xe06a9a, 4, { "「次の“ディベラの祭り”の三夜に宿った子は、", "　女神の祝福を受けると予言されています。", "　その夜に、愛を交わしてください。", "　父となる方は、あなたが選んでよいのです」", "" }, "― ディベラの巫女",
+				0, "", "どの種族でも", 0, 15, 2, 0, 0, 3000, 300, "女神の加護", "その三夜を逃すと、次の祭りまで待つ" },
+			{ "一夜の契り", "吟遊詩人大学 名家の歌い手", "一度きり", 0xc09a3c, 5, { "「旅立つ前に、一夜だけ。", "　その一夜に子が宿るなら、", "　それを運命と呼ぼう」", "", "" }, "― 名家の歌い手",
+				0, "", "どの種族でも", 0, 30, 1, 0, 0, 2000, 250, "彼の歌", "その男とは一夜だけ。二度交わると運命ではなくなる" },
+			{ "乳母の頼み", "ソリチュード 青の宮殿", "乳", 0xd4a04f, 2, { "「宮殿の赤子が、乳を飲まなくて困っています。", "　あなたの乳は、とても甘いと聞きました。", "　瓶に五本、届けていただけませんか」", "", "" }, "― 青の宮殿 乳母頭",
+				2, "", "", 0, 0, 0, 5, 0, 1500, 150, "宮殿の客人", "" },
+			{ "種の収集家", "仲買人 ヴェイル", "種の瓶", 0x7a5a8a, 3, { "「血を比べる研究をしている。", "　違う種族の男の種を、三本。", "　濃いものほどありがたい」", "", "" }, "― 仲買人 ヴェイル",
+				1, "", "違う種族の", 0, 0, 0, 3, 50, 3000, 200, "仲買人の得意先", "" },
+			{ "濃い種を求む", "マルカルス 銀血家", "種の瓶", 0x8a8aa8, 4, { "「我が家の娘のために、最も濃い種を。", "　いちばん濃い瓶を、一本だけでいい。", "　金に糸目はつけん」", "", "" }, "― 銀血家の家令",
+				1, "", "どの種族でも", 0, 0, 0, 1, 100, 2500, 150, "銀血家の後ろ盾", "" },
+		};
+		constexpr int kTplN = static_cast<int>(std::size(kTpl));
+		enum St : std::uint8_t { kNone = 0, kOffer, kActive, kConceived, kReady, kDone, kFailed, kDeclined };
+		struct Req
+		{
+			std::uint8_t  tpl = 0xFF, state = kNone, how = 0, pad = 0;  // how: 1 handed over, 2 acknowledged only
+			float         offered = 0.0f, accepted = 0.0f, deadline = 0.0f, win = 0.0f;
+			RE::FormID    father = 0, kid = 0;
+			std::uint16_t kidsBefore = 0, pad2 = 0;
+		};
+		struct Save { std::int32_t fame = 0; float nextOffer = 0.0f; std::array<Req, 16> req{}; };
+		Save               g;
+		std::atomic<bool>* g_win = nullptr;
+		int                g_sel = -1, g_page = 0;
+		static const char* kRank[] = { "名もなき家", "知られた家", "名家", "旧家", "名門", "血統の宗家" };
+		static const int   kRankAt[] = { 0, 300, 1000, 2500, 5000, 10000 };
+		int Rank() { int r = 0; for (int i = 0; i < 6; ++i) if (g.fame >= kRankAt[i]) r = i; return r; }
+		bool RaceOk(const Tpl& t, RE::FormID a_man)
+		{
+			if (!*t.races) return true;
+			auto a = RE::TESForm::LookupByID<RE::Actor>(a_man);
+			const std::string r = a && a->GetRace() ? RaceName(a->GetRace()) : std::string();
+			if (r.empty()) return false;
+			const std::string all = t.races;
+			std::size_t p = 0;
+			while (p <= all.size()) {
+				const auto q = all.find(',', p);
+				if (all.substr(p, q == std::string::npos ? std::string::npos : q - p) == r) return true;
+				if (q == std::string::npos) break;
+				p = q + 1;
+			}
+			return false;
+		}
+		int KidsOf(RE::FormID a_father)
+		{
+			int n = 0;
+			for (auto& sl : g_slots) n += sl.state != State::kFree && sl.father == a_father && sl.actor != g_previewRef;
+			return n;
+		}
+		RE::FormID NewestKid(RE::FormID a_father)
+		{
+			RE::FormID k = 0;
+			float      at = -1.0f;
+			for (auto& sl : g_slots)
+				if (sl.state != State::kFree && sl.father == a_father && sl.actor != g_previewRef && sl.bornAt >= at) at = sl.bornAt, k = sl.actor;
+			return k;
+		}
+		int CountItem(RE::FormID a_id)
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			auto o = RE::TESForm::LookupByID<RE::TESBoundObject>(a_id);
+			return pc && o ? CountOf(pc, o) : 0;
+		}
+		int MilkHave() { int n = 0; for (auto id : Shelf::kMilk) n += CountItem(Own(id)); return n; }
+		// seed bottles that count for a request: {item, owner race} with at least the grade, one per race when races must differ
+		std::vector<std::pair<RE::FormID, std::string>> SeedHave(const Tpl& t)
+		{
+			std::vector<std::pair<RE::FormID, std::string>> out;
+			for (auto& d : g_dna) {
+				if (!d.tier || d.tier < t.minTier || CountItem(d.item) <= 0) continue;
+				const std::string race = RaceName(RE::TESForm::LookupByID<RE::TESRace>(d.race));
+				if (t.count > 1 && std::any_of(out.begin(), out.end(), [&](auto& x) { return x.second == race; })) continue;
+				out.push_back({ d.item, race });
+			}
+			return out;
+		}
+		bool CanBring(const Tpl& t)
+		{
+			if (t.kind == 2) return MilkHave() >= t.count;
+			if (t.kind == 1) return static_cast<int>(SeedHave(t).size()) >= t.count;
+			return false;
+		}
+		Req* Free()
+		{
+			for (auto& r : g.req) if (r.state == kNone || r.state == kDeclined) return &r;
+			Req* old = nullptr;
+			for (auto& r : g.req) if ((r.state == kDone || r.state == kFailed) && (!old || r.accepted < old->accepted)) old = &r;
+			return old;
+		}
+		void Offer()
+		{
+			static std::mt19937 rng{ std::random_device{}() };
+			std::vector<int> can;
+			for (int i = 0; i < kTplN; ++i) {
+				bool busy = false;
+				for (auto& r : g.req) busy |= r.tpl == i && (r.state >= kOffer && r.state <= kReady || (r.state == kDone && kTpl[i].kind == 0));
+				if (!busy) can.push_back(i);
+			}
+			if (can.empty()) return;
+			auto* r = Free();
+			if (!r) return;
+			*r = Req{};
+			r->tpl = static_cast<std::uint8_t>(can[rng() % can.size()]);
+			r->state = kOffer;
+			r->offered = GameDays();
+			Notify(std::string("血統の依頼が届いた：『") + kTpl[r->tpl].title + "』（" + kTpl[r->tpl].who + "）");
+			Womb::Push("♥ 血統の依頼 ♥", std::string("『") + kTpl[r->tpl].title + "』 ― 血統の書から依頼の帳面を開ける", Womb::Col(255, 190, 120, 1.0f));
+		}
+		void Reward(Req& r, bool a_half)
+		{
+			const auto& t = kTpl[r.tpl];
+			const int   gold = a_half ? t.gold / 2 : t.gold, fame = a_half ? t.fame / 2 : t.fame;
+			if (auto gd = RE::TESForm::LookupByID<RE::TESBoundObject>(0x00000F)) RE::PlayerCharacter::GetSingleton()->AddObjectToContainer(gd, nullptr, gold, nullptr);
+			const int before = Rank();
+			g.fame += fame;
+			r.state = kDone;
+			Notify(std::format("依頼『{}』を果たした。{}ゴールド、名声 +{}", t.title, gold, fame));
+			if (Rank() > before) Womb::Push("♥ 家の格が上がった ♥", std::string(kRank[before]) + " → " + kRank[Rank()], Womb::Col(255, 215, 120, 1.0f));
+		}
+		void Act(int a_idx, int a_btn)  // the buttons of the detail page
+		{
+			if (a_idx < 0 || a_idx >= 16) return;
+			auto& r = g.req[a_idx];
+			if (r.tpl >= kTplN) return;
+			const auto& t = kTpl[r.tpl];
+			if (r.state == kOffer) {
+				if (a_btn == 0) {
+					r.state = kActive;
+					r.accepted = GameDays();
+					r.deadline = t.days ? r.accepted + static_cast<float>(t.days) : 0.0f;
+					if (t.special == 2) r.win = r.accepted + 12.0f;  // the three festival nights
+					Notify(std::string("依頼『") + t.title + "』を受けた");
+				} else {
+					r.state = kDeclined;
+					Notify(std::string("依頼『") + t.title + "』を断った");
+				}
+				return;
+			}
+			if (r.state == kReady && t.kind == 0) {
+				if (a_btn == 0) {
+					if (auto kid = RE::TESForm::LookupByID<RE::Actor>(r.kid)) CallMethod(static_cast<RE::TESObjectREFR*>(kid), "ObjectReference", "Disable", nullptr, false);
+					r.how = 1;
+					Notify(std::string("子を『") + t.who + "』に託した。……大切に育てられるだろう");
+					Reward(r, false);
+				} else {
+					r.how = 2;
+					Notify("子は手元に残し、父の家に認知だけしてもらった");
+					Reward(r, true);
+				}
+				return;
+			}
+			if ((r.state == kActive) && t.kind != 0 && a_btn == 0 && CanBring(t)) {
+				auto pc = RE::PlayerCharacter::GetSingleton();
+				if (t.kind == 2) {
+					int left = t.count;
+					for (auto id : Shelf::kMilk) {
+						auto o = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(id));
+						const int n = std::min(left, CountItem(Own(id)));
+						if (o && n > 0) pc->RemoveItem(o, n, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr), left -= n;
+					}
+				} else {
+					auto have = SeedHave(t);
+					for (int i = 0; i < t.count && i < static_cast<int>(have.size()); ++i)
+						if (auto o = RE::TESForm::LookupByID<RE::TESBoundObject>(have[i].first)) pc->RemoveItem(o, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+				}
+				Reward(r, false);
+				return;
+			}
+			if ((r.state == kActive || r.state == kConceived) && a_btn == 1) {
+				r.state = kFailed;
+				g.fame = std::max(0, g.fame - 30);
+				Notify(std::string("依頼『") + t.title + "』を辞退した（名声 -30）");
+			}
+		}
+		void OnConceive(RE::FormID a_father)
+		{
+			if (!a_father) return;
+			const float now = GameDays();
+			for (auto& r : g.req) {
+				if (r.state != kActive || r.tpl >= kTplN) continue;
+				const auto& t = kTpl[r.tpl];
+				if (t.kind != 0 || !RaceOk(t, a_father)) continue;
+				if (t.special == 2 && (now < r.win || now > r.win + 3.0f)) continue;
+				if (t.special == 1) {
+					auto c = Chron::C(a_father, false);
+					if (c && c->scenes > 1) continue;
+				}
+				r.state = kConceived;
+				r.father = a_father;
+				r.kidsBefore = static_cast<std::uint16_t>(KidsOf(a_father));
+				Womb::Push("♥ 依頼の子を宿した ♥", std::string("『") + t.title + "』 ― あとは、産むだけ", Womb::Col(255, 150, 200, 1.0f));
+				break;
+			}
+		}
+		void Tick()
+		{
+			const float now = GameDays();
+			if (g.nextOffer <= 0.0f) g.nextOffer = now + 0.3f;
+			if (now >= g.nextOffer) {
+				int open = 0;
+				for (auto& r : g.req) open += r.state >= kOffer && r.state <= kReady;
+				if (open < 4) Offer();
+				static std::mt19937 rng{ std::random_device{}() };
+				g.nextOffer = now + 2.0f + static_cast<float>(rng() % 3);
+			}
+			for (auto& r : g.req) {
+				if (r.tpl >= kTplN) continue;
+				const auto& t = kTpl[r.tpl];
+				if (r.state == kOffer && now - r.offered > 10.0f) r.state = kNone;  // the letter is gone
+				if (r.state == kActive && t.kind == 0 && r.deadline > 0.0f && now > r.deadline) {
+					r.state = kFailed;
+					g.fame = std::max(0, g.fame - 50);
+					Notify(std::string("依頼『") + t.title + "』の期限が過ぎた（名声 -50）");
+				}
+				if (r.state == kConceived && KidsOf(r.father) > r.kidsBefore) {
+					r.kid = NewestKid(r.father);
+					bool ok = true;
+					if (t.sex) {
+						bool girl = false;
+						for (auto& sl : g_slots) if (sl.actor == r.kid) if (auto npc = RE::TESForm::LookupByID<RE::TESNPC>(sl.base)) girl = npc->GetSex() == RE::SEX::kFemale;
+						ok = (t.sex == 1) != girl;
+					}
+					r.state = ok ? kReady : kFailed;
+					Notify(ok ? std::string("依頼『") + t.title + "』の子が生まれた。依頼の帳面から届けられる" : std::string("依頼『") + t.title + "』は果たせなかった（望まれた子ではなかった）");
+				}
+			}
+		}
+		void Reset() { g = Save{}; g_sel = -1; }
+		void Write(SKSE::SerializationInterface* a_ser) { if (a_ser->OpenRecord('KREQ', 1)) a_ser->WriteRecordData(g); }
+		void Read(SKSE::SerializationInterface* a_ser, std::uint32_t a_len) { g = Save{}; a_ser->ReadRecordData(&g, std::min<std::uint32_t>(a_len, sizeof(Save))); }
+		void Open()
+		{
+			if (!g_win) return;
+			if (Book::g_win) Book::g_win->store(false);
+			Book::Refresh();
+			g_win->store(true);
+		}
+		void __stdcall Render()
+		{
+			using V2 = KKMenu::ImVec2;
+			const auto vp = KKMenu::MainViewportSize();
+			if (vp.x <= 0) return;
+			KKMenu::SetNextWindowPos(V2{ 0, 0 });
+			KKMenu::SetNextWindowSize(vp);
+			if (!KKMenu::BeginFlags("##BFH_Kin", 431)) { KKMenu::End(); return; }
+			auto        dl = KKMenu::WindowDrawList();
+			const float s = std::min(vp.x / 1800.0f, vp.y / 1300.0f);
+			const float ox = (vp.x - 1800.0f * s) * 0.5f, oy = (vp.y - 1300.0f * s) * 0.5f;
+			auto        P = [&](float x, float y) { return V2{ ox + x * s, oy + y * s }; };
+			const V2    mouse = KKMenu::MousePos();
+			const bool  click = KKMenu::MouseClicked();
+			auto In = [&](float x0, float y0, float x1, float y1) { const V2 a = P(x0, y0), b = P(x1, y1); return mouse.x >= a.x && mouse.x <= b.x && mouse.y >= a.y && mouse.y <= b.y; };
+			auto Cl = [](int r, int g2, int b, float a) { return Womb::Col(r, g2, b, a); };
+			auto T = [&](float x, float y, float size, std::uint32_t col, const std::string& t) { KKMenu::AddText(dl, size * s, P(x, y), col, t.c_str()); };
+			auto W = [&](const std::string& t, float size) { return size * 0.98f * static_cast<float>(Book::Chars(t.c_str())); };
+			auto TR = [&](float x, float y, float size, std::uint32_t col, const std::string& t) { T(x - W(t, size), y, size, col, t); };
+			auto TC = [&](float x, float y, float size, std::uint32_t col, const std::string& t) { T(x - W(t, size) * 0.5f, y - size * 0.55f, size, col, t); };
+			const auto dir = std::filesystem::current_path() / L"Data" / L"SKSE" / L"Plugins" / L"BFHeredity" / L"book";
+			auto Img = [&](const wchar_t* f, float x, float y, float w, float h) { if (auto t = BodyTex::Get((dir / f).wstring())) KKMenu::AddImage(dl, t, P(x, y), P(x + w, y + h), 0xFFFFFFFF); };
+			auto RGB = [&](std::uint32_t c, float a) { return Cl((c >> 16) & 255, (c >> 8) & 255, c & 255, a); };
+			const auto INK = Cl(59, 12, 34, 1.0f), SUB = Cl(154, 107, 60, 1.0f), HOT = Cl(194, 48, 111, 1.0f), CREAM = Cl(255, 236, 190, 1.0f), PINKT = Cl(255, 215, 232, 1.0f);
+			auto Pill = [&](float x, float y, const std::string& t, std::uint32_t c0, std::uint32_t c1) {
+				const float w = W(t, 16) + 30.0f;
+				KKMenu::AddRectGradient(dl, P(x + 15, y), P(x + w - 15, y + 30), c0, c0, c1, c1);
+				KKMenu::AddCircleFilled(dl, P(x + 15, y + 15), 15 * s, c0, 16);
+				KKMenu::AddCircleFilled(dl, P(x + w - 15, y + 15), 15 * s, c1, 16);
+				T(x + 15, y + 6, 16, Cl(255, 255, 255, 1.0f), t);
+				return w;
+			};
+			KKMenu::AddRectFilled(dl, V2{ 0, 0 }, vp, Cl(6, 4, 8, 0.92f));
+			Img(L"quest_base.jpg", 0, 0, 1800, 1300);
+			const float now = GameDays();
+			// house rank and counts
+			const int rk = Rank();
+			T(680, 104, 40, CREAM, std::string(kRank[rk]) + (rk < 5 ? std::string(" → ") + kRank[rk + 1] : std::string()));
+			const int nextAt = rk < 5 ? kRankAt[rk + 1] : kRankAt[5];
+			const float fr = std::clamp(rk < 5 ? static_cast<float>(g.fame - kRankAt[rk]) / static_cast<float>(nextAt - kRankAt[rk]) : 1.0f, 0.0f, 1.0f);
+			if (fr > 0.0f) KKMenu::AddRectGradient(dl, P(741, 173), P(741 + 358.0f * fr, 187), Cl(255, 210, 122, 1.0f), Cl(255, 210, 122, 1.0f), Cl(201, 144, 44, 1.0f), Cl(201, 144, 44, 1.0f));
+			T(1110, 166, 18, CREAM, std::format("{} / {}", g.fame, nextAt));
+			int active = 0, done = 0;
+			std::set<int> trust;
+			for (auto& r : g.req) { active += r.state >= kActive && r.state <= kReady; if (r.state == kDone) ++done, trust.insert(r.tpl); }
+			T(1250, 110, 36, CREAM, std::format("{} 件", active));
+			T(1425, 110, 36, CREAM, std::format("{} 件", done));
+			T(1600, 110, 36, CREAM, std::format("{} 家", trust.size()));
+			if (rk < 5) T(1250, 176, 17, Cl(231, 169, 198, 1.0f), std::format("次の格まで：あと {} の名声", nextAt - g.fame));
+			// the list: open ones first, then the finished ones
+			std::vector<int> order;
+			for (int pass = 0; pass < 3; ++pass)
+				for (int i = 0; i < 16; ++i) {
+					const auto st = g.req[i].state;
+					if (g.req[i].tpl >= kTplN) continue;
+					if ((pass == 0 && st >= kActive && st <= kReady) || (pass == 1 && st == kOffer) || (pass == 2 && (st == kDone || st == kFailed))) order.push_back(i);
+				}
+			if (order.empty()) T(80, 400, 22, SUB, "まだ、依頼は届いていない。……そのうち、噂を聞いた者が訪ねてくる");
+			const int pages = std::max(1, static_cast<int>((order.size() + 4) / 5));
+			g_page = std::clamp(g_page, 0, pages - 1);
+			if (g_sel < 0 && !order.empty()) g_sel = order.front();
+			for (int k = 0; k < 5; ++k) {
+				const int oi = g_page * 5 + k;
+				if (oi >= static_cast<int>(order.size())) break;
+				const int   i = order[oi];
+				const auto& r = g.req[i];
+				const auto& t = kTpl[r.tpl];
+				const float y = 366.0f + k * 172.0f;
+				const bool  fin = r.state == kDone || r.state == kFailed;
+				Img(fin ? L"q_row_d.png" : (i == g_sel ? L"q_row_s.png" : L"q_row_n.png"), 40, y - 20, 856, 192);
+				KKMenu::AddRectFilled(dl, P(68, y + 8), P(76, y + 144), RGB(t.rgb, 1.0f));
+				T(94, y + 16, 28, fin ? Cl(138, 122, 112, 1.0f) : INK, t.title);
+				T(94, y + 56, 18, SUB, std::string("依頼主：") + t.who);
+				std::string cond = t.kind == 0 ? std::string(t.raceText) + "の" + (t.sex == 1 ? "男の子" : t.sex == 2 ? "女の子" : "子") : t.kind == 2 ? std::format("母乳の瓶 {}本", t.count) : std::format("種の瓶 {}本（濃さ{}%以上）", t.count, t.minTier ? t.minTier : 30);
+				T(94, y + 84, 19, INK, "条件：" + cond);
+				const float prog = r.state == kOffer ? 0.0f : r.state == kActive ? (t.kind ? std::min(1.0f, static_cast<float>(t.kind == 2 ? MilkHave() : static_cast<int>(SeedHave(t).size())) / t.count) : 0.15f) : r.state == kConceived ? 0.6f : 1.0f;
+				KKMenu::AddRectFilled(dl, P(94, y + 122), P(514, y + 136), Cl(233, 211, 187, 1.0f));
+				if (prog > 0) KKMenu::AddRectFilled(dl, P(94, y + 122), P(94 + 420.0f * prog, y + 136), RGB(t.rgb, 1.0f));
+				static const char* kStText[] = { "", "新しい依頼", "相手探し", "妊娠中", "届けられる", "報酬受取済", "失敗", "" };
+				T(530, y + 114, 18, RGB(t.rgb, 1.0f), kStText[r.state]);
+				std::string lim = fin ? (r.state == kDone ? "達成" : "失敗") : r.state == kOffer ? std::format("返事まで {} 日", std::max(0, static_cast<int>(r.offered + 10.0f - now))) : (r.deadline > 0 && r.state == kActive ? std::format("あと {} 日", std::max(0, static_cast<int>(r.deadline - now))) : std::string());
+				TR(846, y + 18, 20, fin ? Cl(138, 122, 112, 1.0f) : HOT, lim);
+				if (fin) Img(r.state == kDone ? L"q_stamp_done.png" : L"q_stamp_fail.png", 600, y + 4, 225, 150);
+				if (In(60, y, 876, y + 152) && click) g_sel = i;
+			}
+			if (pages > 1) {
+				if (g_page > 0) { TC(380, 1228, 18, INK, "◀"); if (In(360, 1212, 400, 1244) && click) --g_page; }
+				TC(460, 1228, 16, SUB, std::format("{} / {}", g_page + 1, pages));
+				if (g_page < pages - 1) { TC(540, 1228, 18, INK, "▶"); if (In(520, 1212, 560, 1244) && click) ++g_page; }
+			}
+			// the detail
+			if (g_sel >= 0 && g_sel < 16 && g.req[g_sel].tpl < kTplN) {
+				const auto& r = g.req[g_sel];
+				const auto& t = kTpl[r.tpl];
+				T(970, 288, 34, HOT, std::string("～ ") + t.title + " ～");
+				std::string stars;
+				for (int i = 0; i < 5; ++i) stars += i < t.diff ? "★" : "☆";
+				TR(1730, 300, 16, HOT, "難易度 " + stars);
+				KKMenu::AddLine(dl, P(960, 346), P(1740, 346), Cl(232, 189, 106, 1.0f), 2.0f * s);
+				Img(L"q_letter.png", 970, 368, 760, 226);
+				for (int i = 0; i < 5; ++i) if (*t.letter[i]) T(996, 388.0f + i * 38.0f, 21, Cl(74, 42, 20, 1.0f), t.letter[i]);
+				TR(1706, 556, 19, Cl(106, 74, 32, 1.0f), t.sign);
+				T(970, 614, 24, INK, "条件");
+				struct C { std::string text; bool ok; };
+				std::vector<C> cs;
+				if (t.kind == 0) {
+					std::string man = *t.races ? std::string("父が") + t.raceText + "であること" : std::string("父は、あなたが選んでよい");
+					if (t.special == 1) man = "その男とは、一夜だけで身ごもること";
+					cs.push_back({ man, r.state >= kConceived && r.state != kFailed });
+					cs.push_back({ "身ごもること（受精を確認）", r.state >= kConceived && r.state != kFailed });
+					cs.push_back({ t.sex == 1 ? "男の子を産むこと" : t.sex == 2 ? "女の子を産むこと" : "子を産むこと", r.state == kReady || r.state == kDone });
+					if (t.special == 2) cs.push_back({ r.state == kOffer ? "祭りの三夜（受けてから12日目〜）に身ごもること" : std::format("祭りの三夜（{}〜）に身ごもること", Chron::DateOf(r.win)), r.state >= kConceived && r.state != kFailed });
+					else cs.push_back({ r.state == kActive ? std::format("期限までに身ごもること（あと {} 日）", std::max(0, static_cast<int>(r.deadline - now))) : std::format("期限までに身ごもること（{}日）", t.days), r.state >= kConceived && r.state != kFailed });
+				} else if (t.kind == 2) {
+					const int have = MilkHave();
+					cs.push_back({ std::format("母乳の瓶を {}本（手持ち {}本）", t.count, have), have >= t.count || r.state == kDone });
+					cs.push_back({ "味は問わない", true });
+					cs.push_back({ "瓶を割らずに届けること", r.state == kDone });
+				} else {
+					const int have = static_cast<int>(SeedHave(t).size());
+					cs.push_back({ std::format("種の瓶を {}本（揃っているのは {}本）", t.count, have), have >= t.count || r.state == kDone });
+					cs.push_back({ t.count > 1 ? "それぞれ、違う種族の男の種であること" : std::format("濃さ {}% の瓶であること", t.minTier), have >= t.count || r.state == kDone });
+					cs.push_back({ "瓶を割らずに届けること", r.state == kDone });
+				}
+				for (std::size_t i = 0; i < cs.size(); ++i) {
+					const float y = 654.0f + i * 40.0f;
+					Img(cs[i].ok ? L"q_chk_1.png" : L"q_chk_0.png", 972, y, 34, 34);
+					T(1014, y + 2, 21, cs[i].ok ? INK : Cl(122, 90, 74, 1.0f), cs[i].text);
+				}
+				// the men (from her book) who fit, or the bottles she holds
+				T(970, 828, 24, INK, t.kind == 0 ? "条件に合う男（血統の書より）" : t.kind == 2 ? "手持ちの乳" : "手持ちの種の瓶");
+				int row = 0;
+				if (t.kind == 0) {
+					for (auto& m : Book::g_men) {
+						if (row >= 3) break;
+						if (!RaceOk(t, m.id) && m.id != r.father) continue;
+						const float y = 864.0f + row * 80.0f;
+						const bool  isFather = m.id == r.father;
+						Img(isFather ? L"q_man_1.png" : L"q_man_0.png", 964, y - 4, 768, 80);
+						KKMenu::AddCircleFilled(dl, P(1012, y + 34), 28 * s, RGB(t.rgb, 1.0f), 24);
+						const auto g0 = Book::Glyphs(m.name);
+						TC(1012, y + 36, 26, Cl(255, 255, 255, 1.0f), g0.empty() ? "？" : g0[0]);
+						T(1056, y + 8, 24, INK, m.name);
+						T(1056 + W(m.name, 24) + 12, y + 16, 16, SUB, m.race);
+						auto c = Chron::C(m.id, false);
+						std::string info = std::format("逢瀬 {}回　子 {}人", c ? c->scenes : 0, m.kids.size());
+						T(1056, y + 42, 18, HOT, info);
+						if (isFather) Pill(1560, y + 20, "父（受精済）", Cl(239, 111, 160, 1.0f), Cl(179, 36, 95, 1.0f));
+						++row;
+					}
+					if (!row) T(990, 880, 19, SUB, "まだ、条件に合う男と出会っていない");
+				} else if (t.kind == 2) {
+					T(990, 880, 20, INK, std::format("母乳の瓶　{} 本", MilkHave()));
+				} else {
+					for (auto& [item, race] : SeedHave(t)) {
+						if (row >= 3) break;
+						for (auto& d : g_dna) if (d.item == item) T(990, 870.0f + row * 40.0f, 20, INK, "・" + d.name);
+						++row;
+					}
+					if (!row) T(990, 880, 19, SUB, "条件に合う瓶を、まだ持っていない");
+				}
+				// reward
+				T(970, 1110, 24, INK, "報酬");
+				float xx = 1040;
+				xx += Pill(xx, 1112, std::format("{} ゴールド", t.gold), Cl(224, 168, 74, 1.0f), Cl(168, 116, 44, 1.0f)) + 10;
+				xx += Pill(xx, 1112, std::format("名声 +{}", t.fame), Cl(224, 168, 74, 1.0f), Cl(168, 116, 44, 1.0f)) + 10;
+				Pill(xx, 1112, t.gift, Cl(224, 168, 74, 1.0f), Cl(168, 116, 44, 1.0f));
+				if (*t.twist) T(970, 1150, 15, HOT, std::string("◆ ") + t.twist);
+				// buttons
+				std::string b0, b1;
+				bool        on0 = true;
+				if (r.state == kOffer) b0 = "依頼を受ける", b1 = "断る";
+				else if (r.state == kReady) b0 = "子を託す", b1 = "認知だけ（報酬半分）";
+				else if (r.state == kActive && t.kind) b0 = "届ける", on0 = CanBring(t), b1 = "依頼を辞退する";
+				else if (r.state == kActive || r.state == kConceived) b0 = r.state == kConceived ? "産まれたら届けられる" : "身ごもったら進む", on0 = false, b1 = "依頼を辞退する";
+				if (!b0.empty()) {
+					Img(on0 ? L"q_btn_0.png" : L"q_btn_2.png", 964, 1180, 382, 60);
+					TC(1155, 1212, 22, Cl(255, 255, 255, 1.0f), b0);
+					if (on0 && In(970, 1186, 1340, 1234) && click) { const int i = g_sel; SKSE::GetTaskInterface()->AddTask([i] { Act(i, 0); }); }
+				}
+				if (!b1.empty()) {
+					Img(L"q_btn_1.png", 1354, 1180, 382, 60);
+					TC(1545, 1212, 22, Cl(255, 255, 255, 1.0f), b1);
+					if (In(1360, 1186, 1730, 1234) && click) { const int i = g_sel; SKSE::GetTaskInterface()->AddTask([i] { Act(i, 1); }); }
+				}
+			}
+			TC(1700, 1278, 18, Cl(243, 214, 228, In(1640, 1262, 1760, 1294) ? 1.0f : 0.75f), "閉じる");
+			if ((In(1640, 1262, 1760, 1294) && click) || KKMenu::KeyPressed(526)) g_win->store(false);
+			KKMenu::End();
+		}
+		void Init()
+		{
+			if (KKMenu::Installed()) {
+				g_win = KKMenu::AddWindow(Render);
+				if (g_win) g_win->store(false);
+			}
+		}
+	}
+
 	void QueueSnap(std::wstring a_path, float a_x0, float a_y0, float a_x1, float a_y1)
 	{
 		std::scoped_lock l(Book::g_snapLock);
@@ -15754,6 +16232,7 @@ namespace
 				Shelf::Init();
 				Quick::Init();
 				Rear::Init();
+				Kin::Init();
 				Book::Init();
 			}
 			std::thread([] {
