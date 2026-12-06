@@ -88,6 +88,7 @@ namespace
 		bool          outfitFx = true;          // 0.18.41: men react to what she wears
 		bool          dangerCutin = true;       // 0.18.41: 今日は危険日 when a scene starts on her fertile days
 		bool          tiredAfter = true;
+		bool          reactVoice = true;        // 0.18.42: she cries out when slapped / sucked hard (SexLab voices)
 		bool          tiredCam = true;          // 0.18.40: during the pose, the camera comes round to her face, then down her body        // 0.18.33: SL Too Tired To Move pose after a scene she climaxed in
 		int           tiredClimax = 2;          // climaxes in one scene needed for it
 		int           testFilm = 0;             // 0.18.30: MCM テスト page - which scene to play once the menu closes
@@ -212,6 +213,8 @@ namespace
 				g_settings.sweatAmount = static_cast<float>(std::atof(val.c_str()));
 			} else if (key == "bsweatbridge") {
 				g_settings.sweatBridge = b();
+			} else if (key == "breactvoice") {
+				g_settings.reactVoice = b();
 			} else if (key == "btiredcam") {
 				g_settings.tiredCam = b();
 			} else if (key == "bseductiveidle") {
@@ -2894,6 +2897,107 @@ namespace
 	namespace Ladies { void Start(); void Climax(); void End(); }
 	namespace Allure { int Level(); void Tick(); void SceneHim(RE::Actor* him); }
 	namespace Lact { bool On(); float Full(); float HoursLeft(); bool Pregnant(); void Inject(); void Climax(); void Tick(); void Load(); void Reset(); bool Fan(RE::Actor* a); }
+	// 0.18.42: drinks brewed at the alchemy lab. Our three effects (排卵誘発・火照り・乳の張り) sit on three ingredients that
+	// apothecaries stock; whatever the game names the brew, the DLL reads its effects when she drinks it.
+	namespace Brew
+	{
+		bool Use(RE::FormID a_item)
+		{
+			auto alch = RE::TESForm::LookupByID<RE::AlchemyItem>(a_item);
+			if (!alch || alch->IsFood()) {
+				return false;
+			}
+			bool ovul = false, heat = false, milk = false;
+			for (auto e : alch->effects) {
+				auto m = e ? e->baseEffect : nullptr;
+				if (!m) {
+					continue;
+				}
+				const auto id = m->GetFormID();
+				if (id == Own(PoolData::kEffOvulate)) ovul = true;
+				else if (id == Own(PoolData::kEffHeat)) heat = true;
+				else if (id == Own(PoolData::kEffMilk)) milk = true;
+			}
+			if (!ovul && !heat && !milk) {
+				return false;
+			}
+			auto        pc = RE::PlayerCharacter::GetSingleton();
+			const float skill = pc ? pc->AsActorValueOwner()->GetActorValue(RE::ActorValue::kAlchemy) : 0.0f;
+			Log("brew: drank {:08X} ovul={} heat={} milk={} alchemy={}", a_item, ovul, heat, milk, skill);
+			float delay = 0.3f;
+			if (ovul) {
+				if (skill >= 60.0f) {
+					UseDrugInstant();
+				} else {
+					UseDrugGentle();
+				}
+				delay += 1.5f;
+			}
+			if (heat) {
+				Later(delay, [] { UseAphDrink(); });
+				delay += 1.5f;
+			}
+			if (milk) {
+				Later(delay, [] { Lact::Inject(); });
+			}
+			return true;
+		}
+		const RE::FormID kIngr[] = { PoolData::kIngrMoon, PoolData::kIngrMilk, PoolData::kIngrHeat };
+		void Keywords()
+		{
+			static bool s_done = false;
+			if (s_done) {
+				return;
+			}
+			s_done = true;
+			auto kw = RE::TESForm::LookupByEditorID<RE::BGSKeyword>("VendorItemIngredient");
+			for (auto id : kIngr) {
+				auto in = RE::TESForm::LookupByID<RE::IngredientItem>(Own(id));
+				if (in && kw && !in->HasKeyword(kw)) {
+					in->AddKeyword(kw);
+				}
+			}
+		}
+		std::unordered_map<RE::FormID, int> g_stocked;  // vendor faction -> the game day its chest was topped up
+		void Stock(RE::Actor* a)
+		{
+			Keywords();
+			auto fac = a ? a->GetVendorFaction() : nullptr;
+			if (!fac) {
+				return;
+			}
+			auto kw = RE::TESForm::LookupByEditorID<RE::BGSKeyword>("VendorItemIngredient");
+			auto list = fac->vendorData.vendorSellBuyList;
+			auto chest = fac->vendorData.merchantContainer;
+			if (!kw || !list || !chest || fac->vendorData.vendorValues.notBuySell || !list->HasForm(kw)) {
+				return;
+			}
+			const int day = static_cast<int>(GameDays());
+			auto&     last = g_stocked[fac->GetFormID()];
+			if (last == day) {
+				return;
+			}
+			last = day;
+			static std::mt19937 s_rng{ std::random_device{}() };
+			auto                counts = chest->GetInventoryCounts();
+			for (auto id : kIngr) {
+				auto in = RE::TESForm::LookupByID<RE::IngredientItem>(Own(id));
+				if (!in) {
+					continue;
+				}
+				int have = 0;
+				if (auto it = counts.find(in); it != counts.end()) {
+					have = it->second;
+				}
+				const int want = 2 + static_cast<int>(s_rng() % 3);
+				if (have < want) {
+					chest->AddObjectToContainer(in, nullptr, want - have, nullptr);
+				}
+			}
+			Log("brew: stocked the ingredients for {:08X}", fac->GetFormID());
+		}
+	}
+
 	bool UsePregnancyItem(RE::FormID a_item)
 	{
 		if (a_item == Own(PoolData::kLactInject)) {  // 0.18.24
@@ -2929,7 +3033,7 @@ namespace
 		} else if (a_item == Own(PoolData::kContraceptive)) {
 			UseContraceptive();
 		} else {
-			return false;
+			return Brew::Use(a_item);
 		}
 		return true;
 	}
@@ -10853,6 +10957,7 @@ namespace
 						g_lastTalk = a->GetFormID();
 						Assign(a);
 						MilkWish(a);
+						Brew::Stock(a);
 					}
 				});
 				return RE::BSEventNotifyControl::kContinue;
@@ -11055,6 +11160,28 @@ namespace
 				}
 			}
 			g_level = g_k[kButt].level;
+			// 0.18.42: her voice - a sharp cry while she is slapped, a sweet one when sucked hard, a soft one under his hands.
+			// Short and spaced out, so OStim's own moans still carry the scene.
+			if (g_settings.reactVoice) {
+				static int          s_next = 0;
+				static std::mt19937 s_rng{ std::random_device{}() };
+				auto R = [](int a, int b) { return a + static_cast<int>(s_rng() % static_cast<unsigned>(b - a + 1)); };
+				if (s_n >= s_next) {
+					auto pc = RE::PlayerCharacter::GetSingleton();
+					if (g_act[kButt].load()) {
+						Voice(pc, Heat::kHot);
+						Blush(6.0f);
+						s_next = s_n + R(3, 5);
+					} else if (g_act[kSuck].load() && g_k[kSuck].level >= 0.35f) {
+						Voice(pc, g_k[kSuck].level >= 0.7f ? Heat::kHot : Heat::kMedium);
+						Blush(4.0f);
+						s_next = s_n + R(5, 8);
+					} else if (g_act[kGrope].load()) {
+						Voice(pc, Heat::kMild);
+						s_next = s_n + R(7, 10);
+					}
+				}
+			}
 			// the shape: drawn out while she is being sucked, settling back over about three game hours
 			{
 				static double s_last = now;
@@ -12176,6 +12303,20 @@ namespace
 			case 14:
 				Notify(std::format("今の格好の段階：{}（0ふつう 1可愛い 2色っぽい 3ビキニ・半裸 4下着だけ 5裸）", Allure::Level()));
 				break;
+			case 15: {  // 0.18.42: the marks, at once, with her voice
+				auto pc = RE::PlayerCharacter::GetSingleton();
+				Spank::Hit(Spank::kButt, 0.7f);
+				Voice(pc, Heat::kHot);
+				Womb::Pop("尻", "＋＋", Womb::Col(255, 120, 130, 1.0f));
+				Later(1.6f, [] { Spank::Hit(Spank::kGrope, 0.5f); Voice(RE::PlayerCharacter::GetSingleton(), Heat::kMild); });
+				Later(3.2f, [] {
+					Spank::Hit(Spank::kSuck, 0.6f);
+					Voice(RE::PlayerCharacter::GetSingleton(), Heat::kMedium);
+					Blush(12.0f);
+					Notify("（テスト）お尻の叩き跡・胸の指の跡・吸い跡を付けた。数時間〜数日で消える");
+				});
+				break;
+			}
 			default:
 				break;
 			}
