@@ -334,6 +334,28 @@
           }
         },
         {
+          "id": "bSweatLife:Scene",
+          "text": "ふだんの汗（DripSim）",
+          "type": "toggle",
+          "help": "走る・戦う・スタミナを使う・重い鎧・妊娠の後半で汗がじわじわ増え、動きを止めると汗の玉がどっと噴き出して流れる。発情しているときや排卵日はうっすら汗ばむ。休むと引き、雪の中ではすぐ引く。水の中や雨のときは DripSim の水・雨に任せる",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "fSweatAmount:Scene",
+          "text": "汗の量",
+          "type": "slider",
+          "help": "汗の量の全体の倍率（行為の汗もふだんの汗も）。0.5 で控えめ、2.0 でびっしょり",
+          "valueOptions": {
+            "min": 0.2,
+            "max": 2.0,
+            "step": 0.1,
+            "formatString": "{1}",
+            "sourceType": "ModSettingFloat"
+          }
+        },
+        {
           "id": "bTiredAfter:Scene",
           "text": "事後にへたり込む",
           "type": "toggle",
