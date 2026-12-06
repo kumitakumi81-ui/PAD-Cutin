@@ -7114,11 +7114,34 @@ namespace
 			std::int32_t bitten = 0;  // 0.18.25
 			std::uint32_t buffId[8]{};  // 0.18.26: men who drank her milk (乳の滋養) and until when
 			double        buffUntil[8]{};
+			std::int32_t  place[6]{};   // 0.18.50: where her scenes were: 0 village, 1 city, 2 inn, 3 her home, 4 the wild, 5 other (appended)
 		};
 		Rec g_rec;
 		std::atomic<RE::FormID> g_rawWho{ 0 };  // 0.18.18: the man she let in bare (asked for it in the talk)
 		std::atomic_bool        g_rawDone{ false };
 		bool Virgin() { return g_rec.front == 0 && g_rec.firstWho == 0 && !g_rec.pastDone; }
+		// 0.18.50: the kind of place she is in, by the keywords of her location and the ones above it
+		int PlaceKind()
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			auto loc = pc ? pc->GetCurrentLocation() : nullptr;
+			if (!loc) return 4;
+			bool inn = false, city = false, town = false, home = false, dwell = false;
+			for (auto l = loc; l; l = l->parentLoc) {
+				inn |= l->HasKeywordString("LocTypeInn");
+				city |= l->HasKeywordString("LocTypeCity");
+				town |= l->HasKeywordString("LocTypeTown") || l->HasKeywordString("LocTypeSettlement") || l->HasKeywordString("LocTypeFarm");
+				home |= l->HasKeywordString("LocTypePlayerHouse");
+				dwell |= l->HasKeywordString("LocTypeDungeon") || l->HasKeywordString("LocTypeCave") || l->HasKeywordString("LocTypeBanditCamp");
+			}
+			if (home) return 3;
+			if (inn) return 2;
+			if (city) return 1;
+			if (town) return 0;
+			if (dwell) return 4;
+			return 5;
+		}
+		void NotePlace() { ++g_rec.place[std::clamp(PlaceKind(), 0, 5)]; }
 		std::string FirstLine()
 		{
 			if (g_rec.firstWho && g_rec.firstWho != 0x14) {
@@ -10277,7 +10300,7 @@ namespace
 				}
 				if (a_ev->eventName == "ostim_thread_start") {
 					Body::g_threadFlags = 0;
-					SKSE::GetTaskInterface()->AddTask([] { Tired::Start(); Sweat::Start(); Ladies::Start(); });
+					SKSE::GetTaskInterface()->AddTask([] { Tired::Start(); Sweat::Start(); Ladies::Start(); Body::NotePlace(); });
 					SKSE::GetTaskInterface()->AddTask([] { UndiesOff(); });
 					SKSE::GetTaskInterface()->AddTask([] {
 						CallStatic("OThread", "GetScene", [](const RE::BSScript::Variable& v) {
@@ -12434,17 +12457,87 @@ namespace
 			auto pc = RE::PlayerCharacter::GetSingleton();
 			const std::string me = pc && pc->GetName() ? pc->GetName() : "あなた";
 			// 0.18.50: her title, grown by what she has lived (shown after her race on both kinds of page)
-			const std::string herTitle = [&]() -> std::string {  // 0.18.50: teasing titles for her (a grown woman), by what she has lived
+			// 0.18.50: her title. It grows slowly with what she has lived (experience, lovers, children) and takes its colour from
+			// what her body knows best, so two women seldom carry the same one. She stays a 小娘 for a long while.
+			const std::string herTitle = [&]() -> std::string {
+				const auto& r = Body::g_rec;
 				const int kids = g_kidsTotal;
 				const int men = static_cast<int>(g_men.size());
-				if (kids >= 5 && men >= 3) return "血統の女帝";
-				if (kids >= 3) return "子だくさんの女傑";
-				if (kids >= 1 || Body::g_rec.conceive >= 1) return Lact::On() ? "乳をこぼす跳ねっ返り" : "孕まされたじゃじゃ馬";
-				if (men >= 5) return "種あさりの女狐";
-				if (men >= 3) return "夜の蝶";
-				if (Lact::On()) return "乳の張った看板娘";
-				if (!Body::Virgin()) return "火遊びを覚えたお嬢さん";
-				return "生意気な小娘";
+				const int xp = r.front * 3 + r.rear * 3 + r.lipsGave * 2 + r.sumata + r.climax + r.milked + r.spanked / 3;
+				// what her body knows best (only once she has some experience)
+				std::string pre;
+				if (xp >= 140) {
+					int best = 0;
+					auto pick = [&](int v, int need, const char* w) { if (v >= need && v > best) { best = v; pre = w; } };
+					pick(r.lipsGave, 15, "唇自慢の");
+					pick(r.rear, 15, "裏口好きの");
+					pick(r.milked, 12, "乳の張った");
+					pick(r.spanked, 30, "叩かれたがりの");
+					pick(r.sumata, 15, "太もも上手の");
+					pick(static_cast<int>(r.sensBreast), 85, "胸の弱い");
+					pick(static_cast<int>(r.sensHip), 85, "腰の弱い");
+					pick(r.climax, 120, "果てやすい");
+				}
+				// her body: a full figure, or one ripened by children (a grown woman's body)
+				std::string ripe;
+				{
+					float weight = 50.0f;
+					if (auto b = pc ? pc->GetActorBase() : nullptr) weight = b->weight;
+					if (kids >= 3 && weight >= 50.0f) ripe = "熟れた";
+					else if (weight >= 75.0f) ripe = "豊満な";
+					else if (kids >= 3) ripe = "熟れた";
+				}
+				// where she has spent her nights most: village, city, inn, her own house, the road
+				const char* place = "旅の娘";
+				{
+					static const char* kPlace[] = { "村娘", "町娘", "酒場娘", "箱入り娘", "旅の娘", "旅の娘" };
+					int best = -1, bi = 4;
+					for (int i = 0; i < 6; ++i) {
+						if (r.place[i] > best) best = r.place[i], bi = i;
+					}
+					if (best > 0) place = kPlace[bi];
+				}
+				// what she is by trade, once she has grown into it (her best skill, 40 and above)
+				const char* trade = nullptr;
+				if (pc) {
+					auto av = pc->AsActorValueOwner();
+					struct T { RE::ActorValue v; int g; };
+					static const T kSk[] = { { RE::ActorValue::kOneHanded, 0 }, { RE::ActorValue::kTwoHanded, 0 }, { RE::ActorValue::kHeavyArmor, 0 }, { RE::ActorValue::kBlock, 0 },
+						{ RE::ActorValue::kDestruction, 1 }, { RE::ActorValue::kConjuration, 1 }, { RE::ActorValue::kAlteration, 1 }, { RE::ActorValue::kIllusion, 1 }, { RE::ActorValue::kRestoration, 1 },
+						{ RE::ActorValue::kSneak, 2 }, { RE::ActorValue::kLockpicking, 2 }, { RE::ActorValue::kPickpocket, 2 }, { RE::ActorValue::kLightArmor, 2 },
+						{ RE::ActorValue::kArchery, 3 }, { RE::ActorValue::kSpeech, 4 }, { RE::ActorValue::kSmithing, 5 }, { RE::ActorValue::kAlchemy, 6 }, { RE::ActorValue::kEnchanting, 1 } };
+					static const char* kTrade[] = { "女傭兵", "魔女", "女盗賊", "女狩人", "女商人", "鍛冶屋の娘", "薬師の娘" };
+					float top = 0.0f;
+					for (auto& k : kSk) {
+						const float v = av ? av->GetBaseActorValue(k.v) : 0.0f;
+						if (v >= 40.0f && v > top) top = v, trade = kTrade[k.g];
+					}
+				}
+				// her stage by experience and lovers, slowly: the noun of her title
+				const std::string noun = Body::Virgin() || xp < 60 ? std::string("小娘")
+				                       : xp < 260 ? std::string(place)
+				                       : (xp < 420 || men < 4) ? std::string(trade ? trade : place)
+				                       : (xp < 650 || men < 7) ? std::string("蝶")
+				                       : (xp < 1000 || men < 12) ? std::string("女狐")
+				                       : (xp < 1400 || men < 15) ? std::string("娼婦")
+				                                                 : std::string("妖婦");
+				const std::string body = noun == "小娘" ? std::string() : ripe;
+				auto with = [&](const char* fallback) { return (pre.empty() ? std::string(fallback) : pre) + body + noun; };
+				// children colour the same noun: 孕まされた小娘, 産み落とした村娘, 孕み癖のついた娼婦...
+				if (kids >= 10 && men >= 5) return std::string("一族を孕んだ") + body + noun;
+				if (kids >= 6 && men >= 4) return std::string("種を選ぶ") + body + noun;
+				if (kids >= 3) return std::string("孕み癖のついた") + body + noun;
+				if (kids >= 1) return std::string("産み落とした") + body + noun;
+				if (r.conceive >= 1) return std::string("孕まされた") + body + noun;
+				if (Body::Virgin()) return xp >= 20 ? "唇だけ知った小娘" : "生意気な小娘";
+				if (xp < 60) return "背伸びした小娘";
+				if (xp < 140) return with("火遊びを覚えた");
+				if (xp < 260) return with("夜を知った");
+				if (xp < 420 || men < 4) return with("色を覚えた");
+				if (xp < 650 || men < 7) return with("宵の");
+				if (xp < 1000 || men < 12) return with("種あさりの");
+				if (xp < 1400 || men < 15) return with("名うての");
+				return with("傾国の");
 			}();
 			const std::string myRace = (pc && pc->GetRace() ? RaceName(pc->GetRace()) : std::string()) + "　『" + herTitle + "』";
 			// her card (both kinds of page)
