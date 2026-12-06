@@ -13215,8 +13215,31 @@ namespace
 				TC(x + w * 0.5f, y + 16, 17, Cl(255, 255, 255, 1.0f), t);
 				return w;
 			};
+			// 0.18.53: the prototype's tag: a raised pill in the page's colour, a dark rim, a light top fading down
+			auto PillG = [&](float x, float y, const std::string& t, int r, int g, int b) {
+				const float w = 17.0f * Chars(t.c_str()) + 32.0f, h = 32.0f, R = h * 0.5f;
+				auto C = [&](float f, float a) { return Cl(std::clamp(static_cast<int>(r * f), 0, 255), std::clamp(static_cast<int>(g * f), 0, 255), std::clamp(static_cast<int>(b * f), 0, 255), a); };
+				auto Lt = [&](float k) { return Cl(r + static_cast<int>((255 - r) * k), g + static_cast<int>((255 - g) * k), b + static_cast<int>((255 - b) * k), 1.0f); };
+				KKMenu::AddCircleFilled(dl, P(x + R, y + R + 2), (R + 1.5f) * s, C(0.25f, 0.35f), 24);  // shadow
+				KKMenu::AddCircleFilled(dl, P(x + w - R, y + R + 2), (R + 1.5f) * s, C(0.25f, 0.35f), 24);
+				KKMenu::AddRectFilled(dl, P(x + R, y + 2 - 1.5f), P(x + w - R, y + h + 2 + 1.5f), C(0.25f, 0.35f));
+				KKMenu::AddCircleFilled(dl, P(x + R, y + R), (R + 1.5f) * s, C(0.5f, 1.0f), 24);  // rim
+				KKMenu::AddCircleFilled(dl, P(x + w - R, y + R), (R + 1.5f) * s, C(0.5f, 1.0f), 24);
+				KKMenu::AddRectFilled(dl, P(x + R, y - 1.5f), P(x + w - R, y + h + 1.5f), C(0.5f, 1.0f));
+				KKMenu::AddCircleFilled(dl, P(x + R, y + R), (R - 0.5f) * s, C(0.92f, 1.0f), 24);  // body
+				KKMenu::AddCircleFilled(dl, P(x + w - R, y + R), (R - 0.5f) * s, C(0.92f, 1.0f), 24);
+				KKMenu::AddRectGradient(dl, P(x + R, y + 0.5f), P(x + w - R, y + h - 0.5f), Lt(0.28f), Lt(0.28f), C(0.85f, 1.0f), C(0.85f, 1.0f));
+				KKMenu::AddRectGradient(dl, P(x + R * 0.7f, y + 3), P(x + w - R * 0.7f, y + h * 0.45f), Cl(255, 255, 255, 0.30f), Cl(255, 255, 255, 0.30f), Cl(255, 255, 255, 0.0f), Cl(255, 255, 255, 0.0f));  // shine
+				TC(x + w * 0.5f + 1, y + 17, 17, C(0.35f, 0.9f), t);
+				TC(x + w * 0.5f, y + 16, 17, Cl(255, 255, 255, 1.0f), t);
+				return w;
+			};
 			auto Tags = [&](float x0, float y, const std::vector<std::string>& tags, std::uint32_t col) {
-				for (std::size_t i = 0; i < tags.size() && i < 6; ++i) Pill(x0 + (i % 2) * 170.0f, y + (i / 2) * 40.0f, tags[i], col);
+				static const int kTagCol[][3] = { { 214, 70, 130 }, { 52, 128, 72 }, { 184, 92, 44 }, { 64, 106, 168 } };  // pink, orc, desert, nord
+				int th = 0;
+				if (g_page > 0 && g_page <= static_cast<int>(g_men.size())) th = std::clamp(g_men[g_page - 1].theme, 0, 3);
+				(void)col;
+				for (std::size_t i = 0; i < tags.size() && i < 6; ++i) PillG(x0 + (i % 2) * 170.0f, y + (i / 2) * 40.0f, tags[i], kTagCol[th][0], kTagCol[th][1], kTagCol[th][2]);
 			};
 			auto Img = [&](const std::wstring& path, float x0, float y0, float x1, float y1) {
 				if (auto t = BodyTex::Get(path)) {
@@ -13768,12 +13791,13 @@ namespace
 						for (std::size_t p; (p = line.find("……")) != std::string::npos;) line.replace(p, std::string("……").size(), "・・・");
 						auto g = Glyphs(line);
 						for (std::size_t i = 0; i < g.size(); ++i) {
-							const float x = 1735.0f - c * 58.0f, y = 438.0f + i * 34.0f;
-							KKMenu::AddCircleFilled(dl, P(x, y), 17 * s, Cl(180, 30, 90, 0.25f), 12);
-							for (int dx = -1; dx <= 1; ++dx)
-								for (int dy = -1; dy <= 1; ++dy)
-									if (dx || dy) KKMenu::AddText(dl, 32 * s, P(x - 16 + dx * 2.5f, y - 18 + dy * 2.5f), Cl(255, 255, 255, 1.0f), g[i].c_str());
-							KKMenu::AddText(dl, 32 * s, P(x - 16, y - 18), Cl(42, 10, 28, 1.0f), g[i].c_str());
+							const float x = 1735.0f - c * 60.0f, y = 432.0f + i * 34.0f;
+							for (int ring = 2; ring >= 1; --ring)
+								for (int a = 0; a < 12; ++a) {
+									const float an = a * 0.5236f, rr = ring * 1.8f;
+									KKMenu::AddText(dl, 34 * s, P(x - 17 + std::cos(an) * rr, y - 19 + std::sin(an) * rr), ring == 2 ? Cl(20, 4, 12, 0.55f) : Cl(36, 8, 22, 1.0f), g[i].c_str());
+								}
+							KKMenu::AddText(dl, 34 * s, P(x - 17, y - 19), Cl(255, 255, 255, 1.0f), g[i].c_str());
 						}
 					}
 					// the record
