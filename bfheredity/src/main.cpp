@@ -1082,6 +1082,7 @@ namespace
 	}
 
 	void CollectDna();
+	namespace Chron { void Inside(RE::FormID a_who); void Conceived(); void Seed(RE::FormID a_who); }
 
 	void BodyToggle();
 	void QueueSnap(std::wstring a_path, float a_x0, float a_y0, float a_x1, float a_y1);  // 0.18.44: taken on the next frame
@@ -1649,6 +1650,7 @@ namespace
 		auto pc = RE::PlayerCharacter::GetSingleton();
 		auto owner = RE::TESForm::LookupByID<RE::Actor>(d.owner);
 		Log("DNA used: {} (owner {:08X} {})", d.name, d.owner, owner ? "found" : "missing");
+		Chron::Seed(d.owner);
 		// Fill Her Up: inflate with the owner as the injector, by Fill Her Up's own amount for his race
 		// (StorageUtil "sr.inflater.race.cum.amount" on the race, 0.75 when not set) x the grade x fFHUAmount
 		auto race = RE::TESForm::LookupByID<RE::TESRace>(d.race);
@@ -7574,6 +7576,7 @@ namespace
 				g_rawDone = true;
 			}
 			Stud::Flag(a_who, static_cast<std::uint16_t>(1u << 14));  // 0.18.53: he finished inside her
+			Chron::Inside(a_who);
 			Womb::Pop("精", Womb::Pluses(1 + static_cast<int>(std::rand() % 3)), Womb::Col(255, 245, 250, 1.0f));  // 0.18.18
 			g_leakOwner = a_who;
 			// the look of it on her right away (OCum's overlay, if installed)
@@ -7596,6 +7599,7 @@ namespace
 			}
 			if (d.state >= 4 && d.state <= 7 && (g_rec.lastState < 4 || g_rec.lastState > 7) && g_rec.lastState >= 0) {
 				++g_rec.conceive;
+				Chron::Conceived();
 			}
 			if (d.state >= 0) g_rec.lastState = d.state;
 			// 0.18.21: what she has learned settles back slowly
@@ -8160,6 +8164,131 @@ namespace
 		}
 	}
 
+	// 0.18.53: her chronicle with each man, for the book's tabs (route, timeline, recollections, affinity): the firsts and
+	// the big moments with the game day they happened, and running counts per man. Co-save 'CHRN' and 'MCNT'.
+	namespace Chron
+	{
+		enum T : std::uint8_t { kMeet = 1, kFront, kAnal, kOral, kBreast, kInside, kConceive, kBirth, kMilk, kRaw, kPlug, kBelt, kBroke, kWarm, kPour, kHand, kThigh };
+		struct Ev
+		{
+			RE::FormID    man = 0;
+			float         day = 0.0f;
+			std::uint8_t  type = 0;
+			std::uint8_t  pad = 0;
+			std::uint16_t n = 0;
+		};
+		struct Cnt
+		{
+			RE::FormID    id = 0;
+			std::uint16_t scenes = 0, front = 0, anal = 0, oral = 0, inside = 0, milk = 0, breast = 0, pad = 0;
+		};
+		std::vector<Ev>          g_ev;
+		std::array<Cnt, 96>      g_cnt{};
+		RE::FormID               g_lastSeed = 0;  // whose seed went into her last (for the conception entry)
+		bool Has(RE::FormID a_man, std::uint8_t a_t)
+		{
+			for (auto& e : g_ev) if (e.man == a_man && e.type == a_t) return true;
+			return false;
+		}
+		int Count(RE::FormID a_man, std::uint8_t a_t)
+		{
+			int n = 0;
+			for (auto& e : g_ev) n += e.man == a_man && e.type == a_t;
+			return n;
+		}
+		void Add(RE::FormID a_man, std::uint8_t a_t, std::uint16_t a_n = 0)
+		{
+			if (!a_man || a_man == 0x14) return;
+			if (g_ev.size() >= 900) g_ev.erase(g_ev.begin());
+			g_ev.push_back({ a_man, GameDays(), a_t, 0, a_n });
+			Log("chron: {:08X} event {}", a_man, a_t);
+		}
+		void First(RE::FormID a_man, std::uint8_t a_t) { if (a_man && !Has(a_man, a_t)) Add(a_man, a_t); }
+		Cnt* C(RE::FormID a_id, bool a_make = true)
+		{
+			if (!a_id) return nullptr;
+			for (auto& c : g_cnt) if (c.id == a_id) return &c;
+			if (!a_make) return nullptr;
+			for (auto& c : g_cnt) if (!c.id) { c.id = a_id; return &c; }
+			return nullptr;
+		}
+		void Inside(RE::FormID a_who)
+		{
+			g_lastSeed = a_who;
+			First(a_who, kInside);
+			if (auto c = C(a_who)) ++c->inside;
+		}
+		void Conceived()
+		{
+			if (g_lastSeed) Add(g_lastSeed, kConceive);
+		}
+		void Seed(RE::FormID a_who) { g_lastSeed = a_who; First(a_who, kPour); }
+		const char* Title(std::uint8_t t)
+		{
+			switch (t) {
+			case kMeet: return "はじめての逢瀬";
+			case kFront: return "初めての夜";
+			case kAnal: return "お尻の初めて";
+			case kOral: return "唇で";
+			case kBreast: return "胸で";
+			case kInside: return "中に注がれて";
+			case kConceive: return "受精";
+			case kBirth: return "出産";
+			case kMilk: return "母乳を飲ませる";
+			case kRaw: return "生のまま";
+			case kPlug: return "栓を抜かれて";
+			case kBelt: return "貞操帯のまま";
+			case kBroke: return "破れた夜";
+			case kWarm: return "温めた種";
+			case kPour: return "種の瓶";
+			case kHand: return "手で";
+			case kThigh: return "太ももで";
+			default: return "？";
+			}
+		}
+		const char* Line(std::uint8_t t)
+		{
+			switch (t) {
+			case kMeet: return "はじめて、彼と肌を寄せ合った";
+			case kFront: return "ためらいながら、はじめて体を重ねた";
+			case kAnal: return "後ろを、はじめて彼に許した";
+			case kOral: return "口いっぱいに、彼の熱を受け止めた";
+			case kBreast: return "胸に顔を埋められて、甘く吸われた";
+			case kInside: return "奥で、熱いものが弾けた";
+			case kConceive: return "胎の奥で、ふたつがひとつに";
+			case kBirth: return "彼の血を引く子が、生まれた";
+			case kMilk: return "溢れる乳を、彼は残さず飲み干した";
+			case kRaw: return "薄い膜を外して、そのまま受け入れた";
+			case kPlug: return "栓を抜かれ、開いたままの後ろを見られた";
+			case kBelt: return "鍵のかかった体のまま、彼に抱かれた";
+			case kBroke: return "薄い膜が破れて、彼のものが中に";
+			case kWarm: return "お尻で温めた彼の種を、前へ移した";
+			case kPour: return "彼の種の瓶を、胎へ注いだ";
+			case kHand: return "指で、彼を果てさせた";
+			case kThigh: return "太ももで挟んで、彼を果てさせた";
+			default: return "";
+			}
+		}
+		// a game day as the book writes it: 第4紀201年 恵雨の月 3日
+		std::string DateOf(float a_day)
+		{
+			static const char* kMonth[] = { "暁星の月", "薄明の月", "蒔種の月", "恵雨の月", "栽培の月", "真央の月", "南中の月", "収穫の月", "薪木の月", "降霜の月", "黄昏の月", "星霜の月" };
+			static const int   kLen[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+			auto cal = RE::Calendar::GetSingleton();
+			if (!cal) return {};
+			int y = static_cast<int>(cal->GetYear()), mo = std::clamp(static_cast<int>(cal->GetMonth()), 0, 11), d = static_cast<int>(cal->GetDay());
+			int back = std::max(0, static_cast<int>(GameDays() - a_day));
+			while (back > 0) {
+				if (back < d) { d -= back; break; }
+				back -= d;
+				if (--mo < 0) mo = 11, --y;
+				d = kLen[mo];
+			}
+			return std::format("第4紀{}年 {}{}日", y, kMonth[mo], std::max(1, d));
+		}
+		void Reset() { g_ev.clear(); g_cnt = {}; g_lastSeed = 0; }
+	}
+
 	// 0.18.53: carried behind. What a man leaves in her from behind stays there; with a plug in (any worn armour named like
 	// "Butt Plug" / 栓 / プラグ - e.g. dcc-buttplug) nothing runs out, and the longer it is kept, the warmer it gets. When the
 	// plug comes out she chooses: into a vial, moved to the front (warm seed takes better), let out here, or let out in front
@@ -8312,6 +8441,7 @@ namespace
 				Blush(25.0f);
 				Face(13, 60, 20);
 				Womb::Pop("精", Womb::Pluses(amount >= 0.9f ? 3 : amount >= 0.5f ? 2 : 1), Womb::Col(255, 245, 250, 1.0f));
+				if (warm) Chron::First(g_owner, Chron::kWarm);
 				if (warm) Womb::Push("♥ 温まった種 ♥", "……" + std::to_string(static_cast<int>(g_hours)) + "時間、体の奥で温めた" + HisName(g_owner) + "の種を、前へ", Womb::Col(255, 130, 175, 1.0f));
 				else Notify("……後ろに溜めていた" + HisName(g_owner) + "の種を、前へ移した");
 				Log("rear: to the front {:.2f} (warm {})", amount, warm);
@@ -9346,6 +9476,14 @@ namespace
 		if (a_ser->OpenRecord('MREA', 1)) {
 			a_ser->WriteRecordData(Rear::g_r);
 		}
+		if (a_ser->OpenRecord('MCNT', 1)) {
+			a_ser->WriteRecordData(Chron::g_cnt);
+		}
+		if (a_ser->OpenRecord('CHRN', 1)) {
+			const std::uint32_t n = static_cast<std::uint32_t>(Chron::g_ev.size());
+			a_ser->WriteRecordData(n);
+			if (n) a_ser->WriteRecordData(Chron::g_ev.data(), static_cast<std::uint32_t>(n * sizeof(Chron::Ev)));
+		}
 		if (!a_ser->OpenRecord(kSerDna, 1)) {
 			return;
 		}
@@ -9373,6 +9511,7 @@ namespace
 	{
 		Stud::g_know = {};
 		Rear::Reset();
+		Chron::Reset();
 		Stash::Reset();
 		Spank::Reset();
 		Lact::Reset();
@@ -9440,6 +9579,19 @@ namespace
 			}
 			if (type == kSerBal) {
 				a_ser->ReadRecordData(g_bal);
+				continue;
+			}
+			if (type == 'MCNT') {
+				Chron::g_cnt = {};
+				a_ser->ReadRecordData(&Chron::g_cnt, std::min<std::uint32_t>(length, sizeof(Chron::g_cnt)));
+				continue;
+			}
+			if (type == 'CHRN') {
+				std::uint32_t n = 0;
+				a_ser->ReadRecordData(n);
+				n = std::min<std::uint32_t>(n, 2000);
+				Chron::g_ev.assign(n, Chron::Ev{});
+				if (n) a_ser->ReadRecordData(Chron::g_ev.data(), static_cast<std::uint32_t>(n * sizeof(Chron::Ev)));
 				continue;
 			}
 			if (type == 'MREA') {
@@ -12743,6 +12895,7 @@ namespace
 			std::string name;
 			bool        girl = false;
 			int         order = 0;
+			RE::FormID  actor = 0;
 		};
 		struct Man
 		{
@@ -12755,6 +12908,11 @@ namespace
 		};
 		std::vector<Man> g_men;
 		int              g_kidsTotal = 0;
+		int              g_tab = 0;       // 0.18.53: 系譜 / ルート / 記録の年表 / 回想 / 相性
+		int              g_memo = -1;     // the recollection being told
+		float            g_memoAt = 0.0f, g_chapAt = -10.0f;
+		std::wstring ManFace(RE::FormID a_id) { return (std::filesystem::path(BodyTex::UserDir()) / L"men" / std::format(L"{:08X}.png", a_id)).wstring(); }
+		std::wstring KidFace(RE::FormID a_id) { return (std::filesystem::path(BodyTex::UserDir()) / L"kids" / std::format(L"{:08X}.png", a_id)).wstring(); }
 		std::atomic<bool> g_reload{ false };
 		std::wstring AutoPath(bool a_face) { return (std::filesystem::path(BodyTex::UserDir()) / (a_face ? L"auto_face.png" : L"auto_standing.png")).wstring(); }
 		void Toggle();
@@ -12784,6 +12942,28 @@ namespace
 				if (a_reopen && g_win && !g_win->load()) Toggle();
 			});
 		}
+		// 0.18.53: his face (after a scene) and the children's (from the book), framed like hers, for the portraits on his page
+		void ShootFace(RE::FormID a_actor, const std::wstring& a_path, bool a_reopen)
+		{
+			auto a = RE::TESForm::LookupByID<RE::Actor>(a_actor);
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!a || !a->Is3DLoaded() || a->IsDead() || !pc || pc->IsInCombat()) return;
+			std::error_code ec;
+			std::filesystem::create_directories(std::filesystem::path(a_path).parent_path(), ec);
+			if (g_win) g_win->store(false);
+			if (auto ui = RE::UI::GetSingleton()) ui->ShowMenus(false);
+			Camera(a, 3.0f, false, 0.0f, 1u << (30 - 30));
+			const std::wstring path = a_path;
+			Later(2.0f, [path] {
+				const auto  vp = KKMenu::MainViewportSize();
+				const float h = 0.62f, w = 0.862f * h * (vp.x > 0 ? vp.y / vp.x : 0.5625f);
+				QueueSnap(path, 0.5f - w * 0.5f, 0.12f, 0.5f + w * 0.5f, 0.12f + h);
+			});
+			Later(3.2f, [a_reopen] {
+				if (auto ui = RE::UI::GetSingleton()) ui->ShowMenus(true);
+				if (a_reopen && g_win && !g_win->load()) Toggle();
+			});
+		}
 		struct Snap
 		{
 			std::wstring path;
@@ -12801,6 +12981,7 @@ namespace
 			for (auto& x : v) {
 				const bool ok = BodyTex::Capture(x.path, x.x0, x.y0, x.x1, x.y1);
 				Log("snapshot {}: {}", std::filesystem::path(x.path).filename().string(), ok ? "taken" : "failed");
+				if (ok) BodyTex::Forget(x.path);
 			}
 			// 0.18.48: the big painted pages of the book and the shelf leave the video memory when they are closed
 			static bool bookWas = false, shelfWas = false;
@@ -12846,6 +13027,7 @@ namespace
 				++g_kidsTotal;
 				Kid k;
 				k.order = order;
+				k.actor = sl.actor;
 				auto a = RE::TESForm::LookupByID<RE::Actor>(sl.actor);
 				k.name = a && a->GetDisplayFullName() && *a->GetDisplayFullName() ? a->GetDisplayFullName() : "名無しの子";
 				if (auto npc = RE::TESForm::LookupByID<RE::TESNPC>(sl.base)) k.girl = npc->GetSex() == RE::SEX::kFemale;
@@ -12864,6 +13046,15 @@ namespace
 			for (auto& [k, v] : Shelf::g_poured) get(k).poured = v;
 			for (auto& [k, v] : Shelf::g_got) get(k).milk = v;
 			if (Body::g_rec.firstWho && Body::g_rec.firstWho != 0x14) get(Body::g_rec.firstWho).first = true;
+			for (auto& m : g_men) {  // 0.18.53: the chronicle catches up with what the book already knows
+				for (int b = Chron::Count(m.id, Chron::kBirth); b < static_cast<int>(m.kids.size()); ++b) Chron::Add(m.id, Chron::kBirth, static_cast<std::uint16_t>(b + 1));
+				if (m.milk) Chron::First(m.id, Chron::kMilk);
+				if (!m.kids.empty()) Chron::First(m.id, Chron::kConceive);
+				if (auto k = Stud::Find(m.id, false)) {
+					if (k->pad & 1) Chron::First(m.id, Chron::kRaw);
+					if (k->pad & 2) Chron::First(m.id, Chron::kBroke);
+				}
+			}
 			for (auto& m : g_men) {
 				if (m.race == "?") m.race.clear();
 				m.theme = Theme(m.race);
@@ -13209,8 +13400,182 @@ namespace
 				Img((dir / std::format(L"page_{}_{}.jpg", kTheme[m.theme], nk)).wstring(), 0, 0, 1800, 1300);
 				Her(false, 60, 290, 496, 1226);
 				Her(true, 960, 90, 1210, 380);
+				Img(ManFace(m.id), 1498, 88, 1752, 356);  // 0.18.53: his face, once photographed
 				TC(317, 100, 34, RIB, std::format("あなたと{}との", m.name));
 				TC(317, 208, 16, SUB, std::format("— Breeding Record  No.{:02} —", g_page));
+				// 0.18.53: the tabs of his page (系譜 / ルート / 記録の年表 / 回想 / 相性), as in the 血統の書 prototype
+				{
+					static const char* kTab[] = { "系譜", "ルート", "記録の年表", "回想", "相性" };
+					for (int t = 0; t < 5; ++t) {
+						const float x0 = 640.0f + t * 226.0f, x1 = x0 + 214.0f;
+						const bool  sel = g_tab == t, hov = In(x0, 4, x1, 54);
+						KKMenu::AddRectFilled(dl, P(x0, 4), P(x1, 54), sel ? Cl(214, 62, 128, 1.0f) : hov ? Cl(90, 30, 60, 0.98f) : Cl(40, 14, 30, 0.95f));
+						KKMenu::AddRect(dl, P(x0, 4), P(x1, 54), Cl(232, 189, 106, 1.0f), 2.0f * s);
+						TC((x0 + x1) * 0.5f, 29, 22, sel ? Cl(255, 255, 255, 1.0f) : Cl(255, 215, 232, 1.0f), kTab[t]);
+						if (hov && click && g_tab != t) g_tab = t, g_memo = -1;
+					}
+				}
+				const auto GOLD = Cl(232, 189, 106, 1.0f), PINK = Cl(255, 215, 232, 1.0f), WHITE = Cl(255, 255, 255, 1.0f), DEEP = Cl(214, 62, 128, 1.0f);
+				const auto* cnt = Chron::C(m.id, false);
+				auto Panel = [&]() {
+					KKMenu::AddRectFilled(dl, P(548, 70), P(1784, 1218), Cl(16, 38, 24, 0.985f));
+					KKMenu::AddRect(dl, P(548, 70), P(1784, 1218), GOLD, 3.0f * s);
+					KKMenu::AddRect(dl, P(558, 80), P(1774, 1208), Cl(255, 242, 200, 0.6f), 1.0f * s);
+				};
+				auto Heading = [&](const std::string& a, const std::string& b) {
+					TC(1166, 122, 36, Cl(255, 236, 190, 1.0f), a);
+					TC(1166, 168, 17, GOLD, b);
+					KKMenu::AddLine(dl, P(900, 192), P(1432, 192), GOLD, 1.5f * s);
+					TC(1166, 192, 14, GOLD, "◆");
+				};
+				std::vector<const Chron::Ev*> evs;
+				for (auto& e : Chron::g_ev) if (e.man == m.id) evs.push_back(&e);
+				if (g_tab == 1) {  // ルート: the steps of their bond
+					Panel();
+					struct Step { const char* name; bool on; };
+					const auto  kn = Stud::Find(m.id, false);
+					int marks = 0;
+					if (kn) for (int b = 8; b < 16; ++b) marks += (kn->pad >> b) & 1;
+					const Step  st[] = { { "出会い", true }, { "はじめての逢瀬", Chron::Has(m.id, Chron::kMeet) },
+						{ "初めての夜", Chron::Has(m.id, Chron::kFront) || Chron::Has(m.id, Chron::kAnal) }, { "弱点を知る", kn && (kn->mask || kn->tier != 0xFF) },
+						{ "中に注がれる", Chron::Has(m.id, Chron::kInside) || Chron::Has(m.id, Chron::kPour) }, { "受精", Chron::Has(m.id, Chron::kConceive) || !m.kids.empty() || m.carrying },
+						{ "出産", !m.kids.empty() }, { "二人目の子", m.kids.size() >= 2 }, { "契りの証", marks >= 8 } };
+					int done = 0, next = -1;
+					for (int i = 0; i < 9; ++i) { if (st[i].on) ++done; else if (next < 0) next = i; }
+					Heading(std::format("ROUTE {:02} ・ {}", g_page, m.name), std::format("― 契りの道筋 ―　{} / 9", done));
+					const float px[] = { 700, 1000, 1300, 1600, 1600, 1300, 1000, 700, 1150 }, py[] = { 360, 360, 360, 360, 640, 640, 640, 640, 940 };
+					for (int i = 0; i + 1 < 9; ++i) KKMenu::AddLine(dl, P(px[i], py[i]), P(px[i + 1], py[i + 1]), st[i + 1].on ? GOLD : Cl(120, 110, 90, 0.5f), 5.0f * s);
+					const float pulse = 0.5f + 0.5f * std::sin(RealSeconds() * 4.0f);
+					for (int i = 0; i < 9; ++i) {
+						const float r = i == 8 ? 80.0f : 62.0f;
+						if (st[i].on) {
+							KKMenu::AddCircleFilled(dl, P(px[i], py[i]), (r + 12) * s, Cl(255, 90, 160, 0.25f), 40);
+							KKMenu::AddCircleFilled(dl, P(px[i], py[i]), r * s, Cl(150, 24, 78, 1.0f), 40);
+							KKMenu::AddCircleFilled(dl, P(px[i], py[i] - r * 0.25f), r * 0.7f * s, Cl(214, 62, 128, 1.0f), 40);
+							KKMenu::AddCircle(dl, P(px[i], py[i]), r * s, GOLD, 4.0f * s, 40);
+							TC(px[i], py[i] - 6, i == 8 ? 52.0f : 40.0f, WHITE, "♥");
+						} else {
+							KKMenu::AddCircleFilled(dl, P(px[i], py[i]), r * s, Cl(30, 20, 28, 1.0f), 40);
+							KKMenu::AddCircle(dl, P(px[i], py[i]), r * s, i == next ? Cl(255, 150, 200, 0.5f + 0.5f * pulse) : Cl(110, 100, 105, 1.0f), (i == next ? 5.0f : 3.0f) * s, 40);
+							TC(px[i], py[i] - 4, 36, Cl(130, 120, 125, 1.0f), "？");
+							if (i == next) TC(px[i], py[i] - r - 22, 18, Cl(255, 150, 200, 0.6f + 0.4f * pulse), "NEXT");
+						}
+						TC(px[i], py[i] + r + 26, 21, st[i].on ? PINK : Cl(140, 130, 135, 1.0f), st[i].on || i == next ? st[i].name : "？？？");
+					}
+				} else if (g_tab == 2) {  // 記録の年表
+					Panel();
+					Heading("記録の年表", std::format("― {}との日々 ―", m.name));
+					if (evs.empty()) TC(1166, 600, 24, PINK, "まだ、ふたりの記録はない");
+					std::stable_sort(evs.begin(), evs.end(), [](const Chron::Ev* a, const Chron::Ev* b) { return a->day < b->day; });
+					const std::size_t from = evs.size() > 7 ? evs.size() - 7 : 0;
+					KKMenu::AddLine(dl, P(640, 236), P(640, 1180), GOLD, 3.0f * s);
+					for (std::size_t i = from; i < evs.size(); ++i) {
+						const auto& e = *evs[i];
+						const float y = 226.0f + (i - from) * 136.0f;
+						KKMenu::AddRectFilled(dl, P(680, y), P(1740, y + 118), Cl(110, 20, 60, 0.55f));
+						KKMenu::AddRect(dl, P(680, y), P(1740, y + 118), Cl(232, 189, 106, 0.7f), 1.5f * s);
+						KKMenu::AddCircleFilled(dl, P(640, y + 59), 18 * s, DEEP, 20);
+						KKMenu::AddCircle(dl, P(640, y + 59), 18 * s, GOLD, 3.0f * s, 20);
+						TC(640, y + 58, 16, WHITE, "♥");
+						TC(750, y + 59, 44, Cl(255, 242, 200, 1.0f), std::format("{:02}", i + 1));
+						T(830, y + 14, 16, GOLD, Chron::DateOf(e.day));
+						std::string title = Chron::Title(e.type);
+						if (e.type == Chron::kBirth && e.n >= 1 && e.n <= static_cast<int>(m.kids.size())) title += "　" + m.kids[e.n - 1].name;
+						T(830, y + 40, 28, WHITE, title);
+						T(830, y + 82, 18, PINK, Chron::Line(e.type));
+						TC(1700, y + 58, 34, Cl(255, 120, 170, 1.0f), "♥");
+					}
+					if (from) TC(1166, 1196, 15, GOLD, std::format("ほかに {}件の古い記録", from));
+				} else if (g_tab == 3) {  // 回想: an album that fills as they live it
+					Panel();
+					static const std::uint8_t kCg[] = { Chron::kMeet, Chron::kFront, Chron::kOral, Chron::kBreast, Chron::kAnal, Chron::kInside,
+						Chron::kConceive, Chron::kBirth, Chron::kMilk, Chron::kRaw, Chron::kPlug, Chron::kBelt };
+					int open = 0;
+					for (auto t : kCg) open += Chron::Has(m.id, t) || (t == Chron::kBirth && !m.kids.empty());
+					Heading("回想", std::format("― 思い出のアルバム ―　{} / 12", open));
+					for (int i = 0; i < 12; ++i) {
+						const bool  on = Chron::Has(m.id, kCg[i]) || (kCg[i] == Chron::kBirth && !m.kids.empty());
+						const float x0 = 600.0f + (i % 4) * 292.0f, y0 = 230.0f + (i / 4) * 262.0f, x1 = x0 + 270.0f, y1 = y0 + 200.0f;
+						const bool  hov = on && In(x0, y0, x1, y1);
+						if (on) {
+							KKMenu::AddRectFilled(dl, P(x0, y0), P(x1, y1), Cl(110, 16, 56, 1.0f));
+							KKMenu::AddCircleFilled(dl, P(x0 + 90, y0 + 70), 90 * s, Cl(214, 62, 128, 0.55f), 40);
+							KKMenu::AddCircleFilled(dl, P(x0 + 70, y0 + 55), 40 * s, Cl(255, 170, 210, 0.45f), 30);
+							TC((x0 + x1) * 0.5f, y0 + 86, 56, Cl(255, 255, 255, hov ? 1.0f : 0.9f), "♥");
+							KKMenu::AddRectFilled(dl, P(x0, y1 - 46), P(x1, y1), Cl(0, 0, 0, 0.6f));
+							T(x0 + 14, y1 - 38, 21, WHITE, Chron::Title(kCg[i]));
+							if (hov && click) g_memo = i, g_memoAt = RealSeconds();
+						} else {
+							KKMenu::AddRectFilled(dl, P(x0, y0), P(x1, y1), Cl(26, 12, 20, 1.0f));
+							for (float d = 0; d < 470; d += 22) KKMenu::AddLine(dl, P(x0 + std::max(0.0f, d - 200.0f), y0 + std::min(200.0f, d)), P(x0 + std::min(270.0f, d), y0 + std::max(0.0f, d - 270.0f)), Cl(50, 30, 42, 1.0f), 6.0f * s);
+							TC((x0 + x1) * 0.5f, y0 + 80, 30, Cl(130, 120, 125, 1.0f), "？？？");
+							KKMenu::AddRectFilled(dl, P((x0 + x1) * 0.5f - 16, y0 + 112), P((x0 + x1) * 0.5f + 16, y0 + 136), Cl(120, 110, 118, 1.0f));
+							KKMenu::AddCircle(dl, P((x0 + x1) * 0.5f, y0 + 110), 11 * s, Cl(120, 110, 118, 1.0f), 4.0f * s, 16);
+							T(x0 + 14, y1 - 38, 21, Cl(130, 120, 125, 1.0f), "？？？");
+						}
+						KKMenu::AddRect(dl, P(x0, y0), P(x1, y1), on ? GOLD : Cl(100, 90, 95, 1.0f), 2.0f * s);
+						T(x0 + 12, y0 + 8, 14, on ? Cl(255, 242, 200, 1.0f) : Cl(110, 100, 105, 1.0f), std::format("No.{:02}", i + 1));
+					}
+					if (g_memo >= 0 && g_memo < 12) {  // the memory, told like an ADV text box
+						const auto  t = kCg[g_memo];
+						std::string date;
+						for (auto* e : evs) if (e->type == t) { date = Chron::DateOf(e->day); break; }
+						const std::string full = std::string("「") + Chron::Line(t) + "」";
+						const auto  gl = Glyphs(full);
+						const std::size_t shown = std::min<std::size_t>(gl.size(), static_cast<std::size_t>((RealSeconds() - g_memoAt) * 18.0f));
+						std::string txt;
+						for (std::size_t i = 0; i < shown; ++i) txt += gl[i];
+						KKMenu::AddRectFilled(dl, P(600, 1020), P(1730, 1196), Cl(30, 8, 22, 0.96f));
+						KKMenu::AddRect(dl, P(600, 1020), P(1730, 1196), GOLD, 2.0f * s);
+						KKMenu::AddRectFilled(dl, P(626, 1000), P(626 + 30.0f * Chars(Chron::Title(t)) + 40, 1040), DEEP);
+						T(646, 1006, 24, WHITE, Chron::Title(t));
+						if (!date.empty()) T(1400, 1032, 16, GOLD, date);
+						T(640, 1070, 30, WHITE, txt);
+						if (shown >= gl.size()) TC(1700, 1170, 18, Cl(255, 242, 200, 0.5f + 0.5f * std::sin(RealSeconds() * 5.0f)), "▼");
+						if (In(600, 1020, 1730, 1196) && click && shown >= gl.size()) g_memo = -1;
+					}
+				} else if (g_tab == 4) {  // 相性
+					Panel();
+					Heading("二人の相性", m.name);
+					const int   conc = static_cast<int>(m.kids.size()) + (m.carrying ? 1 : 0);
+					const float vSex = std::min(1.0f, cnt ? (cnt->front + cnt->anal + cnt->oral) / 15.0f : 0.0f);
+					const float vConc = std::min(1.0f, conc / 3.0f);
+					const float vMilk = std::min(1.0f, (m.milk + (Chron::Has(m.id, Chron::kMilk) ? 1 : 0)) / 5.0f);
+					const float vLove = std::min(1.0f, cnt ? cnt->scenes / 10.0f : 0.0f);
+					const float vSeed = m.tier ? m.tier / 100.0f : (cnt && cnt->inside ? std::min(1.0f, 0.3f + cnt->inside / 10.0f) : 0.0f);
+					const char* lab[] = { "交わり", "受精", "母乳", "逢瀬", "種の濃さ" };
+					const float val[] = { vSex, vConc, vMilk, vLove, vSeed };
+					const float cx = 880, cy = 660, R = 300;
+					auto pt = [&](int i, float r) { const float a = i / 5.0f * 6.2831853f; return std::pair<float, float>{ cx + std::sin(a) * r, cy - std::cos(a) * r }; };
+					KKMenu::AddCircleFilled(dl, P(cx, cy), (R + 40) * s, Cl(214, 62, 128, 0.12f), 48);
+					for (float f : { 0.25f, 0.5f, 0.75f, 1.0f })
+						for (int i = 0; i < 5; ++i) { auto [ax, ay] = pt(i, R * f); auto [bx, by] = pt((i + 1) % 5, R * f); KKMenu::AddLine(dl, P(ax, ay), P(bx, by), Cl(232, 189, 106, 0.35f), 1.5f * s); }
+					for (int i = 0; i < 5; ++i) {
+						auto [ax, ay] = pt(i, R);
+						KKMenu::AddLine(dl, P(cx, cy), P(ax, ay), Cl(232, 189, 106, 0.3f), 1.0f * s);
+						auto [lx, ly] = pt(i, R + 46);
+						TC(lx, ly, 22, PINK, lab[i]);
+						auto [p1x, p1y] = pt(i, R * std::max(0.04f, val[i]));
+						auto [p2x, p2y] = pt((i + 1) % 5, R * std::max(0.04f, val[(i + 1) % 5]));
+						KKMenu::AddTriangleFilled(dl, P(cx, cy), P(p1x, p1y), P(p2x, p2y), Cl(224, 68, 127, 0.55f));
+						KKMenu::AddLine(dl, P(p1x, p1y), P(p2x, p2y), Cl(255, 242, 200, 1.0f), 2.5f * s);
+					}
+					KKMenu::AddRectFilled(dl, P(1260, 250), P(1740, 1150), Cl(255, 248, 240, 1.0f));
+					KKMenu::AddRect(dl, P(1260, 250), P(1740, 1150), GOLD, 2.0f * s);
+					TC(1500, 300, 30, Cl(59, 12, 34, 1.0f), "二人の相性");
+					TC(1500, 336, 14, Cl(201, 160, 90, 1.0f), "◆");
+					for (int i = 0; i < 5; ++i) {
+						const float y = 390.0f + i * 120.0f;
+						T(1300, y, 22, Cl(59, 12, 34, 1.0f), lab[i]);
+						TC(1690, y + 12, 22, Cl(155, 31, 82, 1.0f), std::format("{}", static_cast<int>(val[i] * 100.0f + 0.5f)));
+						KKMenu::AddRectFilled(dl, P(1300, y + 42), P(1700, y + 62), Cl(232, 210, 192, 1.0f));
+						KKMenu::AddRectFilled(dl, P(1300, y + 42), P(1300 + 400.0f * val[i], y + 62), Cl(224, 68, 127, 1.0f));
+						KKMenu::AddRectFilled(dl, P(1300, y + 42), P(1300 + 400.0f * val[i], y + 48), Cl(255, 156, 196, 1.0f));
+					}
+					int hearts = static_cast<int>((vSex + vConc + vMilk + vLove + vSeed) / 5.0f * 5.0f + 0.5f);
+					hearts = std::clamp(hearts, conc ? 2 : 1, 5);
+					for (int h = 0; h < 5; ++h) TC(1380.0f + h * 60.0f, 1060, 46, h < hearts ? Cl(224, 68, 127, 1.0f) : Cl(217, 192, 184, 1.0f), "♥");
+				} else {
 				TC(1085, 112, 16, Cl(255, 243, 250, 1.0f), std::format("母 ・ {}", myRace));
 				TC(1085, 386, 28, Cl(255, 255, 255, 1.0f), "あなた");
 				TC(1625, 112, 16, Cl(255, 243, 250, 1.0f), std::format("父 ・ {}", m.race.empty() ? "？" : m.race));
@@ -13221,6 +13586,7 @@ namespace
 					const float* xs = nk == 1 ? xs1 : xs2;
 					for (int k = 0; k < nk; ++k) {
 						const auto& kid = m.kids[m.kids.size() - nk + k];
+						Img(KidFace(kid.actor), xs[k] - 85, 478, xs[k] + 85, 662);  // 0.18.53
 						static const char* kNum[] = { "第一子", "第二子", "第三子", "第四子", "第五子", "第六子", "第七子", "第八子", "第九子", "第十子" };
 						TC(xs[k], 502, 15, Cl(255, 243, 250, 1.0f), std::format("{} ・ {}", kid.order >= 1 && kid.order <= 10 ? kNum[kid.order - 1] : "子", kid.girl ? "女の子" : "男の子"));
 						TC(xs[k], 686, 22, Cl(255, 255, 255, 1.0f), kid.name);
@@ -13267,86 +13633,25 @@ namespace
 					for (std::size_t i = 0; i < lines.size() && i < 3; ++i) T(582, 686 + i * 29.0f, 19, INK, lines[i]);
 					Tags(578, 696 + std::min<std::size_t>(3, lines.size()) * 29.0f + 10, std::vector<std::string>(tags.begin(), tags.begin() + std::min<std::size_t>(4, tags.size())), Cl(160, 80, 200, 1.0f));
 
-					// 0.18.53: the marks of what they did together: ♂♀ joined for the real thing, and a sign for each other way
-					if (auto k = Stud::Find(m.id, false)) {
-						T(582, 884, 22, HOT, "交わりの印");
-						struct Mark { int bit; const char* label; int kind; };
-						static const Mark kMarks[] = { { 8 + 4, "本番", 0 }, { 8 + 5, "お尻", 1 }, { 8 + 1, "口", 2 }, { 8 + 2, "胸", 3 },
-							{ 8 + 0, "手", 4 }, { 8 + 3, "太もも", 5 }, { 14, "中に注がれた", 6 }, { 15, "ゴム越し", 7 } };
-						const auto pink = Cl(226, 70, 140, 1.0f), blue = Cl(70, 110, 210, 1.0f), dim = Cl(150, 120, 135, 0.28f);
-						auto mars = [&](float x, float y, float r, std::uint32_t c, float th) {
-							KKMenu::AddCircle(dl, P(x, y), r * s, c, th * s, 24);
-							const float d = r * 0.7071f;
-							KKMenu::AddLine(dl, P(x + d, y - d), P(x + d + r * 0.85f, y - d - r * 0.85f), c, th * s);
-							KKMenu::AddLine(dl, P(x + d + r * 0.85f, y - d - r * 0.85f), P(x + d + r * 0.2f, y - d - r * 0.85f), c, th * s);
-							KKMenu::AddLine(dl, P(x + d + r * 0.85f, y - d - r * 0.85f), P(x + d + r * 0.85f, y - d - r * 0.2f), c, th * s);
-						};
-						auto venus = [&](float x, float y, float r, std::uint32_t c, float th) {
-							KKMenu::AddCircle(dl, P(x, y), r * s, c, th * s, 24);
-							KKMenu::AddLine(dl, P(x, y + r), P(x, y + r * 2.1f), c, th * s);
-							KKMenu::AddLine(dl, P(x - r * 0.55f, y + r * 1.55f), P(x + r * 0.55f, y + r * 1.55f), c, th * s);
-						};
+					// 0.18.53: the marks of what they did together (eroge-style hearts: done ones stamped 済, the rest locked ？？？),
+					// and the plate between the two portraits says how far they went
+					{
+						const auto k = Stud::Find(m.id, false);
+						const std::uint16_t bits = k ? k->pad : 0;
+						static const int  kBit[] = { 12, 13, 9, 10, 8, 11, 14, 15 };
+						static const wchar_t* kFile[] = { L"mark_front.png", L"mark_anal.png", L"mark_mouth.png", L"mark_breast.png", L"mark_hand.png", L"mark_thigh.png", L"mark_inside.png", L"mark_condom.png" };
+						const auto& md = dir;
+						const wchar_t* plate = (bits >> 12) & 1u ? L"label_front.png" : (bits >> 13) & 1u ? L"label_anal.png" : (bits >> 9) & 1u ? L"label_mouth.png" : (bits & 0x0F00u) ? L"label_skin.png" : (!m.kids.empty() || m.carrying) ? L"label_front.png" : L"label_none.png";
+						Img((md / plate).wstring(), 1214, 314, 1496, 386);
+						int open = 0;
+						for (int i = 0; i < 8; ++i) open += (bits >> kBit[i]) & 1u;
+						T(560, 918, 22, HOT, "交わりの印");
+						T(700, 924, 16, SUB, std::format("{} / 8", open));
+						if (!m.kids.empty() || m.carrying) Img((md / L"mark_conceived.png").wstring(), 760, 896, 820, 956);
 						for (int i = 0; i < 8; ++i) {
-							const auto& mk = kMarks[i];
-							const bool  on = (k->pad >> mk.bit) & 1u;
-							const float cx = 625.0f + (i % 4) * 92.0f, cy = 958.0f + (i / 4) * 112.0f;
-							KKMenu::AddCircleFilled(dl, P(cx, cy), 38 * s, on ? Cl(255, 236, 244, 1.0f) : Cl(240, 230, 235, 0.35f), 32);
-							KKMenu::AddCircle(dl, P(cx, cy), 38 * s, on ? pink : dim, 2.5f * s, 32);
-							const auto cp = on ? pink : dim, cb = on ? blue : dim;
-							switch (mk.kind) {
-							case 0:  // ♂ and ♀ joined
-								mars(cx - 8, cy - 5, 11, cb, 3.0f);
-								venus(cx + 7, cy - 4, 11, cp, 3.0f);
-								break;
-							case 1:  // a peach, his arrow at it
-								KKMenu::AddCircleFilled(dl, P(cx - 8, cy + 6), 11 * s, cp, 20);
-								KKMenu::AddCircleFilled(dl, P(cx + 8, cy + 6), 11 * s, cp, 20);
-								KKMenu::AddLine(dl, P(cx, cy - 2), P(cx, cy + 14), Cl(255, 236, 244, 1.0f), 2.0f * s);
-								mars(cx + 8, cy - 14, 6, cb, 2.2f);
-								break;
-							case 2:  // lips
-								KKMenu::AddCircleFilled(dl, P(cx - 7, cy + 2), 9 * s, cp, 20);
-								KKMenu::AddCircleFilled(dl, P(cx + 7, cy + 2), 9 * s, cp, 20);
-								KKMenu::AddCircleFilled(dl, P(cx, cy + 6), 9 * s, cp, 20);
-								KKMenu::AddLine(dl, P(cx - 14, cy + 3), P(cx + 14, cy + 3), Cl(255, 236, 244, 1.0f), 2.0f * s);
-								mars(cx + 14, cy - 14, 5, cb, 2.0f);
-								break;
-							case 3:  // breasts
-								KKMenu::AddCircle(dl, P(cx - 10, cy + 2), 11 * s, cp, 3.0f * s, 20);
-								KKMenu::AddCircle(dl, P(cx + 10, cy + 2), 11 * s, cp, 3.0f * s, 20);
-								KKMenu::AddCircleFilled(dl, P(cx - 10, cy + 4), 2.5f * s, cp, 8);
-								KKMenu::AddCircleFilled(dl, P(cx + 10, cy + 4), 2.5f * s, cp, 8);
-								break;
-							case 4:  // a hand
-								KKMenu::AddCircleFilled(dl, P(cx, cy + 6), 10 * s, cp, 20);
-								for (int f = -2; f <= 1; ++f) KKMenu::AddLine(dl, P(cx + f * 5.0f + 2.5f, cy), P(cx + f * 5.5f + 2.5f, cy - 16), cp, 3.5f * s);
-								KKMenu::AddLine(dl, P(cx - 9, cy + 6), P(cx - 17, cy - 2), cp, 3.5f * s);
-								break;
-							case 5:  // thighs
-								KKMenu::AddLine(dl, P(cx - 9, cy - 16), P(cx - 4, cy + 18), cp, 9.0f * s);
-								KKMenu::AddLine(dl, P(cx + 9, cy - 16), P(cx + 4, cy + 18), cp, 9.0f * s);
-								mars(cx - 2, cy - 4, 4, cb, 1.8f);
-								break;
-							case 6:  // ♀ with a white drop in her
-								venus(cx, cy - 8, 12, cp, 3.0f);
-								KKMenu::AddCircleFilled(dl, P(cx, cy - 6), 5 * s, on ? Cl(255, 255, 255, 1.0f) : dim, 12);
-								KKMenu::AddLine(dl, P(cx - 4, cy - 8), P(cx, cy - 15), on ? Cl(255, 255, 255, 1.0f) : dim, 3.0f * s);
-								KKMenu::AddLine(dl, P(cx + 4, cy - 8), P(cx, cy - 15), on ? Cl(255, 255, 255, 1.0f) : dim, 3.0f * s);
-								KKMenu::AddCircle(dl, P(cx, cy - 6), 5 * s, cp, 1.2f * s, 12);
-								break;
-							default:  // ♂ in a thin skin
-								mars(cx - 3, cy + 3, 10, cb, 3.0f);
-								KKMenu::AddCircle(dl, P(cx - 3, cy + 3), 16 * s, on ? Cl(150, 190, 240, 0.9f) : dim, 1.5f * s, 24);
-								break;
-							}
-							TC(cx, cy + 52, 15, on ? INK : SUB, mk.label);
-						}
-						if (!m.kids.empty() || m.carrying) {  // and the one that took
-							const float cx = 760.0f, cy = 892.0f;
-							KKMenu::AddCircleFilled(dl, P(cx, cy), 20 * s, Cl(255, 225, 236, 1.0f), 32);
-							venus(cx, cy - 6, 7, pink, 2.4f);
-							TC(cx, cy - 7, 10, pink, "♥");
-							T(cx + 26, cy - 12, 17, HOT, "受精");
+							const bool  on = (bits >> kBit[i]) & 1u;
+							const float x = 552.0f + (i % 4) * 88.0f, y = 958.0f + (i / 4) * 140.0f;
+							Img((md / (on ? kFile[i] : L"mark_locked.png")).wstring(), x, y, x + 86.0f, y + 95.0f);
 						}
 					}
 					// her murmur, top to bottom, right to left
@@ -13389,12 +13694,72 @@ namespace
 						rec.push_back("次に結ばれる夜を、胎は覚えている。");
 					}
 					for (std::size_t i = 0; i < rec.size() && i < 5; ++i) T(978, 904 + i * 46.0f, 22, INK, rec[i]);
+					{  // 0.18.53: photograph him again, or the children who are near
+						auto pc2 = RE::PlayerCharacter::GetSingleton();
+						auto nearOf = [&](RE::FormID id) {
+							auto a = RE::TESForm::LookupByID<RE::Actor>(id);
+							return a && pc2 && a->Is3DLoaded() && !a->IsDead() && a->GetPosition().GetDistance(pc2->GetPosition()) < 2500.0f;
+						};
+						std::vector<RE::FormID> kidsNear;
+						for (auto& kd : m.kids) if (kd.actor && nearOf(kd.actor)) kidsNear.push_back(kd.actor);
+						float bx = 560.0f;
+						if (nearOf(m.id)) {
+							const bool h2 = In(bx, 1226, bx + 200, 1262);
+							KKMenu::AddRectFilled(dl, P(bx, 1226), P(bx + 200, 1262), h2 ? Cl(226, 84, 146, 0.95f) : Cl(90, 24, 56, 0.85f));
+							TC(bx + 100, 1244, 16, Cl(255, 240, 245, 1.0f), "彼の顔を撮る");
+							if (h2 && click) { const RE::FormID hid = m.id; SKSE::GetTaskInterface()->AddTask([hid] { ShootFace(hid, ManFace(hid), true); }); }
+							bx += 210.0f;
+						}
+						if (!kidsNear.empty()) {
+							const bool h2 = In(bx, 1226, bx + 200, 1262);
+							KKMenu::AddRectFilled(dl, P(bx, 1226), P(bx + 200, 1262), h2 ? Cl(226, 84, 146, 0.95f) : Cl(90, 24, 56, 0.85f));
+							TC(bx + 100, 1244, 16, Cl(255, 240, 245, 1.0f), "子の顔を撮る");
+							if (h2 && click) {
+								SKSE::GetTaskInterface()->AddTask([kidsNear] {
+									for (std::size_t i = 0; i < kidsNear.size(); ++i) {
+										const RE::FormID kid = kidsNear[i];
+										const bool last = i + 1 == kidsNear.size();
+										Later(0.1f + 3.6f * static_cast<float>(i), [kid, last] { ShootFace(kid, KidFace(kid), last); });
+									}
+								});
+							}
+						}
+					}
 					if (conc) {  // the seal
 						KKMenu::AddCircle(dl, P(1660, 1134), 64 * s, Cl(200, 30, 70, 0.85f), 6 * s, 48);
 						KKMenu::AddCircle(dl, P(1660, 1134), 52 * s, Cl(200, 30, 70, 0.85f), 2 * s, 48);
 						TC(1660, 1124, 38, Cl(200, 30, 70, 0.9f), "受精");
 						TC(1660, 1166, 18, Cl(200, 30, 70, 0.9f), "確 認");
 					}
+				}
+				}  // 0.18.53: end of the 系譜 tab
+			}
+			{  // 0.18.53: opening his page shows the chapter card, like an eroge route
+				static int s_last = -1;
+				if (g_page != s_last) {
+					s_last = g_page;
+					g_memo = -1;
+					if (g_page > 0) g_chapAt = RealSeconds();
+				}
+				const float t = RealSeconds() - g_chapAt;
+				if (g_page > 0 && g_page <= static_cast<int>(g_men.size()) && t >= 0.0f && t < 2.6f) {
+					const float a = t < 1.8f ? 1.0f : std::max(0.0f, 1.0f - (t - 1.8f) / 0.8f);
+					const float rise = std::min(1.0f, t / 0.6f);
+					const auto& cm = g_men[g_page - 1];
+					static const char* kNum[] = { "一", "二", "三", "四", "五", "六", "七", "八", "九", "十" };
+					static const std::pair<const char*, const char*> kSub[] = { { "ノルド", "雪原の熱" }, { "オーク", "鉄と牙" }, { "レッドガード", "砂漠の熱" },
+						{ "インペリアル", "都の夜" }, { "ブレトン", "魔力の囁き" }, { "ダンマー", "灰の情熱" }, { "アルトマー", "気高き種" }, { "ボズマー", "森の吐息" },
+						{ "カジート", "砂の爪" }, { "アルゴニアン", "沼の抱擁" } };
+					std::string sub = "名もなき夜";
+					for (auto& [r, l] : kSub) if (cm.race == r) sub = l;
+					const std::string no = g_page <= 10 ? std::string(kNum[g_page - 1]) : std::to_string(g_page);
+					KKMenu::AddRectFilled(dl, P(0, 0), P(1800, 1300), Cl(24, 2, 14, 0.94f * a));
+					KKMenu::AddCircleFilled(dl, P(900, 640), 520 * s, Cl(155, 31, 82, 0.25f * a), 64);
+					TC(900, 470 + 20 * (1 - rise), 30, Cl(232, 189, 106, a * rise), "第" + no + "章");
+					KKMenu::AddLine(dl, P(900 - 300 * rise, 530), P(900 + 300 * rise, 530), Cl(255, 242, 200, a), 2.0f * s);
+					TC(900, 640 + 30 * (1 - rise), 96, Cl(255, 226, 160, a * rise), cm.name);
+					KKMenu::AddLine(dl, P(900 - 300 * rise, 750), P(900 + 300 * rise, 750), Cl(255, 242, 200, a), 2.0f * s);
+					TC(900, 810 + 30 * (1 - rise), 34, Cl(255, 255, 255, a * rise), "― " + sub + " ―");
 				}
 			}
 			// paging and closing
@@ -14242,6 +14607,25 @@ namespace
 					static float s_warpAt = 0.0f;
 					const int bk = Rear::Belt();
 					const auto a2 = Stud::g_act.load();
+					{  // 0.18.53: the chronicle - each kind of touch, first time ever and once per scene
+						static std::uint32_t s_gen = 0, s_done = 0;
+						if (s_gen != a_gen) s_gen = a_gen, s_done = 0;
+						const RE::FormID hid = g_men.front();
+						const std::uint32_t fresh = a2 & ~s_done;
+						s_done |= a2;
+						static const std::uint8_t kT[] = { Chron::kHand, Chron::kOral, Chron::kBreast, Chron::kThigh, Chron::kFront, Chron::kAnal };
+						for (int b = 0; b < 6; ++b) {
+							if (!(fresh & (1u << b))) continue;
+							Chron::First(hid, kT[b]);
+							if (auto c = Chron::C(hid)) {
+								if (b == 4) ++c->front;
+								else if (b == 5) ++c->anal;
+								else if (b == 1) ++c->oral;
+								else if (b == 2) ++c->breast;
+							}
+						}
+						if (bk) Chron::First(hid, Chron::kBelt);
+					}
 					if (bk && (a2 & Stud::kVag) && RealSeconds() > s_warpAt) {
 						s_warpAt = RealSeconds() + 8.0f;
 						Notify(bk == 1 ? "……前は鍵で閉ざされている。彼の手が、後ろへ回る" : "……前も後ろも、鍵で閉ざされている");
@@ -14394,6 +14778,8 @@ namespace
 								return;
 							}
 							g_men.push_back(id);
+							Chron::First(id, Chron::kMeet);  // 0.18.53
+							if (auto c = Chron::C(id)) ++c->scenes;
 							if (g_men.size() == 1) {
 								Allure::SceneHim(him);
 							}
@@ -14422,6 +14808,11 @@ namespace
 		void End()
 		{
 			Rear::g_scene = false;
+			if (!g_men.empty()) {  // 0.18.53: his portrait for the book, the first time
+				const RE::FormID hid = g_men.front();
+				if (!std::filesystem::exists(Book::ManFace(hid)))
+					Later(8.0f, [hid] { if (!Rear::g_scene) Book::ShootFace(hid, Book::ManFace(hid), false); });
+			}
 			if (g_settings.manTraits && !g_men.empty()) {  // 0.18.51: how she won him decides how rich his seed is
 				if (auto him = RE::TESForm::LookupByID<RE::Actor>(g_men.front())) {
 					const auto  p = Stud::Of(him);
@@ -14510,6 +14901,7 @@ namespace
 			RE::Actor* him = Ladies::g_men.empty() ? nullptr : RE::TESForm::LookupByID<RE::Actor>(Ladies::g_men.front());
 			const std::string name = Ladies::g_men.empty() ? std::string("彼") : Rear::HisName(Ladies::g_men.front());
 			static std::mt19937 rng{ std::random_device{}() };
+			if (!Ladies::g_men.empty()) Chron::First(Ladies::g_men.front(), Chron::kPlug);
 			if (a_byHim) {
 				static const char* kH[] = { "「……抜くぞ。力を抜け」", "「ゆっくり抜いてやる。……ほら」", "「自分で入れたんだろう？　なら、俺が抜いてやる」" };
 				Notify(name + kH[rng() % 3]);
