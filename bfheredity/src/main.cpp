@@ -963,8 +963,8 @@ namespace
 					L.rgb[1] = mix(a.green, b.green);
 					L.rgb[2] = mix(a.blue, b.blue);
 				}
-				// hair colour and eyes: at least one of them, usually both, from the other parent
-				const bool hairO = (hr() % 100) < 75, eyesO = !hairO || (hr() % 100) < 70;
+				// hair colour and eyes: always the other parent's (a Nord's blond hair and blue eyes on an orc child)
+				const bool hairO = true, eyesO = true;
 				if (hairO && other->headRelatedData && other->headRelatedData->hairColor) {
 					L.hairColor = other->headRelatedData->hairColor->GetFormID();
 				}
