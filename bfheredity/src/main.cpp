@@ -1870,6 +1870,7 @@ namespace
 	namespace Oil { void Open(); int Mask(); void Tick(); void Init(); void Load(); void Touch(RE::Actor* a_him, std::uint32_t a_act, std::uint32_t& a_told, bool a_bare); }
 	namespace Offer { void Init(); bool Key(std::uint32_t a_code); void OpenFor(RE::FormID a_who); }
 	namespace SpTitle { void Tick(); void Load(); }
+	namespace Arena { bool Yield(); bool Fighting(); void Open(RE::FormID a_who); void Tick(); void Load(); void Init(); void OnSceneEnd(RE::FormID a); bool IsNightHim(RE::FormID a); std::string Tag(RE::FormID a); }
 	namespace Kept { void OnRaw(RE::FormID a); void OnInside(RE::FormID a, bool a_anal); void OnSceneEnd(RE::FormID a); void Offer(RE::FormID a); bool IsHim(RE::FormID a); bool PunishNow(); void Tick(); void Load(); void Init(); std::vector<std::string> Cert(RE::FormID a_man, const std::string& a_her); std::string Title(); }
 	void SureConceive(RE::FormID a_who, const char* a_why);
 	void HipGrow(float a_by);
@@ -4801,6 +4802,10 @@ namespace
 			}
 			if (a_event->topicInfoFormID == Own(PoolData::kAskHoneyGive)) {  // her honey, for his seed
 				LaterSave(1.0f, [who] { GiftHoney(who); });
+				return RE::BSEventNotifyControl::kContinue;
+			}
+			if (a_event->topicInfoFormID == Own(0xF34)) {  // 0.18.56: Habia - the contract fighters
+				LaterSave(0.6f, [who] { Arena::Open(who); });
 				return RE::BSEventNotifyControl::kContinue;
 			}
 			if (a_event->topicInfoFormID == Own(0xF30)) {  // 0.18.54: she leans in - he answers - and she offers
@@ -8438,7 +8443,7 @@ namespace
 	}
 
 	// ------------------------------------------------------------------ 0.18: 体の記録 — その身に刻まれしもの
-	namespace Spank { enum : int { kButt, kGrope, kSuck, kWet, kMilk, kBite, kOil, kKinds }; void OilMask(int a_mask); extern std::atomic_bool g_active; void Hit(float a_amount); void Tick(); void Load(); void Reset(); float Level(int a_k); void SetActive(int a_k, bool a_on); }
+	namespace Spank { enum : int { kButt, kGrope, kSuck, kWet, kMilk, kBite, kOil, kMark, kKinds }; void OilMask(int a_mask); void MarkSet(int a_stage); extern std::atomic_bool g_active; void Hit(float a_amount); void Tick(); void Load(); void Reset(); float Level(int a_k); void SetActive(int a_k, bool a_on); }
 	namespace Body
 	{
 		struct Rec
@@ -10534,6 +10539,7 @@ namespace
 				static int s_n = 0;
 				if (++s_n % 10 == 0) SpTitle::Tick();
 				if (s_n % 5 == 0) Kept::Tick();
+				if (s_n % 3 == 0) Arena::Tick();
 			}
 			Lact::Tick();
 			Bite::Tick();
@@ -13132,8 +13138,9 @@ namespace
 			{ "Milk", "milkleak", 2, 1.5f, 0.01f },  // 0.18.24: milk beading and running from her nipples
 			{ "Bite", "bite", 3, 36.0f, 0.0f },      // 0.18.25: tooth marks from a gentle bite, a day and a half
 			{ "Oil", "oil", 31, 1000.0f, 0.0f },     // 0.18.54: where she rubbed the honey oil in (pattern = which places, set by Oil)
+			{ "Mark", "arenamark", 3, 1.0e9f, 0.0f },  // 0.18.56: the arena mark on her lower belly (stage 1-3, set by Arena)
 		};
-		std::atomic_bool g_act[kKinds]{ false, false, false, false, false, false, false };
+		std::atomic_bool g_act[kKinds]{ false, false, false, false, false, false, false, false };
 		float            g_shape = 0.0f, g_shapeShown = 0.0f;  // 0.18.23: the nipples drawn out a little after being sucked (body morphs)
 		std::atomic_bool g_active{ false };  // kept for the old callers: spanking
 		bool             g_loaded = false;
@@ -13291,6 +13298,33 @@ namespace
 			}
 			Push(kOil, 0.9f);
 			Save(kOil);
+		}
+		// 0.18.56: the arena mark (0 gone, 1 faint, 2 seeded, 3 with child)
+		void MarkSet(int a_stage)
+		{
+			if (!Female()) return;
+			auto& k = g_k[kMark];
+			if (a_stage <= 0) {
+				if (k.level > 0.0f || k.shown > 0.0f) {
+					k.level = 0.0f;
+					Push(kMark, 0.0f, true);
+					Save(kMark);
+				}
+				return;
+			}
+			k.var = std::clamp(a_stage, 1, 3);
+			k.level = 1.0f;
+			k.last = GameDays();
+			k.shown = -1.0f;
+			if (k.slot < 0) {
+				if (!k.finding) {
+					k.finding = true;
+					Find(kMark, 11);
+				}
+				return;
+			}
+			Push(kMark, a_stage == 1 ? 0.7f : 0.95f);
+			Save(kMark);
 		}
 		// 3BA sliders (the body must be built with morphs); names that don't exist are simply ignored
 		void Shape(float a_v)
@@ -15081,6 +15115,7 @@ namespace
 						tags.insert(tags.begin(), std::string(Persona::AgeWord(ps.age)) + "男");
 						if (ps.size != 1) tags.insert(tags.begin() + 1, Persona::SizeTag(ps.size));
 						if (const int raw = Chron::Count(m.id, Chron::kRaw); raw > 0) tags.insert(tags.begin(), std::format("生 {}回", raw));
+						if (auto at = Arena::Tag(m.id); !at.empty()) tags.insert(tags.begin(), at);
 					}
 					if (auto k = Stud::Find(m.id, false)) {  // 0.18.51: what she has found out about him
 						if (k->tier != 0xFF) tags.push_back(Stud::TierName(k->tier));
@@ -17055,6 +17090,7 @@ namespace
 			Rear::g_scene = false;
 			if (!g_men.empty()) {  // 0.18.54: 身請け - his nights counted; or his offer
 				const RE::FormID hid = g_men.front();
+				if (Arena::IsNightHim(hid)) Arena::OnSceneEnd(hid);
 				if (Kept::IsHim(hid)) Kept::OnSceneEnd(hid);
 				else Later(8.0f, [hid] { Kept::Offer(hid); });
 			}
@@ -17239,6 +17275,7 @@ namespace
 		bool Key(std::uint32_t a_code)
 		{
 			if (g_settings.actKey == 0 || a_code != g_settings.actKey || !g_win) return false;
+			if (Arena::Fighting()) return Arena::Yield();  // 0.18.56: in a contract bout the key yields
 			if (g_win->load()) {
 				Close();
 				return true;
@@ -17880,6 +17917,7 @@ namespace
 		bool Key(std::uint32_t a_code)
 		{
 			if (g_settings.actKey == 0 || a_code != g_settings.actKey || !g_win) return false;
+			if (Arena::Fighting()) return Arena::Yield();  // 0.18.56: in a contract bout the key yields
 			if (g_win->load()) {
 				Close();
 				return true;
@@ -18810,6 +18848,513 @@ namespace
 	}
 
 	// 0.18.18: she lets him in bare (OStim, else SexLab); what he leaves goes to Beeing Female as his
+
+
+	// ------------------------------------------------------------------ 0.18.56: 敗者の胎 - the contract fighters of the Solitude arena
+	// (Double Sized Solitude). Habia, the gladiator master, offers it: a woman who loses to a male gladiator goes up to his bed that
+	// night - until she is with child. She fights in Habia's outfit, a bikini, an alluring outfit or her underwear only; the less she
+	// wears, the more the purse. A lost bout ends before she dies (BFH stops it at 12% health, or when she yields with the
+	// action key), the screen goes dark, and she wakes at night in the training hall by his bed. The arena mark on her lower belly
+	// darkens on the nights she is seeded and is complete once she carries a gladiator's child.
+	namespace Arena
+	{
+		constexpr const char* kDss = "DoubleSizedSolitude.esp";
+		constexpr const char* kAsh = "Diablo II Asheara Outfit.esp";
+		struct Man
+		{
+			const char*   name;
+			const char*   epithet;
+			std::uint32_t combat, resident, ref;
+			int           floor;  // 0 basement, 1 first, 2 second
+			const char*   lose;   // when she is down
+			const char*   night;  // in his bed
+			const char*   after;  // the morning
+		};
+		inline const Man kMen[] = {
+			{ "ティスンフ・ゴールドストライダー", "金の脚", 0x34020D, 0x2A2543, 0x2A2547, 0,
+				"「勝負ありだ。……契約は覚えてるな？　今夜、俺の寝床に上がれ」",
+				"「闘技場じゃ逃げ足自慢だが――寝床じゃ逃がさないぜ。脚、開け」",
+				"「腹に俺の種を抱えたまま、次も戦うんだろ？　……楽しみにしてる」" },
+			{ "鉄槌のロリグ", "鉄槌", 0x2B6A7D, 0x2A2544, 0x2A2548, 0,
+				"「はっ、軽い軽い。……今夜は槌じゃなく、別のもんで打ち込んでやる」",
+				"「ほら、尻を上げろ。……鉄槌のロリグの種だ、ありがたく受けろ」",
+				"「昨夜はよく鳴いたな。……腹が膨らむまで、何度でも負けに来い」" },
+			{ "森の狩人ボルラロス", "森の狩人", 0x2B6A7F, 0x2A2545, 0x2A2549, 0,
+				"「仕留めた獲物は、狩人のものだ。……今夜、俺の寝床で待っている」",
+				"「狩人は獲物を急がない。……奥まで、ゆっくりと、何度でも注ぐ」",
+				"「よく眠れたか。……お前の腹で、俺の子が根を張るといい」" },
+			{ "猛獣使いセリニス・マノン", "猛獣使い", 0x2B6A81, 0x2A769B, 0x2A76A0, 1,
+				"「いい子だ、もう暴れるな。……今夜は俺が、お前を手懐けてやる」",
+				"「首輪はいらないな。……ほら、自分から腰を振れ。いい子だ」",
+				"「よく躾いた。……次に負けたら、もっと深くまで仕込んでやる」" },
+			{ "狂乱のウルフィンヒルド", "狂乱", 0x2B6A83, 0x2A769D, 0x2A76A2, 2,
+				"「ハハハッ！　倒れたな！　――今夜は戦斧より激しく、てめえを抉ってやる！」",
+				"「泣いても止まらねえぞ！　孕むまで、朝まで、注ぎ込んでやる！」",
+				"「……まだ脚が震えてるじゃねえか。次も負けろよ、女」" },
+		};
+		constexpr int kN = static_cast<int>(std::size(kMen));
+		constexpr std::uint32_t kHabia = 0x16BCF9;
+		constexpr std::uint32_t kPlayerMark = 0x07B2B1, kSpawnMark = 0x2B1946;
+		constexpr std::uint32_t kFloorMark[] = { 0x1C29C2, 0x1C29C3, 0x1C29C4 };
+		constexpr std::uint32_t kFaction = 0xF31, kInfo = 0xF34, kQuest = 0xF35;
+
+		struct S
+		{
+			bool  contract = false;
+			int   wins = 0, losses = 0, nights = 0, pend = -1, mark = 0, done = 0;
+			float seedDay = -100.0f;
+			int   lost[kN]{};
+		};
+		S                  g;
+		std::atomic<bool>* g_win = nullptr;
+		std::atomic<RE::FormID> g_habia{ 0 };
+		int                g_page = 0;   // 0 menu, 1 the rules, 2 pick a man
+		int                g_sel = 0;
+		std::atomic<bool>  g_fight{ false };
+		RE::FormID         g_opp = 0, g_back = 0;
+		int                g_oppIdx = -1;
+		float              g_mult = 1.0f;
+		std::uint32_t      g_gen = 0;
+		bool               g_wasEssential = false;
+		RE::FormID         g_nightHim = 0;
+
+		RE::TESForm* Pc() { return RE::PlayerCharacter::GetSingleton(); }
+		bool Present() { return RE::TESDataHandler::GetSingleton()->LookupModByName(kDss) != nullptr; }
+		template <class T> T* Dss(std::uint32_t a_local) { return RE::TESDataHandler::GetSingleton()->LookupForm<T>(a_local, kDss); }
+		void Save()
+		{
+			auto put = [](const char* k, float v) { CallStatic("StorageUtil", "SetFloatValue", nullptr, Pc(), std::string("BFH.Arena.") + k, v); };
+			put("Contract", g.contract ? 1.0f : 0.0f);
+			put("Wins", float(g.wins));
+			put("Losses", float(g.losses));
+			put("Nights", float(g.nights));
+			put("Pend", float(g.pend));
+			put("Mark", float(g.mark));
+			put("Done", float(g.done));
+			put("SeedDay", g.seedDay);
+			for (int i = 0; i < kN; ++i) put(std::format("Lost{}", i).c_str(), float(g.lost[i]));
+		}
+		void Load()
+		{
+			g = S{};
+			auto get = [](const char* k, float d, std::function<void(float)> f) {
+				CallStatic("StorageUtil", "GetFloatValue", [f](const RE::BSScript::Variable& v) { f(v.IsFloat() ? v.GetFloat() : 0.0f); }, Pc(), std::string("BFH.Arena.") + k, d);
+			};
+			get("Contract", 0.0f, [](float x) { g.contract = x > 0.5f; });
+			get("Wins", 0.0f, [](float x) { g.wins = int(x); });
+			get("Losses", 0.0f, [](float x) { g.losses = int(x); });
+			get("Nights", 0.0f, [](float x) { g.nights = int(x); });
+			get("Pend", -1.0f, [](float x) { g.pend = int(x); });
+			get("Mark", 0.0f, [](float x) { g.mark = int(x); });
+			get("Done", 0.0f, [](float x) { g.done = int(x); });
+			get("SeedDay", -100.0f, [](float x) { g.seedDay = x; });
+			for (int i = 0; i < kN; ++i) get(std::format("Lost{}", i).c_str(), 0.0f, [i](float x) { g.lost[i] = int(x); });
+			g_fight = false;
+			Later(3.0f, [] { if (g.mark > 0) Spank::MarkSet(g.mark); });
+		}
+		void Objective(int a_i, bool a_done)
+		{
+			auto q = QuestOf(kQuest);
+			if (!q) return;
+			if (!q->IsRunning()) CallMethod(q, "Quest", "Start", nullptr);
+			if (a_done) CallMethod(q, "Quest", "SetObjectiveCompleted", nullptr, static_cast<std::int32_t>(a_i), true);
+			else CallMethod(q, "Quest", "SetObjectiveDisplayed", nullptr, static_cast<std::int32_t>(a_i), true, false);
+		}
+		// who is a gladiator (for her book)
+		int IndexOf(RE::FormID a)
+		{
+			auto act = RE::TESForm::LookupByID<RE::Actor>(a);
+			auto base = act && act->GetActorBase() ? act->GetActorBase()->GetFormID() : a;
+			for (int i = 0; i < kN; ++i) {
+				auto r = Dss<RE::TESNPC>(kMen[i].resident), c = Dss<RE::TESNPC>(kMen[i].combat);
+				if ((r && r->GetFormID() == base) || (c && c->GetFormID() == base)) return i;
+			}
+			return -1;
+		}
+		std::string Tag(RE::FormID a)
+		{
+			const int i = IndexOf(a);
+			if (i < 0) return {};
+			static const char* kF[] = { "地下1階", "1階", "2階" };
+			return std::format("剣闘士・{}", kF[kMen[i].floor]);
+		}
+		// what she wears: 0 not allowed, else the purse multiplier x10
+		int Attire()
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			auto body = pc->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kBody);
+			auto upper = RE::TESDataHandler::GetSingleton()->LookupForm<RE::TESObjectARMO>(0x80A, kAsh);
+			auto upper2 = RE::TESDataHandler::GetSingleton()->LookupForm<RE::TESObjectARMO>(0x80B, kAsh);
+			const int lv = Allure::Level();
+			if (lv >= 4) return 20;  // underwear only (or nothing)
+			if (lv == 3) return 15;  // bikini / half naked
+			if (lv == 2) return 13;  // alluring
+			if (body && (body == upper || body == upper2)) return 10;
+			return 0;
+		}
+		void GiveOutfit()
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			int got = 0;
+			for (std::uint32_t id : { 0x80Au, 0x809u, 0x807u, 0x808u }) {
+				if (auto a = RE::TESDataHandler::GetSingleton()->LookupForm<RE::TESObjectARMO>(id, kAsh)) {
+					CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "AddItem", nullptr, static_cast<RE::TESForm*>(a), static_cast<std::int32_t>(1), true);
+					++got;
+				}
+			}
+			Notify(got ? "ハビアから、契約闘士の装束を受け取った" : "（装束のMOD「Diablo II Asheara Outfit」が見つからない）");
+		}
+		void Accept()
+		{
+			g.contract = true;
+			g.mark = std::max(g.mark, 1);
+			Save();
+			GiveOutfit();
+			Spank::MarkSet(1);
+			Blush(30.0f);
+			Notify("ハビア「よし。……下腹に、闘技場の印を入れておいたよ。これで客にも一目で分かる」");
+			Womb::Push("♥ 契約闘士 ♥", "男の剣闘士に負ければ、その夜は勝者の寝床へ。孕むまで――", Womb::Col(230, 120, 150, 1.0f));
+			Objective(0, false);
+			Log("arena: contract signed");
+		}
+		// ---- the bout
+		void EndFight(bool a_won, bool a_yield);
+		void Watch(std::uint32_t a_gen)
+		{
+			if (a_gen != g_gen || !g_fight) return;
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			auto opp = RE::TESForm::LookupByID<RE::Actor>(g_opp);
+			if (!pc) return;
+			auto hp = [](RE::Actor* a) {
+				auto av = a->AsActorValueOwner();
+				const float mx = std::max(1.0f, av->GetPermanentActorValue(RE::ActorValue::kHealth));
+				return av->GetActorValue(RE::ActorValue::kHealth) / mx;
+			};
+			if (hp(pc) <= 0.12f || pc->IsBleedingOut()) {
+				EndFight(false, false);
+				return;
+			}
+			if (!opp || opp->IsDead() || hp(opp) <= 0.12f) {
+				EndFight(true, false);
+				return;
+			}
+			Later(0.25f, [a_gen] { Watch(a_gen); });
+		}
+		void Start(int a_i)
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc || g_fight) return;
+			const int at = Attire();
+			if (!at) {
+				Notify("ハビア「契約違反だよ。鎧は脱ぎな。渡した装束か、ビキニか、色っぽいのか――下着だけでもいい」");
+				return;
+			}
+			auto npc = Dss<RE::TESNPC>(kMen[a_i].combat);
+			auto pm = Dss<RE::TESObjectREFR>(kPlayerMark);
+			if (!npc || !pm) {
+				Notify("（円形劇場が見つからない。Double Sized Solitude は入っている？）");
+				return;
+			}
+			g_mult = at / 10.0f;
+			g_oppIdx = a_i;
+			if (auto back = pc->PlaceObjectAtMe(RE::TESForm::LookupByID<RE::TESBoundObject>(0x3B), false)) g_back = back->GetFormID();
+			Notify(std::format("ハビア「今日の相手は{}。勝てば{}ゴールド。負ければ――分かってるね」", kMen[a_i].name, static_cast<int>((300 + kMen[a_i].floor * 250) * g_mult)));
+			Fade(2.0f);
+			const auto gen = ++g_gen;
+			Later(1.3f, [a_i, gen] {
+				auto pc = RE::PlayerCharacter::GetSingleton();
+				auto pm = Dss<RE::TESObjectREFR>(kPlayerMark);
+				if (!pc || !pm || gen != g_gen) return;
+				CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "MoveTo", nullptr, pm, 0.0f, 0.0f, 0.0f, true);
+				Later(3.0f, [a_i, gen] {
+					auto pc = RE::PlayerCharacter::GetSingleton();
+					auto sm = Dss<RE::TESObjectREFR>(kSpawnMark);
+					auto npc = Dss<RE::TESNPC>(kMen[a_i].combat);
+					if (!pc || !npc || gen != g_gen) return;
+					RE::NiPointer<RE::TESObjectREFR> r = sm ? sm->PlaceObjectAtMe(npc, false) : pc->PlaceObjectAtMe(npc, false);
+					auto opp = r ? r->As<RE::Actor>() : nullptr;
+					if (!opp) return;
+					if (!sm) CallMethod(r.get(), "ObjectReference", "MoveTo", nullptr, static_cast<RE::TESObjectREFR*>(pc), 0.0f, 900.0f, 0.0f, true);
+					g_opp = opp->GetFormID();
+					if (auto b = pc->GetActorBase()) {
+						g_wasEssential = b->IsEssential();
+						CallMethod(b, "ActorBase", "SetEssential", nullptr, true);
+					}
+					Notify("――観衆が沸く。「契約闘士だ！」「負けろ、負けちまえ！」");
+					Objective(1, false);
+					Later(3.0f, [gen] {
+						auto opp = RE::TESForm::LookupByID<RE::Actor>(g_opp);
+						auto pc = RE::PlayerCharacter::GetSingleton();
+						if (!opp || !pc || gen != g_gen) return;
+						Notify("ハビア「――始め！」");
+						CallMethod(opp, "Actor", "StartCombat", nullptr, static_cast<RE::Actor*>(pc));
+						g_fight = true;
+						Watch(gen);
+					});
+				});
+			});
+			Log("arena: bout with {} (purse x{:.1f})", kMen[a_i].name, g_mult);
+		}
+		void Cleanup()
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (auto b = pc ? pc->GetActorBase() : nullptr) CallMethod(b, "ActorBase", "SetEssential", nullptr, g_wasEssential);
+			if (auto opp = RE::TESForm::LookupByID<RE::Actor>(g_opp)) {
+				CallMethod(opp, "ObjectReference", "Disable", nullptr, false);
+				CallMethod(opp, "ObjectReference", "Delete", nullptr);
+			}
+			g_opp = 0;
+		}
+		void GoBack()
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (auto back = RE::TESForm::LookupByID<RE::TESObjectREFR>(g_back); back && pc) {
+				CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "MoveTo", nullptr, back, 0.0f, 0.0f, 0.0f, true);
+				CallMethod(back, "ObjectReference", "Delete", nullptr);
+			}
+			g_back = 0;
+		}
+		void Night(int a_i);
+		void EndFight(bool a_won, bool a_yield)
+		{
+			if (!g_fight.exchange(false)) return;
+			++g_gen;
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			auto opp = RE::TESForm::LookupByID<RE::Actor>(g_opp);
+			if (opp) {
+				CallMethod(opp, "Actor", "StopCombat", nullptr);
+				CallMethod(opp, "Actor", "SetActorValue", nullptr, std::string("Aggression"), 0.0f);
+			}
+			if (pc) {
+				CallMethod(static_cast<RE::Actor*>(pc), "Actor", "StopCombat", nullptr);
+				CallMethod(static_cast<RE::Actor*>(pc), "Actor", "RestoreActorValue", nullptr, std::string("Health"), 9999.0f);
+			}
+			const int i = g_oppIdx;
+			if (i < 0) return;
+			const Man& m = kMen[i];
+			if (a_won) {
+				const int purse = static_cast<int>((300 + m.floor * 250) * g_mult);
+				++g.wins;
+				Save();
+				Notify(std::format("――{}が膝をついた。勝者、契約闘士！　観衆がどよめく", m.name));
+				Later(2.0f, [purse] { Gold(purse); Notify(std::format("賞金 {}ゴールド", purse)); });
+				Later(5.0f, [] { Fade(2.0f); Later(1.3f, [] { Cleanup(); GoBack(); }); });
+				Log("arena: won against {}", m.name);
+				return;
+			}
+			++g.losses;
+			++g.lost[i];
+			g.pend = i;
+			Save();
+			Blush(50.0f);
+			Notify(a_yield ? "……剣を落とした。「……降参、します」　観衆が沸き立つ" : "……脚が、もう立たない。――勝負あり。観衆の歓声が降ってくる");
+			Later(2.5f, [i] { Notify(std::string(kMen[i].name) + kMen[i].lose); });
+			Later(5.5f, [i] { Notify("ハビア「契約どおりだ。……今夜、" + std::string(kMen[i].name) + "の寝床へ上がりな」"); Objective(1, true); Objective(2, false); });
+			Later(9.0f, [i] {
+				Fade(4.0f);
+				Later(1.4f, [i] { Cleanup(); GoBack(); Night(i); });
+			});
+			Log("arena: lost to {}{}", m.name, a_yield ? " (yielded)" : "");
+		}
+		bool Yield()
+		{
+			if (!g_fight) return false;
+			SKSE::GetTaskInterface()->AddTask([] { EndFight(false, true); });
+			return true;
+		}
+		bool Fighting() { return g_fight; }
+		// ---- the night in his bed
+		void Night(int a_i)
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			auto mk = Dss<RE::TESObjectREFR>(kFloorMark[kMen[a_i].floor]);
+			if (!pc) return;
+			if (auto cal = RE::Calendar::GetSingleton(); cal && cal->gameHour && cal->gameHour->value < 21.0f && cal->gameHour->value > 5.0f) cal->gameHour->value = 21.0f;
+			if (mk) CallMethod(static_cast<RE::TESObjectREFR*>(pc), "ObjectReference", "MoveTo", nullptr, mk, 0.0f, 0.0f, 0.0f, true);
+			Later(3.0f, [a_i] {
+				auto pc = RE::PlayerCharacter::GetSingleton();
+				RE::Actor* him = Dss<RE::Actor>(kMen[a_i].ref);
+				if (!him) {  // not his placed ref: anyone of his base nearby
+					auto base = Dss<RE::TESNPC>(kMen[a_i].resident);
+					if (auto pl = RE::ProcessLists::GetSingleton()) {
+						for (auto& h : pl->highActorHandles) {
+							auto a = h.get();
+							if (a && base && a->GetActorBase() == base) { him = a.get(); break; }
+						}
+					}
+				}
+				if (!him || !pc) {
+					Notify("（" + std::string(kMen[a_i].name) + "が見つからない。訓練所で彼に話しかけて）");
+					return;
+				}
+				CallMethod(static_cast<RE::TESObjectREFR*>(him), "ObjectReference", "MoveTo", nullptr, static_cast<RE::TESObjectREFR*>(pc), 60.0f, 0.0f, 0.0f, true);
+				g_nightHim = him->GetFormID();
+				Notify("……夜の訓練所。" + std::string(kMen[a_i].name) + "の寝床で、彼が待っていた");
+				Later(2.5f, [a_i] { Notify(std::string(kMen[a_i].name) + kMen[a_i].night); });
+				Later(3.5f, [a_i] {
+					auto pc = RE::PlayerCharacter::GetSingleton();
+					auto him = RE::TESForm::LookupByID<RE::Actor>(g_nightHim);
+					if (!pc || !him) return;
+					Body::g_rawWho = g_nightHim;
+					Blush(45.0f);
+					Escalate::Warp({ him, pc }, "vaginalsex", true, g_nightHim);
+					Log("arena: the night with {}", kMen[a_i].name);
+				});
+			});
+		}
+		void OnSceneEnd(RE::FormID a)
+		{
+			if (!g_nightHim || a != g_nightHim || g.pend < 0) return;
+			const int i = g.pend;
+			g_nightHim = 0;
+			g.pend = -1;
+			++g.nights;
+			g.seedDay = static_cast<float>(DaysNow());
+			if (g.mark < 2) g.mark = 2;
+			Spank::MarkSet(Lact::Pregnant() ? 3 : 2);
+			Save();
+			Objective(2, true);
+			Objective(3, false);
+			Later(4.0f, [] { Notify("……下腹の印が、熱い。……さっきより、色が濃くなっている"); });
+			Later(9.0f, [i] { Notify(std::string(kMen[i].name) + kMen[i].after); });
+		}
+		bool IsNightHim(RE::FormID a) { return g_nightHim && a == g_nightHim; }
+		// ---- every few seconds
+		void Tick()
+		{
+			if (!Present()) return;
+			// Habia gets the faction that shows the topic
+			static int s_n = 0;
+			if (++s_n % 3 == 0) {
+				auto fac = RE::TESForm::LookupByID<RE::TESFaction>(Own(kFaction));
+				auto base = Dss<RE::TESNPC>(kHabia);
+				if (fac && base) {
+					if (auto pl = RE::ProcessLists::GetSingleton()) {
+						for (auto& h : pl->highActorHandles) {
+							auto a = h.get();
+							if (a && a->GetActorBase() == base && !a->IsInFaction(fac)) {
+								CallMethod(a.get(), "Actor", "SetFactionRank", nullptr, fac, static_cast<std::int32_t>(0));
+								g_habia = a->GetFormID();
+								Log("arena: Habia found ({:08X})", a->GetFormID());
+							}
+						}
+					}
+				}
+			}
+			if (!g.contract) return;
+			// the mark: dark the day after a night, back to faint; complete once she carries
+			const bool preg = Lact::Pregnant();
+			const int want = preg && g.nights > 0 ? 3 : (DaysNow() - g.seedDay < 1.0 ? 2 : 1);
+			if (want != g.mark) {
+				g.mark = want;
+				Spank::MarkSet(want);
+				if (want == 3 && !g.done) {
+					g.done = 1;
+					Objective(3, true);
+					Womb::Push("♥ 剣闘士の子を孕んだ ♥", "下腹の印が咲き切った。闘技場の歓声が、まだ耳の奥に残っている", Womb::Col(255, 120, 170, 1.0f));
+				}
+				Save();
+			}
+		}
+		// ---- Habia's talk
+		void Close() { if (g_win) g_win->store(false); }
+		void Open(RE::FormID a_who)
+		{
+			if (!g_win || g_fight) return;
+			g_habia = a_who;
+			g_page = 0;
+			g_sel = 0;
+			g_win->store(true);
+		}
+		inline const char* kRules[] = {
+			"ハビア「ここの男どもには古い慣わしがあってね。負かした女闘士は、その晩、勝者の寝床に上がる。――孕むまで、だよ」",
+			"「呑むなら賞金は上乗せ。呑まないなら普通の剣闘士として戦えばいい。どっちを選んでも、あたしは止めない」",
+			"「強い男の種は高く売れる。剣闘士の子は戦士の家が欲しがるし、勝った男は箔が付く。契約試合の日は、客の入りが三倍さ」",
+			"「契約闘士は鎧を着けない。決まりだよ。渡す装束か、ビキニか、色っぽいのか――下着だけでも構わない。脱ぐほど賞金は増える」",
+			"「一つ、賭けを公平にするため。鉄で固めた女に誰も賭けない。肌を晒して斬り結ぶから、客は金を出す」",
+			"「二つ、印が見えるように。契約した女の下腹には闘技場の印を入れる。孕めば印の色が変わる――それも客の楽しみさ」",
+			"「三つ、負けを誤魔化せないように。斬られた跡も、汗も、震える脚も、全部見られる。降参するなら、その体で降参しな」",
+			"（試合中、行動キーで「降参」できる。体力が尽きる前に、試合は止められる）",
+		};
+		void __stdcall Render()
+		{
+			const auto vp = KKMenu::MainViewportSize();
+			if (vp.x <= 0) return;
+			std::vector<std::pair<int, std::string>> rows;
+			std::string head = "ハビア「何だい。契約の話かい？」";
+			if (g_page == 1) {
+				head = "ハビア ― 契約の決まり";
+				rows.push_back({ 10, g.contract ? "分かった" : "契約を受ける" });
+				if (!g.contract) rows.push_back({ -1, "……やめておく" });
+			} else if (g_page == 2) {
+				head = "ハビア「相手を選びな。負けたら――分かってるね」";
+				for (int i = 0; i < kN; ++i) {
+					static const char* kF[] = { "地下1階", "1階", "2階" };
+					rows.push_back({ 20 + i, std::format("{}（{}）{}", kMen[i].name, kF[kMen[i].floor], g.lost[i] ? std::format("　負け {}回", g.lost[i]) : std::string()) });
+				}
+				rows.push_back({ -1, "やめておく" });
+			} else {
+				rows.push_back({ 1, g.contract ? "契約の決まりを、もう一度" : "契約について聞く" });
+				if (g.contract) rows.push_back({ 2, "契約試合を組んで" });
+				rows.push_back({ -1, "やめておく" });
+			}
+			const float s = vp.y / 1080.0f, rowH = 38.0f * s, w = 760.0f * s;
+			const float textH = g_page == 1 ? 30.0f * s * static_cast<float>(std::size(kRules)) + 10.0f * s : 0.0f;
+			const float headH = 50.0f * s;
+			const int   n = static_cast<int>(rows.size());
+			const float h = headH + textH + rowH * n + 14.0f * s;
+			const KKMenu::ImVec2 pos{ vp.x * 0.5f - w * 0.5f, std::max(10.0f, vp.y * 0.62f - h * 0.5f) };
+			KKMenu::SetNextWindowPos(pos);
+			KKMenu::SetNextWindowSize(KKMenu::ImVec2{ w, h });
+			if (!KKMenu::BeginFlags("##BFH_Arena", 431)) { KKMenu::End(); return; }
+			auto dl = KKMenu::WindowDrawList();
+			const auto mouse = KKMenu::MousePos();
+			const bool click = KKMenu::MouseClicked();
+			KKMenu::AddRectFilled(dl, pos, KKMenu::ImVec2{ pos.x + w, pos.y + h }, Womb::Col(26, 10, 12, 0.93f));
+			KKMenu::AddRect(dl, pos, KKMenu::ImVec2{ pos.x + w, pos.y + h }, Womb::Col(230, 150, 90, 0.95f), 2.0f * s);
+			SharpText(dl, KKMenu::ImVec2{ pos.x + 16.0f * s, pos.y + 12.0f * s }, 22.0f * s, Womb::Col(255, 215, 170, 1.0f), head);
+			if (g_page == 1) {
+				for (int i = 0; i < static_cast<int>(std::size(kRules)); ++i)
+					SharpText(dl, KKMenu::ImVec2{ pos.x + 18.0f * s, pos.y + headH + 30.0f * s * i }, 17.0f * s, i == 7 ? Womb::Col(200, 190, 180, 1.0f) : Womb::Col(250, 238, 228, 1.0f), kRules[i]);
+			}
+			g_sel = std::clamp(g_sel, 0, n - 1);
+			if (KKMenu::KeyPressed(516)) g_sel = (g_sel + 1) % n;
+			if (KKMenu::KeyPressed(515)) g_sel = (g_sel + n - 1) % n;
+			int chosen = -2;
+			for (int r = 0; r < n; ++r) {
+				const float y = pos.y + headH + textH + rowH * r;
+				const bool  hov = mouse.x >= pos.x && mouse.x <= pos.x + w && mouse.y >= y && mouse.y < y + rowH;
+				if (hov) g_sel = r;
+				if (r == g_sel) KKMenu::AddRectFilled(dl, KKMenu::ImVec2{ pos.x + 6.0f * s, y + 2.0f * s }, KKMenu::ImVec2{ pos.x + w - 6.0f * s, y + rowH - 2.0f * s }, Womb::Col(170, 80, 50, 0.85f));
+				SharpText(dl, KKMenu::ImVec2{ pos.x + 20.0f * s, y + 7.0f * s }, 21.0f * s, rows[r].first >= 0 ? Womb::Col(255, 245, 235, 1.0f) : Womb::Col(200, 185, 175, 1.0f), rows[r].second);
+				if (hov && click) chosen = rows[r].first;
+			}
+			if (KKMenu::KeyPressed(525) || KKMenu::KeyPressed(615)) chosen = rows[g_sel].first;
+			const bool esc = KKMenu::KeyPressed(526);
+			KKMenu::End();
+			if (esc) chosen = -1;
+			if (chosen == -2) return;
+			if (chosen == -1) { Close(); return; }
+			if (chosen == 1 || chosen == 2) { g_page = chosen; g_sel = 0; return; }
+			if (chosen == 10) {
+				Close();
+				if (!g.contract) SKSE::GetTaskInterface()->AddTask([] { Accept(); });
+				return;
+			}
+			if (chosen >= 20) {
+				Close();
+				SKSE::GetTaskInterface()->AddTask([i = chosen - 20] { Start(i); });
+			}
+		}
+		void Init()
+		{
+			if (KKMenu::Installed()) {
+				g_win = KKMenu::AddWindow(Render);
+				if (g_win) g_win->store(false);
+			}
+		}
+	}
+
 	void RawScene(RE::FormID a_who)
 	{
 		auto a = RE::TESForm::LookupByID<RE::Actor>(a_who);
@@ -18912,6 +19457,7 @@ namespace
 				Oil::Init();
 				Offer::Init();
 				Kept::Init();
+				Arena::Init();
 				Self::Init();
 				Kin::Init();
 				Labor::Init();
@@ -18978,6 +19524,7 @@ namespace
 				Oil::Load();
 				SpTitle::Load();
 				Kept::Load();
+				Arena::Load();
 				Shelf::Load();
 				Lact::Load();
 				LoadSettings(false);
