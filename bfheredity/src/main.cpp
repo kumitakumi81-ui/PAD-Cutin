@@ -6409,6 +6409,22 @@ namespace
 				return RE::BSEventNotifyControl::kContinue;
 			}
 			const RE::FormID item = a_event->baseObject;
+			if (item == Own(0xF36)) {  // 0.18.56: the book as an item to use (reading a BOOK crashes with SkyrimNet): unequip, open once the inventory is closed
+				SKSE::GetTaskInterface()->AddTask([item] {
+					if (auto f = RE::TESForm::LookupByID(item)) CallMethod(static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()), "Actor", "UnequipItem", nullptr, f, false, true);
+					static std::function<void(int)> s_wait;
+					s_wait = [](int a_n) {
+						auto ui = RE::UI::GetSingleton();
+						if (a_n < 100 && ui && (ui->IsMenuOpen(RE::InventoryMenu::MENU_NAME) || ui->IsMenuOpen(RE::FavoritesMenu::MENU_NAME))) {
+							Later(0.3f, [a_n] { s_wait(a_n + 1); });
+							return;
+						}
+						BookToggle();
+					};
+					s_wait(0);
+				});
+				return RE::BSEventNotifyControl::kContinue;
+			}
 			SKSE::GetTaskInterface()->AddTask([item] {
 				if (UsePregnancyItem(item)) {
 					return;
@@ -19525,6 +19541,21 @@ namespace
 				SpTitle::Load();
 				Kept::Load();
 				Arena::Load();
+				Later(5.0f, [] {  // 0.18.56: the book as an item
+					auto pc = RE::PlayerCharacter::GetSingleton();
+					auto it = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(0xF36));
+					if (pc && it && CountOf(pc, it) == 0) {
+						CallStatic("StorageUtil", "GetIntValue", [](const RE::BSScript::Variable& v) {
+							if (v.IsInt() && v.GetSInt() > 0) return;
+							auto pc = RE::PlayerCharacter::GetSingleton();
+							auto it = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(0xF36));
+							if (!pc || !it) return;
+							pc->AddObjectToContainer(it, nullptr, 1, nullptr);
+							CallStatic("StorageUtil", "SetIntValue", nullptr, static_cast<RE::TESForm*>(pc), std::string("BFH.BookGiven"), static_cast<std::int32_t>(1));
+							Notify("「血統の書」を手に入れた（装備から使うと開く）");
+						}, static_cast<RE::TESForm*>(pc), std::string("BFH.BookGiven"), static_cast<std::int32_t>(0));
+					}
+				});
 				Shelf::Load();
 				Lact::Load();
 				LoadSettings(false);
