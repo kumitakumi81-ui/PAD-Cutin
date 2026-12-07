@@ -803,6 +803,21 @@ namespace
 			}
 			out.push_back(p);
 		}
+		// 0.18.55: beast hair on a human head (an orc girl got a Khajiit child's hair and looked bald) - keep only the parts
+		// named for this race's kind; child parts first
+		auto low = [](const char* a) { std::string t = a ? a : ""; for (auto& c : t) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c))); return t; };
+		const std::string rn = low(a_race->GetFormEditorID());
+		const bool        beastK = rn.find("khajiit") != std::string::npos, beastA = rn.find("argonian") != std::string::npos;
+		std::vector<RE::BGSHeadPart*> fit, kids;
+		for (auto p : out) {
+			const std::string n = low(p->GetFormEditorID());
+			const bool k = n.find("khajiit") != std::string::npos, ar = n.find("argonian") != std::string::npos;
+			if ((k && !beastK) || (ar && !beastA)) continue;
+			fit.push_back(p);
+			if (n.find("child") != std::string::npos || n.find("kid") != std::string::npos) kids.push_back(p);
+		}
+		if (!kids.empty()) return kids;
+		if (!fit.empty()) return fit;
 		return out;
 	}
 
