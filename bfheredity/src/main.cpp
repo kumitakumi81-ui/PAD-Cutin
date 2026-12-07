@@ -987,6 +987,53 @@ namespace
 		return L;
 	}
 
+	// 0.18.55: more clothes for the children - every body garment that has a model for this child race and sex (RS Children's
+	// barkeeper, blacksmith, wanderer, wild, Skaal... and any child clothing mod), one picked per child from its seed.
+	// Never adult clothes: they are not made for a child's body.
+	namespace KidWear
+	{
+		std::vector<RE::TESObjectARMO*> Pool(RE::TESRace* a_race, bool a_female)
+		{
+			static std::unordered_map<std::uint64_t, std::vector<RE::TESObjectARMO*>> cache;
+			const std::uint64_t key = (static_cast<std::uint64_t>(a_race ? a_race->GetFormID() : 0) << 1) | (a_female ? 1u : 0u);
+			if (auto it = cache.find(key); it != cache.end()) return it->second;
+			std::vector<RE::TESObjectARMO*> out;
+			auto dh = RE::TESDataHandler::GetSingleton();
+			if (!dh || !a_race) return out;
+			auto low = [](const char* a) { std::string t = a ? a : ""; for (auto& c : t) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c))); return t; };
+			for (auto arm : dh->GetFormArray<RE::TESObjectARMO>()) {
+				if (!arm || arm == a_race->skin || !arm->bipedModelData.bipedObjectSlots.any(RE::BIPED_MODEL::BipedObjectSlot::kBody)) continue;
+				if (arm->IsHeavyArmor() || arm->IsLightArmor()) continue;  // clothes only
+				const std::string n = low(arm->GetFormEditorID()) + " " + low(arm->GetName());
+				if (n.find("skin") != std::string::npos || n.find("naked") != std::string::npos || !arm->GetName() || !*arm->GetName()) continue;
+				bool fits = false;
+				for (auto aa : arm->armorAddons) {
+					if (!aa) continue;
+					bool race = aa->race == a_race;
+					for (auto r : aa->additionalRaces) race = race || r == a_race;
+					if (!race) continue;
+					const char* m = aa->bipedModels[a_female ? 1 : 0].GetModel();
+					if (m && *m) { fits = true; break; }
+				}
+				if (fits) out.push_back(arm);
+			}
+			Log("kid wear: {} garments for {} ({})", out.size(), a_race->GetFormEditorID() ? a_race->GetFormEditorID() : "?", a_female ? "girl" : "boy");
+			cache[key] = out;
+			return out;
+		}
+		void Dress(RE::Actor* a_kid, std::uint32_t a_seed)
+		{
+			if (!a_kid) return;
+			auto base = a_kid->GetActorBase();
+			auto list = Pool(a_kid->GetRace(), base && base->IsFemale());
+			if (list.size() < 2) return;  // nothing to choose from: leave BF's own
+			auto pick = list[(a_seed * 2654435761u >> 7) % list.size()];
+			if (a_kid->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kBody) == pick) return;
+			CallMethod(a_kid, "Actor", "EquipItem", nullptr, static_cast<RE::TESForm*>(pick), false, true);
+			Log("kid wear: {:08X} in {}", a_kid->GetFormID(), pick->GetName());
+		}
+	}
+
 	// 0.18.55: tusks for a child with Orc blood (the Orc child mouth of BF's RS patch; all child heads share one mesh)
 	void HalfMouth(const Slot& a_slot, RE::TESNPC* a_npc)
 	{
@@ -6408,6 +6455,7 @@ namespace
 							s.looks = ComputeLooks(s, npc ? npc->race : nullptr);
 							WriteLooks(npc, s.looks);
 							HalfMouth(s, npc);
+							if (auto kid = RE::TESForm::LookupByID<RE::Actor>(s.actor)) KidWear::Dress(kid, s.seed);
 							Refresh3D(s.actor);
 						}
 						Log("child {:08X} (base {:08X}): mother {:08X} father {:08X} seed {:08X}", s.actor, s.base, s.mother, s.father, s.seed);
@@ -16270,6 +16318,9 @@ namespace
 				Log("preview 3D: loaded {} disabled {} scale {:.2f} race {} ({:08X}) skin {:08X} skeleton '{}' root {} geometries {} hidden {} [{}]", r->Is3DLoaded(), r->IsDisabled(), r->GetScale(),
 					race && race->GetFormEditorID() ? race->GetFormEditorID() : "?", race ? race->GetFormID() : 0, skin ? skin->GetFormID() : 0, skel ? skel : "", root ? root->name.c_str() : "(none)", geo, hidden, names);
 			});
+			Later(1.0f, [id, sd = tmp.seed] {
+				if (auto r = RE::TESForm::LookupByID<RE::Actor>(id)) KidWear::Dress(r, sd);
+			});
 			Later(1.2f, [id] {
 				auto r = RE::TESForm::LookupByID<RE::Actor>(id);
 				if (r && r->Is3DLoaded() && g_settings.camera) {
@@ -18937,6 +18988,7 @@ namespace
 				for (auto& s : g_slots) {
 					if (s.state == State::kApplied) {
 						Refresh3D(s.actor);
+						if (auto kid = RE::TESForm::LookupByID<RE::Actor>(s.actor)) KidWear::Dress(kid, s.seed);
 					}
 				}
 				RefreshRaceLists();
