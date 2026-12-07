@@ -889,6 +889,23 @@ namespace
 					L.hair = list[rng() % list.size()]->GetFormID();
 				}
 			}
+			if (!L.hair) {  // 0.18.55: still none - any human child hair of her sex (RS Children / BF), whatever race it lists
+				auto self = RE::TESForm::LookupByID<RE::TESNPC>(a_slot.base);
+				const bool fem = self && self->IsFemale();
+				std::vector<RE::BGSHeadPart*> any;
+				if (auto dh = RE::TESDataHandler::GetSingleton()) {
+					for (auto p : dh->GetFormArray<RE::BGSHeadPart>()) {
+						if (!p || p->type.get() != RE::BGSHeadPart::HeadPartType::kHair || p->flags.all(RE::BGSHeadPart::Flag::kIsExtraPart)) continue;
+						std::string n = p->GetFormEditorID() ? p->GetFormEditorID() : "";
+						for (auto& c : n) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+						if (n.find("child") == std::string::npos || n.find("khajiit") != std::string::npos || n.find("argonian") != std::string::npos) continue;
+						const bool m = p->flags.all(RE::BGSHeadPart::Flag::kMale), f = p->flags.all(RE::BGSHeadPart::Flag::kFemale);
+						if ((fem && m && !f) || (!fem && f && !m)) continue;
+						any.push_back(p);
+					}
+				}
+				if (!any.empty()) L.hair = any[rng() % any.size()]->GetFormID();
+			}
 			L.brows = part(RE::BGSHeadPart::HeadPartType::kEyebrows);
 		}
 		if (g_settings.eyes) {
