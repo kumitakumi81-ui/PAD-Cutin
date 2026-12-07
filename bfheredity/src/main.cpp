@@ -1870,7 +1870,7 @@ namespace
 	namespace Oil { void Open(); int Mask(); void Tick(); void Init(); void Load(); void Touch(RE::Actor* a_him, std::uint32_t a_act, std::uint32_t& a_told, bool a_bare); }
 	namespace Offer { void Init(); bool Key(std::uint32_t a_code); void OpenFor(RE::FormID a_who); }
 	namespace SpTitle { void Tick(); void Load(); }
-	namespace Arena { bool Yield(); bool Fighting(); void Open(RE::FormID a_who); void Tick(); void Load(); void Init(); void OnSceneEnd(RE::FormID a); bool IsNightHim(RE::FormID a); std::string Tag(RE::FormID a); }
+	namespace Arena { bool GiveUp(); bool Fighting(); void Open(RE::FormID a_who); void Tick(); void Load(); void Init(); void OnSceneEnd(RE::FormID a); bool IsNightHim(RE::FormID a); std::string Tag(RE::FormID a); }
 	namespace Kept { void OnRaw(RE::FormID a); void OnInside(RE::FormID a, bool a_anal); void OnSceneEnd(RE::FormID a); void Offer(RE::FormID a); bool IsHim(RE::FormID a); bool PunishNow(); void Tick(); void Load(); void Init(); std::vector<std::string> Cert(RE::FormID a_man, const std::string& a_her); std::string Title(); }
 	void SureConceive(RE::FormID a_who, const char* a_why);
 	void HipGrow(float a_by);
@@ -17275,7 +17275,7 @@ namespace
 		bool Key(std::uint32_t a_code)
 		{
 			if (g_settings.actKey == 0 || a_code != g_settings.actKey || !g_win) return false;
-			if (Arena::Fighting()) return Arena::Yield();  // 0.18.56: in a contract bout the key yields
+			if (Arena::Fighting()) return Arena::GiveUp();  // 0.18.56: in a contract bout the key yields
 			if (g_win->load()) {
 				Close();
 				return true;
@@ -17917,7 +17917,7 @@ namespace
 		bool Key(std::uint32_t a_code)
 		{
 			if (g_settings.actKey == 0 || a_code != g_settings.actKey || !g_win) return false;
-			if (Arena::Fighting()) return Arena::Yield();  // 0.18.56: in a contract bout the key yields
+			if (Arena::Fighting()) return Arena::GiveUp();  // 0.18.56: in a contract bout the key yields
 			if (g_win->load()) {
 				Close();
 				return true;
@@ -19156,7 +19156,7 @@ namespace
 			});
 			Log("arena: lost to {}{}", m.name, a_yield ? " (yielded)" : "");
 		}
-		bool Yield()
+		bool GiveUp()
 		{
 			if (!g_fight) return false;
 			SKSE::GetTaskInterface()->AddTask([] { EndFight(false, true); });
