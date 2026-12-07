@@ -923,7 +923,73 @@ namespace
 			L.hasWeight = true;
 			L.weight = (mom->weight + dad->weight) * 0.5f;
 		}
+		// 0.18.55: a half child shows it - the child is of one parent's race, and plainly carries the other's colouring
+		// (skin tinge, hair colour, eye colour); Orc blood gives tusks (HalfMouth). An orc child of a human gets the human skin.
+		if (mom && dad && mom->race && dad->race && mom->race != dad->race) {
+			RE::TESNPC* same = RaceMatches(a_slot, mom) ? mom : (RaceMatches(a_slot, dad) ? dad : nullptr);
+			RE::TESNPC* other = same == mom ? dad : (same == dad ? mom : nullptr);
+			if (same && other) {
+				std::mt19937 hr(a_slot.seed ^ 0x5A17C0DEu);
+				auto         low = [](const char* a) { std::string t = a ? a : ""; for (auto& c : t) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c))); return t; };
+				const std::string sr = low(same->race->GetFormEditorID()), orr = low(other->race->GetFormEditorID());
+				auto has = [](const std::string& a, const char* b) { return a.find(b) != std::string::npos; };
+				const bool beastO = has(orr, "khajiit") || has(orr, "argonian");
+				const bool beastS = has(sr, "khajiit") || has(sr, "argonian");
+				if (g_settings.skinTone && !beastO && !beastS) {
+					std::uniform_real_distribution<float> w(0.35f, 0.5f);  // the other's share: a clear tinge
+					float t = w(hr);
+					if (has(sr, "orc")) t = std::uniform_real_distribution<float>(0.8f, 0.95f)(hr);  // orc child, human skin
+					auto a = same->bodyTintColor, b = other->bodyTintColor;
+					auto mix = [&](std::uint8_t x, std::uint8_t y) { return static_cast<std::uint8_t>(std::lround(x * (1.0f - t) + y * t)); };
+					L.skin = true;
+					L.rgb[0] = mix(a.red, b.red);
+					L.rgb[1] = mix(a.green, b.green);
+					L.rgb[2] = mix(a.blue, b.blue);
+				}
+				// hair colour and eyes: at least one of them, usually both, from the other parent
+				const bool hairO = (hr() % 100) < 75, eyesO = !hairO || (hr() % 100) < 70;
+				if (hairO && other->headRelatedData && other->headRelatedData->hairColor) {
+					L.hairColor = other->headRelatedData->hairColor->GetFormID();
+				}
+				if (eyesO && g_settings.eyes) {
+					if (auto oe = other->GetHeadPartByType(RE::BGSHeadPart::HeadPartType::kEyes)) {
+						static const char* kCol[] = { "blue", "brown", "green", "grey", "gray", "red", "moss", "hazel", "ice", "amber", "yellow", "orange", "violet", "purple", "black", "gold" };
+						const std::string en = low(oe->GetFormEditorID());
+						for (auto c : kCol) {
+							if (!has(en, c)) continue;
+							for (auto e : PartsForRace(RE::BGSHeadPart::HeadPartType::kEyes, a_race, [&] { auto me = RE::TESForm::LookupByID<RE::TESNPC>(a_slot.base); return me ? me->IsFemale() : true; }())) {
+								if (has(low(e->GetFormEditorID()), c)) { L.eyes = e->GetFormID(); break; }
+							}
+							break;
+						}
+						if (FitsRace(oe, a_race)) L.eyes = oe->GetFormID();
+					}
+				}
+			}
+		}
 		return L;
+	}
+
+	// 0.18.55: tusks for a child with Orc blood (the Orc child mouth of BF's RS patch; all child heads share one mesh)
+	void HalfMouth(const Slot& a_slot, RE::TESNPC* a_npc)
+	{
+		auto mom = LooksOf(a_slot.mother), dad = LooksOf(a_slot.father);
+		if (!a_npc || !mom || !dad || !mom->race || !dad->race || mom->race == dad->race) return;
+		auto low = [](const char* a) { std::string t = a ? a : ""; for (auto& c : t) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c))); return t; };
+		const bool orcBlood = low(mom->race->GetFormEditorID()).find("orc") != std::string::npos || low(dad->race->GetFormEditorID()).find("orc") != std::string::npos;
+		if (!orcBlood) return;
+		static RE::BGSHeadPart* tusk = nullptr;
+		if (!tusk) {
+			if (auto dh = RE::TESDataHandler::GetSingleton()) {
+				for (auto p : dh->GetFormArray<RE::BGSHeadPart>()) {
+					if (p && low(p->GetFormEditorID()) == "_bf_0rcoorcchildmouth") { tusk = p; break; }
+				}
+			}
+		}
+		if (tusk) {
+			a_npc->ChangeHeadPart(tusk);
+			Log("half: tusks on {:08X}", a_npc->GetFormID());
+		}
 	}
 
 	void WriteLooks(RE::TESNPC* a_npc, const Looks& L)
@@ -6324,6 +6390,7 @@ namespace
 							auto npc = RE::TESForm::LookupByID<RE::TESNPC>(s.base);
 							s.looks = ComputeLooks(s, npc ? npc->race : nullptr);
 							WriteLooks(npc, s.looks);
+							HalfMouth(s, npc);
 							Refresh3D(s.actor);
 						}
 						Log("child {:08X} (base {:08X}): mother {:08X} father {:08X} seed {:08X}", s.actor, s.base, s.mother, s.father, s.seed);
@@ -10861,6 +10928,7 @@ namespace
 				s.looks = looks;
 				if (s.state == State::kApplied && g_settings.inherit) {
 					WriteLooks(RE::TESForm::LookupByID<RE::TESNPC>(s.base), s.looks);
+					HalfMouth(s, RE::TESForm::LookupByID<RE::TESNPC>(s.base));
 				}
 				++restored;
 			}
@@ -16127,6 +16195,7 @@ namespace
 			tmp.seed = std::random_device{}() ^ (static_cast<std::uint32_t>(n) * 2654435761u);
 			const auto L = ComputeLooks(tmp, npc->race);
 			WriteLooks(npc, L);
+			HalfMouth(tmp, npc);
 			g_base = npc->GetFormID();
 			auto ref = pc->PlaceObjectAtMe(npc, false);
 			if (!ref) {
