@@ -1251,6 +1251,14 @@ namespace
 	void BookToggle();
 	void PreviewKey();
 	void PreviewTest(int a_sex);
+	// 0.18.59: the player's thought on a book, by choice. SkyrimNet's own automatic thought on reading is off; while a book is
+	// open, G asks for one, and it comes after the book is closed (nothing is asked of SkyrimNet while the book is open)
+	namespace BookVoice
+	{
+		std::atomic_bool g_open{ false }, g_want{ false };
+		constexpr std::uint32_t kKey = 0x22;  // G
+	}
+
 	class InputSink : public RE::BSTEventSink<RE::InputEvent*>
 	{
 	public:
@@ -1258,6 +1266,10 @@ namespace
 		{
 			for (auto e = a_event ? *a_event : nullptr; e; e = e->next) {
 				auto b = e->AsButtonEvent();
+				if (b && b->IsDown() && b->GetDevice() == RE::INPUT_DEVICE::kKeyboard && BookVoice::g_open.load() && b->GetIDCode() == BookVoice::kKey) {
+					BookVoice::g_want = !BookVoice::g_want.load();
+					continue;
+				}
 				if (b && b->IsDown() && b->GetDevice() == RE::INPUT_DEVICE::kMouse && PhotoKey(256 + b->GetIDCode())) {  // 0.18.46: mouse buttons too (MCM numbers them 256+)
 					continue;
 				}
@@ -4168,7 +4180,15 @@ namespace
 		public:
 			RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent* a_ev, RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
 			{
+				if (a_ev && !a_ev->opening && a_ev->menuName == RE::BookMenu::MENU_NAME) {  // 0.18.59
+					BookVoice::g_open = false;
+					if (BookVoice::g_want.exchange(false)) {
+						Later(1.0f, [] { CallStatic("SkyrimNetApi", "TriggerPlayerThought", [](const RE::BSScript::Variable&) {}); });
+					}
+				}
 				if (a_ev && a_ev->opening && a_ev->menuName == RE::BookMenu::MENU_NAME) {
+					BookVoice::g_open = true;
+					BookVoice::g_want = false;
 					auto book = RE::BookMenu::GetTargetForm();
 					if (book && book->GetFormID() == Own(PoolData::kHideoutNote)) {
 						SKSE::GetTaskInterface()->AddTask([] {
@@ -14380,6 +14400,23 @@ namespace
 		KKMenu::AddImage(a_dl, ln.srv, KKMenu::ImVec2{ x, y }, KKMenu::ImVec2{ x + ln.w, y + ln.h }, a_col);
 		return static_cast<float>(ln.w);
 	}
+	namespace BookVoice
+	{
+		inline void __stdcall Hud()
+		{
+			if (!g_open.load()) return;
+			auto       dl = KKMenu::ForegroundDrawList();
+			const auto vp = KKMenu::MainViewportSize();
+			if (!dl || vp.x <= 0) return;
+			const float s = vp.y / 1080.0f;
+			const bool  on = g_want.load();
+			const std::string t = on ? "♥ 本を閉じたら、心の声が出ます（G で取り消し）" : "G：この本の心の声を出す";
+			const KKMenu::ImVec2 p{ vp.x * 0.5f, vp.y - 54.0f * s };
+			KKMenu::AddRectFilled(dl, KKMenu::ImVec2{ p.x - 300.0f * s, p.y - 20.0f * s }, KKMenu::ImVec2{ p.x + 300.0f * s, p.y + 20.0f * s }, Womb::Col(30, 8, 18, 0.72f));
+			SharpText(dl, KKMenu::ImVec2{ p.x, p.y - 13.0f * s }, 24.0f * s, on ? Womb::Col(255, 150, 200, 1.0f) : Womb::Col(255, 235, 240, 0.9f), t, 0.5f);
+		}
+	}
+
 
 	// 0.18.57: 閨の日誌 - every night she spends with a man, written down: when, where, with whom, what they did and how far it
 	// went (no pictures: grabbing the screen mid-scene is too risky). The 受精 cut-in when a night takes. Co-save 'KNIT'.
@@ -20055,6 +20092,7 @@ namespace
 				KKMenu::RegisterHudElement(Sfx::Hud);
 				KKMenu::RegisterHudElement(Book::Hud);
 				KKMenu::RegisterHudElement(Night::CutHud);
+				KKMenu::RegisterHudElement(BookVoice::Hud);
 				KKMenu::RegisterHudElement(Photo::Hud);
 				KKMenu::AddSectionItem("BF Heredity/体の記録", Shime::Record);
 				KKMenu::AddSectionItem("BF Heredity/セレスティーヌの装い", CelLook::Menu);
