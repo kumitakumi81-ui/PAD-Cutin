@@ -7151,6 +7151,7 @@ namespace
 		std::string               path;
 	};
 	FetusSlot g_fetus;
+	std::atomic_bool g_fetusQuiet{ false };  // 0.18.58: set while a scene runs - no model is read then
 	std::atomic<float> g_fetusGrow{ 1.0f };  // 0.18.53: how far along she is (0 at the second trimester's start, 1 at term)
 
 	void FetusDetach()
@@ -7855,7 +7856,10 @@ namespace
 				g_fetusGrow = std::clamp(((st - 5) + std::clamp(daysIn / len, 0.0f, 1.0f)) / 3.0f, 0.0f, 1.0f);
 			}
 			const std::string kind = FetusVariant(look, dadId, dadRace, pc);
-			want = std::string("BFHeredity\\Fetus\\fetus_") + kind + "_" + std::to_string(step) + ".nif";
+			// 0.18.58: the three step files of a kind are the same model (its size comes from the belly), so one file per
+			// kind is read, once: growing never reads a new model (reading one was where the game crashed)
+			(void)step;
+			want = std::string("BFHeredity\\Fetus\\fetus_") + kind + "_3.nif";
 		}
 		auto belly = BellyNode(pc);
 		if (want.empty() || !belly) {
@@ -7874,6 +7878,23 @@ namespace
 		if (s_loading.load() || want == s_failed) {
 			return;
 		}
+		static std::unordered_map<std::string, RE::NiPointer<RE::NiNode>> s_cache;  // read once per kind, kept
+		if (auto it = s_cache.find(want); it != s_cache.end() && it->second) {
+			FetusDetach();
+			if (it->second->parent) {
+				RE::NiPointer<RE::NiAVObject> out;
+				it->second->parent->DetachChild(it->second.get(), out);
+			}
+			belly->AttachChild(it->second.get(), true);
+			g_fetus.path = want;
+			g_fetus.node = it->second;
+			g_fetus.parent = belly;
+			return;
+		}
+		// never read a model in the middle of a scene, in a menu or while the game is loading: wait for a quiet moment
+		if (g_fetusQuiet.load() || !g_ready) return;
+		if (auto ui = RE::UI::GetSingleton(); ui && (ui->GameIsPaused() || ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME))) return;
+		if (pc->IsInCombat()) return;
 		FetusDetach();
 		g_fetus.path = want;
 		s_loading = true;
@@ -7889,6 +7910,7 @@ namespace
 					Log("fetus: cannot load {}", want);
 					return;
 				}
+				s_cache[want] = model;
 				auto pc = RE::PlayerCharacter::GetSingleton();
 				auto belly = pc ? BellyNode(pc) : nullptr;
 				if (!belly || g_fetus.path != want || g_fetus.node) {
@@ -12258,6 +12280,7 @@ namespace
 				}
 				if (a_ev->eventName == "ostim_thread_start") {
 					Body::g_threadFlags = 0;
+					g_fetusQuiet = true;
 					SKSE::GetTaskInterface()->AddTask([] { Night::Start(); Tired::Start(); Sweat::Start(); Ladies::Start(); Body::NotePlace(); });
 					SKSE::GetTaskInterface()->AddTask([] { UndiesOff(); });
 					SKSE::GetTaskInterface()->AddTask([] {
@@ -12271,6 +12294,7 @@ namespace
 					return RE::BSEventNotifyControl::kContinue;
 				}
 				if (a_ev->eventName == "ostim_thread_end") {
+					Later(5.0f, [] { g_fetusQuiet = false; });
 					SKSE::GetTaskInterface()->AddTask([] { Body::ThreadEnd(); Unstick::Ended(); UndiesOn(); Tired::End(); Sweat::End(); Ladies::End(); Night::End(); });
 					return RE::BSEventNotifyControl::kContinue;
 				}
@@ -15081,11 +15105,11 @@ namespace
 					KKMenu::AddCircleFilled(dl, P(cx, cy), r * 0.62f * s, Cl(255, 183, 208, 1.0f), 32);
 					KKMenu::AddCircleFilled(dl, P(cx, cy), r * 0.28f * s, Cl(255, 240, 246, 1.0f), 24);
 				};
-				auto Seal = [&](float cx, float cy, const char* big, const char* small) {
+				auto Seal = [&](float cx, float cy, const char* big, const char* sub2) {
 					KKMenu::AddCircle(dl, P(cx, cy), 64 * s, Cl(200, 30, 70, 0.85f), 6 * s, 48);
 					KKMenu::AddCircle(dl, P(cx, cy), 52 * s, Cl(200, 30, 70, 0.85f), 2 * s, 48);
 					TC(cx, cy - 10, 38, Cl(200, 30, 70, 0.9f), big);
-					TC(cx, cy + 32, 18, Cl(200, 30, 70, 0.9f), small);
+					TC(cx, cy + 32, 18, Cl(200, 30, 70, 0.9f), sub2);
 				};
 				static int   s_lastSp = 0;
 				static float s_spAt = 0.0f;
