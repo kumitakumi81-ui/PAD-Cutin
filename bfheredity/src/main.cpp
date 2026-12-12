@@ -7990,7 +7990,7 @@ namespace
 	// moved to its centre and made no bigger than it (with a margin), so it never shows through her skin.
 	namespace FetusFit
 	{
-		struct Fit { RE::NiPoint3 c; float r = 0.0f; double at = -100.0; bool ok = false; };
+		struct Fit { RE::NiPoint3 c; RE::NiPoint3 cl; float r = 0.0f; double at = -100.0; bool ok = false; };  // 0.18.63: cl = the room's middle in the belly bone's own space
 		Fit g_fit;
 		float Half(std::uint16_t h)
 		{
@@ -8115,7 +8115,15 @@ namespace
 		const float        ps = pw.scale > 0.0f ? pw.scale : 1.0f;
 		// 0.18.53: the child lies inside the belly she carries: everything grows with the belly bone's own scale
 		// (the belly BF swells), so a bigger belly holds a bigger child at the same place within it
-		const float bl = std::clamp(n->parent->local.scale, 0.2f, 6.0f);
+		// 0.18.63: BF can swell the belly by the bone (node scale) or by the PregnancyBelly body morph: follow whichever is bigger
+		static std::atomic<float> s_morph{ 0.0f };
+		static double             s_morphAt = -10.0;
+		if (const double now = RealSeconds(); now - s_morphAt > 2.0) {
+			s_morphAt = now;
+			CallStatic("NiOverride", "GetBodyMorph", [](const RE::BSScript::Variable& v) { if (v.IsFloat()) s_morph = v.GetFloat(); },
+				static_cast<RE::TESObjectREFR*>(pc), std::string("PregnancyBelly"), std::string("BeeingFemale"));
+		}
+		const float bl = std::clamp(std::max(n->parent->local.scale, 1.0f + std::max(0.0f, s_morph.load())), 0.2f, 6.0f);
 		n->local.translate = (inv * worldOff) * (bl / ps);
 		const float   px = g_settings.fetusPitch * 0.0174533f, yz = g_settings.fetusYaw * 0.0174533f;
 		RE::NiMatrix3 rx, rz;
@@ -8144,14 +8152,15 @@ namespace
 				RE::NiPoint3 c;
 				float        r = 0.0f;
 				f.ok = FetusFit::Inscribe(pts, c0, std::max(3.0f, n->worldBound.radius), c, r);
-				if (f.ok) f.c = c, f.r = r;
+				if (f.ok) f.c = c, f.r = r, f.cl = (inv * (c - pw.translate)) / ps;  // 0.18.63: kept relative to her, so it moves with her
 			}
 			if (f.ok && f.r > 0.5f) {
 				const float room = f.r * 0.9f;  // a margin of flesh between the child and her skin
 				const float have = n->worldBound.radius * 0.82f;  // the curled child fills its bounding sphere only partly
 				if (have > room && have > 0.01f) n->local.scale *= room / have;
 				n->Update(ud);
-				const RE::NiPoint3 shift = f.c - n->worldBound.center;  // and its middle where the room is
+				const RE::NiPoint3 room = pw.translate + (pw.rotate * (f.cl * ps));  // 0.18.63: where the room is now, as she moves
+				const RE::NiPoint3 shift = room - n->worldBound.center;  // and its middle where the room is
 				n->local.translate += (inv * shift) / ps;
 				n->Update(ud);
 			}
@@ -15586,8 +15595,8 @@ namespace
 			} else {
 				const auto& m = g_men[g_page - 1];
 				static const wchar_t* kTheme[] = { L"pink", L"orc", L"cu", L"nord" };
-				const int   nk = std::min<int>(2, static_cast<int>(m.kids.size()));
-				Img((dir / std::format(L"page_{}_{}.jpg", kTheme[m.theme], nk)).wstring(), 0, 0, 1800, 1300);
+				// 0.18.63: the children are on their own tab (血の系譜), not on this record of what they did
+				Img((dir / std::format(L"page_{}_0.jpg", kTheme[m.theme])).wstring(), 0, 0, 1800, 1300);
 				Her(false, 60, 290, 496, 1226);
 				Her(true, 960, 90, 1210, 380);
 				Img(ManFace(m.id), 1498, 88, 1752, 356);  // 0.18.53: his face, once photographed
@@ -15762,32 +15771,84 @@ namespace
 					int hearts = static_cast<int>((val[0] + val[1] + val[2] + val[3] + val[4]) + 0.5f);
 					hearts = std::clamp(hearts, concN ? 2 : 1, 5);
 					for (int h = 0; h < 5; ++h) Sp(std::format(L"hr_{}", h < hearts ? 1 : 0), 1180.0f + h * 66.0f, 1090, 60, 62);
+				} else if (g_tab == 5) {  // 0.18.63: 血の系譜 - the two of them and the children they had (no record of their nights here)
+					const int nk3 = std::min<int>(3, kidsN);
+					Img((dir / std::format(L"family_{}_{}.jpg", th, nk3)).wstring(), 0, 0, 1800, 1300);
+					TC(317, 110, 22, SUB, std::format("{}と{}の", me, m.name));
+					TC(317, 162, 60, RIB, "血 の 系 譜");
+					TC(317, 210, 15, SUB, std::format("— Bloodline  No.{:02} —", g_page));
+					TC(1355, 348, 26, HOT, "♥ ふたりの子 ♥");
+					Her(true, 960, 90, 1210, 380);
+					Img(ManFace(m.id), 1498, 88, 1752, 356);
+					TC(1085, 112, 16, Cl(255, 243, 250, 1.0f), "母");
+					TC(1085, 386, 28, Cl(255, 255, 255, 1.0f), me);
+					TC(1625, 112, 16, Cl(255, 243, 250, 1.0f), "父");
+					TC(1625, 386, 28, Cl(255, 255, 255, 1.0f), m.name);
+					int allKids = 0, fathers = 0;
+					for (auto& o : g_men) allKids += static_cast<int>(o.kids.size()), fathers += o.kids.empty() ? 0 : 1;
+					static const char* kNum[] = { "第一子", "第二子", "第三子", "第四子", "第五子", "第六子", "第七子", "第八子", "第九子", "第十子" };
+					auto KidNo = [&](const auto& kid) { return std::string(kid.order >= 1 && kid.order <= 10 ? kNum[kid.order - 1] : "子"); };
+					// the children, from the middle of the two of them
+					{
+						static const float c1[] = { 1355.0f }, c2[] = { 1215.0f, 1495.0f }, c3[] = { 1075.0f, 1355.0f, 1635.0f };
+						const float* xs = nk3 == 1 ? c1 : nk3 == 2 ? c2 : c3;
+						for (int k = 0; k < nk3; ++k) {
+							const auto& kid = m.kids[m.kids.size() - nk3 + k];
+							Img(KidFace(kid.actor), xs[k] - 85, 478, xs[k] + 85, 662);
+							TC(xs[k], 502, 15, Cl(255, 243, 250, 1.0f), std::format("{} ・ {}", KidNo(kid), kid.girl ? "女の子" : "男の子"));
+							TC(xs[k], 686, 22, Cl(255, 255, 255, 1.0f), kid.name);
+							TC(xs[k], 730, 17, Cl(255, 215, 232, 1.0f), kid.trait ? std::string("父譲りの") + Chron::TraitName(kid.trait) : std::string(kid.girl ? "母に似た面差し" : "父に似た眼差し"));
+						}
+						if (kidsN > 3) TC(1355, 770, 17, Cl(255, 215, 232, 1.0f), std::format("ほかに {}人の子", kidsN - 3));
+						if (!kidsN) TC(1355, 560, 22, Cl(255, 215, 232, 0.9f), m.carrying ? "いま、ふたりの子が育っている" : "まだ、ふたりの子はいない");
+					}
+					// the big frame: her face and her line
+					Her(true, 120, 340, 436, 700);
+					TC(278, 760, 22, Cl(255, 236, 190, 1.0f), "あなたの血筋");
+					TC(278, 830, 20, Cl(255, 255, 255, 1.0f), std::format("産んだ子　{}人", allKids));
+					TC(278, 880, 20, Cl(255, 255, 255, 1.0f), std::format("この人との子　{}人", kidsN));
+					TC(278, 930, 20, Cl(255, 255, 255, 1.0f), std::format("子の父　{}人", fathers));
+					// her card (joined to the big frame) and his
+					T(582, 270, 28, INK, me);
+					T(582 + 28.0f * Chars(me.c_str()) + 14, 280, 17, SUB, myRace);
+					static const char* kKan[] = { "一", "二", "三", "四", "五", "六", "七", "八", "九", "十" };
+					if (allKids) T(582, 336, 19, INK, std::format("{}児の母", allKids <= 10 ? kKan[allKids - 1] : "多く"));
+					if (kidsN) T(582, 392, 18, SUB, "この人の子を"), T(582, 426, 20, INK, std::format("{}人産んだ", kidsN));
+					if (m.carrying) T(582, 482, 18, HOT, "いま、この人の子を身ごもっている");
+					T(582, 620, 28, INK, m.name);
+					T(582 + 28.0f * Chars(m.name.c_str()) + 14, 630, 17, SUB, m.race);
+					if (const auto d0 = DateFor(Chron::kMeet); !d0.empty()) T(582, 690, 17, SUB, "はじめて契ったのは"), T(582, 722, 19, INK, d0);
+					{
+						const bool hb = In(600, 815, 850, 860);
+						KKMenu::AddRectFilled(dl, P(600, 815), P(850, 860), hb ? Cl(226, 84, 146, 0.95f) : Cl(120, 30, 70, 0.95f));
+						KKMenu::AddRect(dl, P(600, 815), P(850, 860), Cl(232, 189, 106, 1.0f), 2.0f * s);
+						TC(725, 838, 18, Cl(255, 244, 250, 1.0f), "♥ 閨の日誌へ ♥");
+						if (hb && click) g_sp = 1;
+					}
+					// the births
+					TC(1350, 850, 24, INK, "誕生の記録");
+					{
+						int row = 0;
+						for (int i = 0; i < kidsN && row < 6; ++i, ++row) {
+							const auto& kid = m.kids[i];
+							std::string when;
+							for (auto* e : evs) if (e->type == Chron::kBirth && e->n == i + 1) { when = Chron::DateOf(e->day); break; }
+							T(975, 912 + row * 46.0f, 19, INK, std::format("{} {}（{}）", KidNo(kid), kid.name, kid.girl ? "女の子" : "男の子"));
+							if (!when.empty()) T(1330, 912 + row * 46.0f, 18, SUB, when + " 生まれ");
+						}
+						if (!kidsN) T(975, 912, 19, SUB, m.carrying ? "はじめての子を、身ごもっている。" : "まだ、記録はない。");
+					}
 				}
-				for (int t = 0; t < 5; ++t) {  // the tabs, over the lace
-					const float x0 = 630.0f + t * 226.0f;
-					Sp(std::format(L"tab{}_{}", t, g_tab == t ? 1 : 0), x0, 0, 222, 56);
-					if (In(x0, 0, x0 + 222, 56) && click && g_tab != t) g_tab = t, g_memo = -1;
+				for (int t = 0; t < 6; ++t) {  // the tabs, over the lace (0.18.63: six - 血の系譜 added)
+					const float x0 = 630.0f + t * 195.0f;
+					Sp(std::format(L"tab{}_{}", t, g_tab == t ? 1 : 0), x0, 0, 190, 56);
+					if (In(x0, 0, x0 + 190, 56) && click && g_tab != t) g_tab = t, g_memo = -1;
 				}
 				if (g_tab == 0) {
 				TC(1085, 112, 16, Cl(255, 243, 250, 1.0f), std::format("母 ・ {}", myRace));
 				TC(1085, 386, 28, Cl(255, 255, 255, 1.0f), me);
 				TC(1625, 112, 16, Cl(255, 243, 250, 1.0f), std::format("父 ・ {}", m.race.empty() ? "？" : m.race));
 				TC(1625, 386, 28, Cl(255, 255, 255, 1.0f), m.name);
-				// the children (the two newest)
-				{
-					const float xs1[] = { 1085.0f }, xs2[] = { 1010.0f, 1290.0f };
-					const float* xs = nk == 1 ? xs1 : xs2;
-					for (int k = 0; k < nk; ++k) {
-						const auto& kid = m.kids[m.kids.size() - nk + k];
-						Img(KidFace(kid.actor), xs[k] - 85, 478, xs[k] + 85, 662);  // 0.18.53
-						static const char* kNum[] = { "第一子", "第二子", "第三子", "第四子", "第五子", "第六子", "第七子", "第八子", "第九子", "第十子" };
-						TC(xs[k], 502, 15, Cl(255, 243, 250, 1.0f), std::format("{} ・ {}", kid.order >= 1 && kid.order <= 10 ? kNum[kid.order - 1] : "子", kid.girl ? "女の子" : "男の子"));
-						TC(xs[k], 686, 22, Cl(255, 255, 255, 1.0f), kid.name);
-						TC(xs[k], 722, 17, Cl(255, 215, 232, 1.0f), kid.trait ? std::string("父譲りの") + Chron::TraitName(kid.trait) : std::string(kid.girl ? "母に似た面差し" : "父に似た眼差し"));
-						if (kid.how >= 1 && kid.how <= 5) Img((dir / std::format(L"how_{}.png", kid.how)).wstring(), xs[k] - 105, 738, xs[k] + 105, 788);  // how she came to carry this child
-					}
-					if (m.kids.size() > 2) TC(1150, 760, 17, Cl(255, 215, 232, 1.0f), std::format("ほかに {}人の子", m.kids.size() - 2));
-				}
 				// her card and his
 				T(582, 270, 28, INK, me);
 				T(582 + 28.0f * 3 + 14, 280, 17, SUB, myRace);
@@ -15872,7 +15933,7 @@ namespace
 					if (m.carrying && m.theme == 1) mur = { "こんな……逞しい人の", "子を……孕むなんて", "わたし……もう", "戻れない……" };
 					else if (m.carrying && !m.kids.empty()) mur = { "また……あなたの子を", "宿したのね……", "今度は、どちらに", "似るのかしら……" };
 					else if (m.carrying) mur = { "あなたの子を……", "宿してしまった……" };
-					else if (!m.kids.empty()) mur = { "あの子の目は……", "あなたに", "そっくり……" };
+					else if (!m.kids.empty()) mur = { "あなたの血は……", "わたしの中に", "残っている……" };
 					else mur = { "いつか……", "あなたの子を……" };
 					for (std::size_t c = 0; c < mur.size(); ++c) {
 						std::string line = mur[c];
@@ -15896,7 +15957,7 @@ namespace
 						rec.push_back(std::format("{}との交わりにて、胎の奥で受精を確認。", m.name));
 						static const char* kTimes[] = { "一", "二", "三", "四", "五", "六", "七", "八", "九", "十" };
 						rec.push_back(std::format("これが{}度目の受精となる。", conc <= 10 ? kTimes[conc - 1] : "幾"));
-						if (!m.kids.empty()) rec.push_back(std::format("前回の子{}は、{}の血を色濃く受け継いだ。", m.kids.back().name, m.kids.back().girl ? "母" : "父"));
+						if (!m.kids.empty()) rec.push_back(std::format("この人の子は、すでに{}人。", m.kids.size()));
 						if (m.carrying) {
 							rec.push_back("次の子にどちらの血が濃く出るかは、生まれるまで分からない。");
 							rec.push_back("胎の奥では、今も新しい命が静かに育っている。");
