@@ -8159,8 +8159,8 @@ namespace
 				const float have = n->worldBound.radius * 0.82f;  // the curled child fills its bounding sphere only partly
 				if (have > room && have > 0.01f) n->local.scale *= room / have;
 				n->Update(ud);
-				const RE::NiPoint3 room = pw.translate + (pw.rotate * (f.cl * ps));  // 0.18.63: where the room is now, as she moves
-				const RE::NiPoint3 shift = room - n->worldBound.center;  // and its middle where the room is
+				const RE::NiPoint3 roomAt = pw.translate + (pw.rotate * (f.cl * ps));  // 0.18.63: where the room is now, as she moves
+				const RE::NiPoint3 shift = roomAt - n->worldBound.center;  // and its middle where the room is
 				n->local.translate += (inv * shift) / ps;
 				n->Update(ud);
 			}
