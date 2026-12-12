@@ -7284,30 +7284,54 @@ namespace
 			auto it = m.find(k);
 			return it == m.end() ? P3{ 0, 3, 4 } : it->second;
 		}
-		void Load(const std::string& a_name)
+		// 0.18.62: models are read on the game's own (main) thread, never on a thread of ours (that is where the game froze).
+		// In the last weeks one file is read at a quiet moment now and then; whatever is still missing at the birth is read
+		// right then (a short hitch at that moment is better than a hang).
+		std::set<std::string> g_failedTpl;
+		bool ReadNow(const std::string& a_name)
 		{
-			if (g_tpl.count(a_name)) return;
-			g_tpl[a_name] = nullptr;
+			if (auto it = g_tpl.find(a_name); it != g_tpl.end() && it->second) return true;
+			if (g_failedTpl.count(a_name)) return false;
 			const std::string path = "BFHeredity\\Birth\\" + a_name + ".nif";
-			std::thread([path, a_name] {
-				RE::NiPointer<RE::NiNode>        model;
-				RE::BSModelDB::DBTraits::ArgsType args{};
-				const bool ok = RE::BSModelDB::Demand(path.c_str(), model, args) == RE::BSResource::ErrorCode::kNone && model;
-				SKSE::GetTaskInterface()->AddTask([a_name, model, ok, path] {
-					if (ok) g_tpl[a_name] = model;
-					else Log("birth: cannot load {}", path);
-				});
-			}).detach();
+			RE::NiPointer<RE::NiNode>        model;
+			RE::BSModelDB::DBTraits::ArgsType args{};
+			const bool ok = RE::BSModelDB::Demand(path.c_str(), model, args) == RE::BSResource::ErrorCode::kNone && model;
+			if (ok) {
+				g_tpl[a_name] = model;
+			} else {
+				g_failedTpl.insert(a_name);
+				Log("birth: cannot load {}", path);
+			}
+			return ok;
 		}
-		void Preload(const std::string& a_kind)
+		void Load(const std::string& a_name)  // main thread only
 		{
-			for (auto f : kFiles) Load(f);
-			Load("newborn_" + a_kind);
+			ReadNow(a_name);
+		}
+		void Preload(const std::string& a_kind)  // one file per call, at a quiet moment
+		{
+			if (g_fetusQuiet.load() || !g_ready) return;
+			if (auto ui = RE::UI::GetSingleton(); ui && (ui->GameIsPaused() || ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME))) return;
+			if (auto pc = RE::PlayerCharacter::GetSingleton(); !pc || pc->IsInCombat()) return;
+			static float s_next = 0.0f;
+			const float  now = static_cast<float>(RealSeconds());
+			if (now < s_next) return;
+			s_next = now + 3.0f;
+			std::vector<std::string> all(std::begin(kFiles), std::end(kFiles));
+			all.push_back("newborn_" + a_kind);
+			for (const auto& f : all) {
+				if (auto it = g_tpl.find(f); (it == g_tpl.end() || !it->second) && !g_failedTpl.count(f)) {
+					ReadNow(f);
+					return;
+				}
+			}
 		}
 		RE::NiPointer<RE::NiAVObject> Make(const std::string& a_name)
 		{
+			if (!g.box) return nullptr;
+			ReadNow(a_name);  // read now if the quiet moments did not reach it
 			auto it = g_tpl.find(a_name);
-			if (it == g_tpl.end() || !it->second || !g.box) return nullptr;
+			if (it == g_tpl.end() || !it->second) return nullptr;
 			auto c = it->second->Clone();
 			auto o = c ? netimmerse_cast<RE::NiAVObject*>(c) : nullptr;
 			if (!o) return nullptr;
@@ -8131,6 +8155,33 @@ namespace
 				n->local.translate += (inv * shift) / ps;
 				n->Update(ud);
 			}
+		}
+		// 0.18.62: in labour the child goes down with every good push: head first, toward her opening. When it crowns it is
+		// hidden here, and the newborn outside takes its place.
+		if (Labor::g_on) {
+			const bool crowned = Labor::g_crowned >= 0.0f;
+			n->SetAppCulled(crowned);
+			if (!crowned) {
+				RE::NiPoint3 at, out;
+				if (Birth::Canal(pc, at, out)) {
+					const float k = std::clamp(Labor::g_prog, 0.0f, 1.0f);
+					const float e = k * k * (3.0f - 2.0f * k);  // smooth
+					const RE::NiPoint3 from = n->worldBound.center;
+					const RE::NiPoint3 to = at + (rw.rotate * RE::NiPoint3{ 0, 1.5f, 4.0f });  // just inside her
+					n->local.translate += (inv * ((to - from) * (e * 0.85f))) / ps;
+					// turn head down little by little (up to about half a turn about her side axis)
+					const float a = e * 2.4f;
+					RE::NiMatrix3 tilt;
+					tilt.entry[0][0] = 1.0f; tilt.entry[0][1] = 0.0f; tilt.entry[0][2] = 0.0f;
+					tilt.entry[1][0] = 0.0f; tilt.entry[1][1] = std::cos(a); tilt.entry[1][2] = -std::sin(a);
+					tilt.entry[2][0] = 0.0f; tilt.entry[2][1] = std::sin(a); tilt.entry[2][2] = std::cos(a);
+					n->local.rotate = inv * rw.rotate * tilt * turn;
+					n->local.scale *= 1.0f - 0.25f * e;  // squeezed as it goes down
+					n->Update(ud);
+				}
+			}
+		} else if (n->GetAppCulled()) {
+			n->SetAppCulled(false);
 		}
 	}
 
