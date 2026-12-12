@@ -7905,11 +7905,10 @@ namespace
 		if (want == g_fetus.path && g_fetus.node && g_fetus.node->parent == belly) {
 			return;
 		}
-		// 0.18.17: the model is read on a worker thread (reading it on the main thread could hang the game when the
-		// second trimester began); it is attached on the main thread once it is in memory
-		static std::atomic_bool s_loading{ false };
-		static std::string      s_failed;
-		if (s_loading.load() || want == s_failed) {
+		// 0.18.61: the model is read on the game's own (main) thread, never on a thread of ours: reading it on a worker
+		// thread is where the game froze (12-12) and crashed (12-08). It is read once per kind, at a quiet moment only.
+		static std::string s_failed;
+		if (want == s_failed) {
 			return;
 		}
 		static std::unordered_map<std::string, RE::NiPointer<RE::NiNode>> s_cache;  // read once per kind, kept
@@ -7929,33 +7928,36 @@ namespace
 		if (g_fetusQuiet.load() || !g_ready) return;
 		if (auto ui = RE::UI::GetSingleton(); ui && (ui->GameIsPaused() || ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME))) return;
 		if (pc->IsInCombat()) return;
+		static double s_lastTry = -1.0;  // one read at a time, and not again right away
+		const double now = GameDays();
+		if (s_lastTry >= 0.0 && now - s_lastTry < 0.0007 && now >= s_lastTry) return;  // ~1 game minute
+		s_lastTry = now;
 		FetusDetach();
 		g_fetus.path = want;
-		s_loading = true;
 		Log("fetus: loading {}", want);
-		std::thread([want] {
+		SKSE::GetTaskInterface()->AddTask([want] {
+			if (g_fetusQuiet.load()) return;  // a scene began meanwhile: read it later
+			if (auto ui = RE::UI::GetSingleton(); ui && ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME)) return;
 			RE::NiPointer<RE::NiNode>        model;
 			RE::BSModelDB::DBTraits::ArgsType args{};
 			const bool ok = RE::BSModelDB::Demand(want.c_str(), model, args) == RE::BSResource::ErrorCode::kNone && model;
-			SKSE::GetTaskInterface()->AddTask([want, model, ok] {
-				s_loading = false;
-				if (!ok) {
-					s_failed = want;  // not retried every second
-					Log("fetus: cannot load {}", want);
-					return;
-				}
-				s_cache[want] = model;
-				auto pc = RE::PlayerCharacter::GetSingleton();
-				auto belly = pc ? BellyNode(pc) : nullptr;
-				if (!belly || g_fetus.path != want || g_fetus.node) {
-					return;
-				}
-				belly->AttachChild(model.get(), true);
-				g_fetus.node = model;
-				g_fetus.parent = belly;
-				Log("fetus: {} on {}", want, belly->name.c_str());
-			});
-		}).detach();
+			if (!ok) {
+				s_failed = want;  // not retried every second
+				Log("fetus: cannot load {}", want);
+				return;
+			}
+			s_cache[want] = model;
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			auto belly = pc ? BellyNode(pc) : nullptr;
+			if (!belly || g_fetus.path != want || g_fetus.node) {
+				Log("fetus: {} read (kept for later)", want);
+				return;
+			}
+			belly->AttachChild(model.get(), true);
+			g_fetus.node = model;
+			g_fetus.parent = belly;
+			Log("fetus: {} on {}", want, belly->name.c_str());
+		});
 	}
 
 
