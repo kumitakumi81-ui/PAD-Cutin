@@ -130,7 +130,11 @@ namespace
 		float         eggDays = 5.0f;           // days she carries them (without Estrus Unified)
 		std::int32_t  eggCount = 3;             // eggs she lays         // "collect" plays a SexLab / OStim solo scene (OStrands etc. draw it) instead of Soulgem Oven's animation
 		bool          autoSpank = true;         // 0.18.54: in her scene the man spanks her now and then, without being asked
-		int           spankClimaxes = 3;        // 0.18.54: ...he holds back until she has come this many times; then she ovulates and he asks to go bare
+		int           spankClimaxes = 3;
+		bool          spankFlow = true;         // 0.18.60: she is spanked red first (in a scene that really shows it), may ovulate, then he takes her
+		int           spankFlowChance = 25;     // ...how often that happens on its own in an ordinary scene (%)
+		bool          spankFlowSure = false;    // ...the red bottom always brings an egg down (else the usual chance)
+		std::uint32_t bookVoiceKey = 0x22;      // 0.18.60: while reading a book, this key asks for the player's thought (0 = off)        // 0.18.54: ...he holds back until she has come this many times; then she ovulates and he asks to go bare
 		bool          autoCondom = true;        // 0.18.52: before he goes inside, she has him put on her best condom
 		bool          condomAsk = true;         // 0.18.52: a hard man who can't finish asks to take it off
 		std::uint32_t rawKey = 0;               // 0.18.52: optional direct key to have it off (the scene menu has it too)
@@ -227,6 +231,14 @@ namespace
 				g_settings.autoSpank = b();
 			} else if (key == "ispankclimaxes") {
 				g_settings.spankClimaxes = std::atoi(val.c_str());
+			} else if (key == "bspankflow") {
+				g_settings.spankFlow = b();
+			} else if (key == "ispankflowchance") {
+				g_settings.spankFlowChance = std::clamp(std::atoi(val.c_str()), 0, 100);
+			} else if (key == "bspankflowsure") {
+				g_settings.spankFlowSure = b();
+			} else if (key == "ibookvoicekey") {
+				g_settings.bookVoiceKey = static_cast<std::uint32_t>(std::strtoul(val.c_str(), nullptr, 0));
 			} else if (key == "bautocondom") {
 				g_settings.autoCondom = b();
 			} else if (key == "bcondomask") {
@@ -1236,6 +1248,7 @@ namespace
 	void CollectDna();
 	namespace Chron { void Inside(RE::FormID a_who); void Conceived(); void Seed(RE::FormID a_who); void How(RE::FormID a_who, std::uint8_t a_how); }
 	namespace Birth { void Born(); void Tick(); }
+	namespace SpankFlow { bool Begin(RE::FormID a_him, bool a_startThread, const char* a_sex, bool a_punish); void OnScene(const std::string& a_scene, bool a_metaSpank); void ThreadStart(); void ThreadEnd(); bool Active(); bool LoopNow(); void Probe(); }
 	namespace Night { void Start(); void Man(RE::FormID a_id); void Act(std::uint32_t a_bits); void Inside(RE::FormID a_who); void Climax(); void Raw(); void End(); void Conceived(RE::FormID a_man); void Reset(); void Write(SKSE::SerializationInterface* a_ser); void Read(SKSE::SerializationInterface* a_ser, std::uint32_t a_len); }
 	namespace Kin { void OnConceive(RE::FormID a_father); void Open(); void Tick(); void Reset(); void Write(SKSE::SerializationInterface* a_ser); void Read(SKSE::SerializationInterface* a_ser, std::uint32_t a_len); }
 
@@ -1256,7 +1269,7 @@ namespace
 	namespace BookVoice
 	{
 		std::atomic_bool g_open{ false }, g_want{ false };
-		constexpr std::uint32_t kKey = 0x22;  // G
+		inline std::uint32_t Key() { return g_settings.bookVoiceKey; }
 	}
 
 	class InputSink : public RE::BSTEventSink<RE::InputEvent*>
@@ -1266,7 +1279,8 @@ namespace
 		{
 			for (auto e = a_event ? *a_event : nullptr; e; e = e->next) {
 				auto b = e->AsButtonEvent();
-				if (b && b->IsDown() && b->GetDevice() == RE::INPUT_DEVICE::kKeyboard && BookVoice::g_open.load() && b->GetIDCode() == BookVoice::kKey) {
+				if (b && b->IsDown() && BookVoice::g_open.load() && BookVoice::Key() != 0 &&
+					((b->GetDevice() == RE::INPUT_DEVICE::kKeyboard && b->GetIDCode() == BookVoice::Key()) || (b->GetDevice() == RE::INPUT_DEVICE::kMouse && 256 + b->GetIDCode() == BookVoice::Key()))) {
 					BookVoice::g_want = !BookVoice::g_want.load();
 					continue;
 				}
@@ -8674,7 +8688,7 @@ namespace
 		{
 			CallStatic(
 				"OMetadata", "GetActionTypes",
-				[](const RE::BSScript::Variable& v) {
+				[a_scene](const RE::BSScript::Variable& v) {
 					std::uint32_t fl = 0, ma = 0;
 					bool spank = false, grope = false, suck = false;  // 0.18.19/21
 					if (v.IsArray()) {
@@ -8705,6 +8719,7 @@ namespace
 					Spank::SetActive(Spank::kSuck, suck);
 					Spank::SetActive(Spank::kWet, suck);
 					g_threadFlags |= (spank ? kSpankF : 0u) | (grope ? kGropeF : 0u) | (suck ? kSuckF : 0u);
+					SpankFlow::OnScene(a_scene, spank);  // 0.18.60
 					if ((fl & kVag) && Virgin()) {  // 0.18.18
 						SKSE::GetTaskInterface()->AddTask([] { FirstTime(); });
 					}
@@ -12301,6 +12316,7 @@ namespace
 				if (a_ev->eventName == "ostim_thread_start") {
 					Body::g_threadFlags = 0;
 					g_fetusQuiet = true;
+					SKSE::GetTaskInterface()->AddTask([] { SpankFlow::ThreadStart(); });
 					SKSE::GetTaskInterface()->AddTask([] { Night::Start(); Tired::Start(); Sweat::Start(); Ladies::Start(); Body::NotePlace(); });
 					SKSE::GetTaskInterface()->AddTask([] { UndiesOff(); });
 					SKSE::GetTaskInterface()->AddTask([] {
@@ -12315,6 +12331,7 @@ namespace
 				}
 				if (a_ev->eventName == "ostim_thread_end") {
 					Later(5.0f, [] { g_fetusQuiet = false; });
+					SKSE::GetTaskInterface()->AddTask([] { SpankFlow::ThreadEnd(); });
 					SKSE::GetTaskInterface()->AddTask([] { Body::ThreadEnd(); Unstick::Ended(); UndiesOn(); Tired::End(); Sweat::End(); Ladies::End(); Night::End(); });
 					return RE::BSEventNotifyControl::kContinue;
 				}
@@ -13458,7 +13475,7 @@ namespace
 			{  // 0.18.54: a hard spanking can shake an egg loose (once per red bottom; likelier the more her hips have learned)
 				static bool s_rolled = false;
 				const float lv = g_k[kButt].level;
-				if (lv >= 0.75f && !s_rolled) {
+				if (lv >= 0.75f && !s_rolled && !SpankFlow::Active()) {
 					s_rolled = true;
 					const float ch = 0.08f + 0.20f * std::clamp(Body::g_rec.sensHip / 100.0f, 0.0f, 1.0f);
 					AphOvulationRoll(ch, "spanking");
@@ -14404,13 +14421,14 @@ namespace
 	{
 		inline void __stdcall Hud()
 		{
-			if (!g_open.load()) return;
+			if (!g_open.load() || Key() == 0) return;
 			auto       dl = KKMenu::ForegroundDrawList();
 			const auto vp = KKMenu::MainViewportSize();
 			if (!dl || vp.x <= 0) return;
 			const float s = vp.y / 1080.0f;
 			const bool  on = g_want.load();
-			const std::string t = on ? "♥ 本を閉じたら、心の声が出ます（G で取り消し）" : "G：この本の心の声を出す";
+			const std::string k = Shime::KeyName(Key());
+			const std::string t = on ? "♥ 本を閉じたら、心の声が出ます（" + k + " で取り消し）" : k + "：この本の心の声を出す";
 			const KKMenu::ImVec2 p{ vp.x * 0.5f, vp.y - 54.0f * s };
 			KKMenu::AddRectFilled(dl, KKMenu::ImVec2{ p.x - 300.0f * s, p.y - 20.0f * s }, KKMenu::ImVec2{ p.x + 300.0f * s, p.y + 20.0f * s }, Womb::Col(30, 8, 18, 0.72f));
 			SharpText(dl, KKMenu::ImVec2{ p.x, p.y - 13.0f * s }, 24.0f * s, on ? Womb::Col(255, 150, 200, 1.0f) : Womb::Col(255, 235, 240, 0.9f), t, 0.5f);
@@ -17528,7 +17546,7 @@ namespace
 					Notify(std::string(him->GetDisplayFullName() ? him->GetDisplayFullName() : "彼") + "「……わかった。このままでいい」");
 				}
 				g_watched += 2.0f;
-				if ((g_settings.autoSpank || Kept::PunishNow()) && g_watched >= g_nextSpank && (act & (Stud::kVag | Stud::kAnal | Stud::kThigh))) {  // 0.18.54: he spanks her
+				if ((g_settings.autoSpank || Kept::PunishNow()) && SpankFlow::LoopNow() && g_watched >= g_nextSpank) {  // 0.18.54: he spanks her (0.18.60: only while the scene shows it)
 					static std::mt19937 srng{ std::random_device{}() };
 					g_nextSpank = g_watched + (Kept::PunishNow() ? static_cast<float>(2 + srng() % 3) : static_cast<float>(4 + srng() % 7));
 					++g_slaps;
@@ -17718,7 +17736,7 @@ namespace
 			const int need = std::max(g_settings.ladiesFirst ? std::max(1, g_settings.ladiesCount) : 0, g_settings.autoSpank ? std::max(1, g_settings.spankClimaxes) : 0);
 			if (g_settings.autoSpank && !g_men.empty()) {
 				static const char* kHer[] = { "……っ、あ、ああっ……！　また……っ", "……だめ、もう……イったのに……っ", "……とまらない……叩かれるたび、また……っ" };
-				if (g_her >= 2) Notify(kHer[std::min(g_her - 2, 2)]);
+				if (g_her >= 2 && Body::g_rec.spanked > 0 && g_slaps > 0) Notify(kHer[std::min(g_her - 2, 2)]);
 				if (g_her == std::max(1, g_settings.spankClimaxes)) {  // her body gives an egg; and he knows it
 					Later(1.5f, [] {
 						AphOvulationRoll(1.0f, "spanked to climax again and again");
@@ -17899,6 +17917,7 @@ namespace
 			auto him = RE::TESForm::LookupByID<RE::Actor>(Ladies::g_men.front());
 			if (!him) return;
 			const std::string label = kItems[a_i].label;
+			if (std::string_view(kItems[a_i].action) == "spanking" && SpankFlow::Begin(him->GetFormID(), false, "vaginalsex", false)) return;  // 0.18.60
 			std::vector<RE::Actor*> actors{ him, RE::PlayerCharacter::GetSingleton() };
 			CallStatic("OLibrary", "GetRandomSceneWithAction", [label](const RE::BSScript::Variable& r) {
 				const std::string sc = r.IsString() ? std::string(r.GetString()) : std::string();
@@ -18384,6 +18403,197 @@ namespace
 	// ------------------------------------------------------------------ 0.18.54: she offers her body, a little at a time
 	// "Touch my bottom" starts with his hands, then she asks him to slap, then she wants more; "touch my breasts" goes from his
 	// hands to his mouth to her breasts around him. At the end the scene menu opens for what comes next.
+	// 0.18.60: 叩いてから種付け. Scenes where he really spanks her are rare, so the spanking is its own part of the scene: she is
+	// moved to a scene that shows it (kneeling / standing / over the table), each slap that plays leaves its mark, sound and count,
+	// a red bottom may bring an egg down (or surely, by the MCM), then he takes her from behind. Slaps are counted only in scenes
+	// that show them - a scene that doesn't spank never marks her.
+	namespace SpankFlow
+	{
+		struct Set { const char* idle; const char* hit; };
+		inline const Set kSets[] = {
+			{ "MLCKneelingSpankIdle", "MLCKneelingSpankLeft" },
+			{ "OStim2PStandingSpankIdleMF", "OStim2PStandingSpankMF" },
+			{ "OARE_StandingSpankIdle", "OARE_StandingSpank" },
+		};
+		constexpr const char* kTable = "MLCTableFReverseDoggyPin";
+		constexpr const char* kTableHit = "MLCTableGoToFReverseDoggyPinSp";
+		std::atomic<std::uint32_t> g_have{ 0 };  // bit i: kSets[i] exists; bit 8: the table pair
+		std::atomic_bool           g_thread{ false };
+		std::uint32_t              g_gen = 0;
+		int                        g_phase = 0;  // 0 none, 1 spanking, 2 after (sex)
+		int                        g_set = -1, g_hits = 0;
+		RE::FormID                 g_him = 0;
+		std::string                g_sex = "vaginalsex", g_scene;
+		bool                       g_loop = false;  // the scene playing spanks her all along (it says so, or it is known to)
+		std::mt19937               g_rng{ std::random_device{}() };
+
+		std::string Low(std::string s) { for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c))); return s; }
+		// a scene that plays slaps: "spank" in its id but not an idle; the table's spank turn; the embrace with spanks
+		bool HitScene(const std::string& a_id)
+		{
+			const std::string s = Low(a_id);
+			if (s == Low(kTableHit) || s == "mlcreverseembracecrescent2") return true;
+			return s.find("spank") != std::string::npos && s.find("idle") == std::string::npos;
+		}
+		bool Active() { return g_phase != 0; }
+		bool LoopNow() { return g_loop; }
+		void Probe()
+		{
+			g_have = 0;
+			auto ask = [](const char* a_id, std::uint32_t a_bit) {
+				CallStatic("OMetadata", "GetName", [a_bit](const RE::BSScript::Variable& v) {
+					if (v.IsString() && v.GetString().size()) g_have |= a_bit;
+				}, std::string(a_id));
+			};
+			for (std::size_t i = 0; i < std::size(kSets); ++i) {
+				ask(kSets[i].idle, 1u << i);
+			}
+			ask(kTable, 1u << 8);
+			Later(5.0f, [] { Log("spank flow: scenes available {:03X}", g_have.load()); });
+		}
+		RE::Actor* Him() { return g_him ? RE::TESForm::LookupByID<RE::Actor>(g_him) : nullptr; }
+		void Warp(const std::string& a_scene) { CallStatic("OThread", "WarpTo", nullptr, static_cast<std::int32_t>(0), a_scene, false); }
+		// one slap that the scene just showed
+		void Slap(float a_amount)
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc) return;
+			++g_hits;
+			Spank::Hit(Spank::kButt, a_amount);
+			++Body::g_rec.spanked;
+			Body::Grow(Body::g_rec.sensHip, 0.8f);
+			Sfx::Spawn(g_rng() & 1 ? L"pashin.png" : L"pechin.png", Sfx::kButt, 1);
+			Video::Wav((std::filesystem::current_path() / L"Data" / L"Sound" / L"fx" / L"BFHeredity" / L"Spank" / std::format(L"slap{}.wav", 1 + g_rng() % 4)).wstring());
+			Voice(pc, Heat::kHot);
+			Blush(6.0f);
+			const float add = 5.0f + 9.0f * std::clamp(Body::g_rec.sensHip / 100.0f, 0.0f, 1.0f) + std::min(6.0f, g_hits * 0.4f);
+			CallStatic("OActor", "ModifyExcitement", nullptr, pc, add, false);
+			auto him = Him();
+			const std::string nm = him && him->GetDisplayFullName() ? him->GetDisplayFullName() : "彼";
+			static const char* kHim[] = { "「いい声で鳴くな」", "「叩くたびに、締まるぞ」", "「もう真っ赤だ……まだ欲しいのか？」", "「ほら、もっと鳴け」", "「尻を上げろ。まだ終わりじゃない」" };
+			static const char* kHer[] = { "「ひぁっ……！」", "「んあっ……！　だめ、そこ……っ」", "「ああっ……！　お尻、熱い……っ」", "「ひんっ……！　もっと……っ」", "「……っ、痛いのに……奥が、きゅってする……」" };
+			if (g_hits % 3 == 1) Notify(kHer[g_rng() % 5]);
+			else if (g_hits % 4 == 0) Notify(nm + kHim[g_rng() % 5]);
+		}
+		void Sex();
+		void TableLoop(std::uint32_t a_gen)
+		{
+			Later(15.0f + static_cast<float>(g_rng() % 100) / 10.0f, [a_gen] {
+				if (a_gen != g_gen || !g_thread.load()) return;
+				if (Low(g_scene) == Low(kTable) && g_rng() % 10 < 4) Warp(kTableHit);
+				TableLoop(a_gen);
+			});
+		}
+		void Ovulate()
+		{
+			const float ch = g_settings.spankFlowSure ? 1.0f : 0.08f + 0.20f * std::clamp(Body::g_rec.sensHip / 100.0f, 0.0f, 1.0f);
+			CycleState([ch](int st) {
+				if (!DrugCanWork(st)) return;  // carrying, bleeding, or already: nothing to bring down
+				if (std::uniform_real_distribution<float>(0, 1)(g_rng) < ch) {
+					StartOvulation("a red bottom");
+					Video::Play(L"ovulation");
+					Blush(40.0f);
+					Later(1.5f, [] { Notify("……叩かれた熱が奥まで届いて、卵が、ゆっくり降りてきた"); });
+					Log("spank flow: ovulation ({:.0f}%)", ch * 100.0f);
+				} else {
+					Later(1.0f, [] { Notify("……お尻は真っ赤なのに、今日はまだ、降りてこない"); });
+					Log("spank flow: no egg ({:.0f}%)", ch * 100.0f);
+				}
+			});
+		}
+		void Step(std::uint32_t a_gen)
+		{
+			Later(3.5f + static_cast<float>(g_rng() % 20) / 10.0f, [a_gen] {
+				if (a_gen != g_gen || g_phase != 1 || !g_thread.load()) return;
+				const bool red = Spank::Level(Spank::kButt) >= 0.75f || g_hits >= 9;
+				if (red) {
+					auto him = Him();
+					const std::string nm = him && him->GetDisplayFullName() ? him->GetDisplayFullName() : "彼";
+					Notify(nm + "「……真っ赤だな。ほら、こっちに尻を向けろ」");
+					Ovulate();
+					g_phase = 2;
+					Later(4.0f, [a_gen] { if (a_gen == g_gen && g_thread.load()) Sex(); });
+					return;
+				}
+				Warp(kSets[g_set].hit);  // the slap plays, and the scene goes back to its idle by itself
+				Step(a_gen);
+			});
+		}
+		// after the spanking: from behind; over the table he may spank her again now and then
+		void Sex()
+		{
+			const std::uint32_t gen = g_gen;
+			if (g_sex == "vaginalsex" && (g_have.load() & (1u << 8))) {
+				Warp(kTable);
+				TableLoop(gen);
+				return;
+			}
+			auto him = Him();
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!him || !pc) return;
+			std::vector<RE::Actor*> actors{ him, pc };
+			CallStatic("OLibrary", "GetRandomSceneWithAction", [](const RE::BSScript::Variable& r) {
+				if (r.IsString() && r.GetString().size()) Warp(std::string(r.GetString()));
+			}, actors, g_sex);
+		}
+		// start the spanking part. a_startThread: no scene yet (his bed, the arena night) - one is started on the spanking scene
+		bool Begin(RE::FormID a_him, bool a_startThread, const char* a_sex, bool a_punish)
+		{
+			if (!g_settings.spankFlow || g_phase != 0) return false;
+			auto him = RE::TESForm::LookupByID<RE::Actor>(a_him);
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!him || !pc) return false;
+			g_set = -1;
+			for (std::size_t i = 0; i < std::size(kSets); ++i) {
+				if (g_have.load() & (1u << i)) { g_set = static_cast<int>(i); break; }
+			}
+			if (g_set < 0) return false;  // no scene that shows it: the scene goes on as it would
+			g_him = a_him;
+			g_sex = a_sex ? a_sex : "vaginalsex";
+			g_hits = 0;
+			g_phase = 1;
+			const std::uint32_t gen = ++g_gen;
+			const std::string nm = him->GetDisplayFullName() ? him->GetDisplayFullName() : "彼";
+			if (a_startThread) {
+				std::vector<RE::Actor*> actors{ him, pc };
+				CallStatic("OThread", "QuickStart", nullptr, actors, std::string(kSets[g_set].idle), static_cast<RE::TESObjectREFR*>(nullptr));
+			} else {
+				Warp(kSets[g_set].idle);
+			}
+			static const char* kOpen[] = { "「……尻を出せ。まずは真っ赤にしてやる」", "「ほら、膝をつけ。……いい子にしてたか、確かめてやる」", "「その前に……この尻、可愛がってやらないとな」" };
+			Notify(nm + (a_punish ? "「……逃げるなよ。数えながら叩いてやる」" : kOpen[g_rng() % 3]));
+			Later(a_startThread ? 6.0f : 2.5f, [gen] { if (gen == g_gen) Step(gen); });
+			Later(20.0f, [gen] { if (gen == g_gen && !g_thread.load()) { g_phase = 0; ++g_gen; Log("spank flow: the scene never started"); } });
+			Log("spank flow: begin with {:08X} ({}), then {}", a_him, kSets[g_set].idle, g_sex);
+			return true;
+		}
+		void OnScene(const std::string& a_scene, bool a_metaSpank)
+		{
+			g_scene = a_scene;
+			g_loop = a_metaSpank || Low(a_scene) == "mlcreverseembracecrescent2";
+			if (!g_loop && HitScene(a_scene)) Slap(0.12f);
+		}
+		void ThreadStart()
+		{
+			g_thread = true;
+			if (g_phase != 0) return;  // started by Begin itself
+			Later(4.0f, [] {
+				if (!g_thread.load() || g_phase != 0 || !g_settings.spankFlow) return;
+				if (static_cast<int>(g_rng() % 100) >= g_settings.spankFlowChance) return;
+				auto pc = RE::PlayerCharacter::GetSingleton();
+				if (!pc || pc->GetActorBase()->GetSex() != RE::SEX::kFemale || Ladies::g_men.empty()) return;
+				Begin(Ladies::g_men.front(), false, "vaginalsex", false);
+			});
+		}
+		void ThreadEnd()
+		{
+			g_thread = false;
+			g_phase = 0;
+			g_loop = false;
+			++g_gen;
+		}
+	}
+
 	namespace Escalate
 	{
 		std::uint32_t g_gen = 0;
@@ -18402,6 +18612,7 @@ namespace
 		};
 		void Warp(const std::vector<RE::Actor*>& a_actors, const std::string& a_action, bool a_start, RE::FormID a_him)
 		{
+			if (a_action == "spanking" && SpankFlow::Begin(a_him, a_start, "vaginalsex", false)) return;  // 0.18.60
 			CallStatic("OLibrary", "GetRandomSceneWithAction", [a_actors, a_start, a_action](const RE::BSScript::Variable& r) {
 				const std::string sc = r.IsString() ? std::string(r.GetString()) : std::string();
 				if (sc.empty()) {
@@ -18439,8 +18650,7 @@ namespace
 				Later(1.8f, [name, l = std::string(st.his)] { Notify(name + l); });
 				if (!prev || std::string_view(prev->action) != st.action) Warp({ him, pc }, st.action, a_i == 0, a_him);
 				if (!a_breast && std::string_view(st.action) == "spanking") {
-					Spank::Hit(Spank::kButt, 0.15f);
-					Body::Grow(Body::g_rec.sensHip, 1.0f);
+					Body::Grow(Body::g_rec.sensHip, 1.0f);  // 0.18.60: the slaps come from the scene that shows them
 				}
 				if (a_breast) Body::Grow(Body::g_rec.sensBreast, 1.0f);
 				Next(a_gen, a_him, a_breast, a_i + 1);
@@ -18724,7 +18934,11 @@ namespace
 			} else {
 				Notify(n + (p.age == 3 ? "「ほっほ……若い胎は、今夜もよう吸い付く。わしの種を一滴残らず飲め」" : "「ほら、自分で開け。……毎晩これだ、すっかり俺の形になったな」"));
 			}
-			Escalate::Warp({ him, pc }, back ? "analsex" : "vaginalsex", true, g.him);
+			{  // 0.18.60: a punishment always starts with a spanking; other nights now and then
+				static std::mt19937 s_rng{ std::random_device{}() };
+				const bool spank = a_punish || static_cast<int>(s_rng() % 100) < g_settings.spankFlowChance;
+				if (!(spank && SpankFlow::Begin(g.him, true, back ? "analsex" : "vaginalsex", a_punish))) Escalate::Warp({ him, pc }, back ? "analsex" : "vaginalsex", true, g.him);
+			}
 			Log("kept: night with {:08X} ({}{})", g.him, back ? "behind" : "front", a_punish ? ", punishment" : "");
 		}
 		// ---- hooks
@@ -19844,7 +20058,7 @@ namespace
 					if (!pc || !him) return;
 					Body::g_rawWho = g_nightHim;
 					Blush(45.0f);
-					Escalate::Warp({ him, pc }, "vaginalsex", true, g_nightHim);
+					if (!SpankFlow::Begin(g_nightHim, true, "vaginalsex", true)) Escalate::Warp({ him, pc }, "vaginalsex", true, g_nightHim);  // 0.18.60: the loser is spanked first
 					Log("arena: the night with {}", kMen[a_i].name);
 				});
 			});
@@ -20174,6 +20388,7 @@ namespace
 				SpTitle::Load();
 				Kept::Load();
 				Arena::Load();
+				Later(8.0f, [] { SpankFlow::Probe(); });  // 0.18.60
 				Later(5.0f, [] {  // 0.18.56: the book as an item
 					auto pc = RE::PlayerCharacter::GetSingleton();
 					auto it = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(0xF36));
