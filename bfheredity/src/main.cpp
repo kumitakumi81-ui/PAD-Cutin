@@ -1392,6 +1392,7 @@ namespace
 			g_kid = a_kid;
 			g_since = g_tick;
 			CallMethod(a, "ObjectReference", "Disable", nullptr, false);
+			CallStatic("StorageUtil", "SetIntValue", nullptr, static_cast<RE::TESForm*>(a), std::string("BFH.Hidden"), static_cast<std::int32_t>(1));  // 0.18.67: kept in the save
 			Log("birth: Beeing Female's child {:08X} kept out of sight until she takes her newborn up", a_kid);
 		}
 		void Reveal(std::optional<RE::NiPoint3> a_at, bool a_fade)
@@ -1402,6 +1403,7 @@ namespace
 			auto go = [id, a_at] {
 				auto a = RE::TESForm::LookupByID<RE::Actor>(id);
 				if (!a) return;
+				CallStatic("StorageUtil", "SetIntValue", nullptr, static_cast<RE::TESForm*>(a), std::string("BFH.Hidden"), static_cast<std::int32_t>(0));
 				CallMethod(a, "ObjectReference", "Enable", [id, a_at](const RE::BSScript::Variable&) {
 					SKSE::GetTaskInterface()->AddTask([id, a_at] {
 						auto a = RE::TESForm::LookupByID<RE::Actor>(id);
@@ -1468,6 +1470,27 @@ namespace
 						static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton()), std::string("FW.BabyItemArmor"), static_cast<std::int32_t>(idx));
 				},
 				static_cast<RE::TESForm*>(pc), std::string("FW.BabyItemArmor"));
+		}
+		// 0.18.67: a child we hid and the game was saved meanwhile: after loading, nobody remembers it - show it again
+		void Rescue()
+		{
+			for (auto& sl : g_slots) {
+				if (sl.state == State::kFree || !sl.actor || sl.actor == g_kid) continue;
+				auto a = RE::TESForm::LookupByID<RE::Actor>(sl.actor);
+				if (!a || !a->IsDisabled()) continue;
+				const RE::FormID id = sl.actor;
+				CallStatic("StorageUtil", "GetIntValue",
+					[id](const RE::BSScript::Variable& v) {
+						if (!v.IsInt() || v.GetSInt() != 1 || id == g_kid) return;
+						auto a = RE::TESForm::LookupByID<RE::Actor>(id);
+						if (!a || !a->IsDisabled()) return;
+						CallStatic("StorageUtil", "SetIntValue", nullptr, static_cast<RE::TESForm*>(a), std::string("BFH.Hidden"), static_cast<std::int32_t>(0));
+						CallMethod(a, "ObjectReference", "Enable", nullptr, false);
+						Later(1.5f, [id] { Refresh3D(id); });
+						Log("birth: child {:08X} was still hidden from before the load; shown", id);
+					},
+					static_cast<RE::TESForm*>(a), std::string("BFH.Hidden"), static_cast<std::int32_t>(0));
+			}
 		}
 		// once a second: never keep the child hidden for long if the newborn scene is not running
 		void Tick(bool a_sceneOn)
@@ -1759,6 +1782,10 @@ namespace
 	{
 		if (g_prompting.exchange(true)) return;
 		g_promptTick = g_tick;
+		{
+			const std::uint64_t t = g_promptTick;  // 0.18.67: the box never came back: do not stay "busy" for good
+			Later(60.0f, [t] { if (g_prompting && g_promptTick == t) { g_prompting = false; Log("name box: no answer, freed"); } });
+		}
 		const std::string menu = "UITextEntryMenu";
 		const bool ok = CallStatic("UIExtensions", "InitMenu",
 			[a_current, menu, a_done](const RE::BSScript::Variable&) {
@@ -11637,6 +11664,7 @@ namespace
 		}
 		BirthPrep::Tick();
 		KidReveal::Tick(Birth::Active());
+		if (tick % 10 == 7) KidReveal::Rescue();
 		if (tick % 5 == 0) ChildNames::Tick();
 		if (tick % 5 == 2) KidParty::Tick();
 		for (int i = 0; i < static_cast<int>(g_slots.size()); ++i) {
