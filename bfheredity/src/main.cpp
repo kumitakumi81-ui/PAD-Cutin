@@ -58,6 +58,8 @@ namespace
 		bool          softAbs = true;           // while pregnant, take the abs morphs back (Skill Based Muscle's + the ones built into the body)
 		float         bakedAbs = 1.0f;          // MuscleAbs / MuscleMoreAbs_v2 built into the body in BodySlide (Wonder Woman preset = 1.0)
 		float         softAbsStrength = 1.0f;   // 1 = flat at the last stage
+		int           childSurname = 0;         // 0.18.64: 0 none, 1 the father's last name, 2 childHouse (Beeing Female always gives " Dovahkiir")
+		std::string   childHouse;               // 0.18.64: the house name for childSurname 2
 		bool          soloScene = true;
 		std::string   markName = "060";          // Bal's Mark: LewdMarks design (SlaveTats sections LewdMarks / LewdMarks-glow)
 		float         markDays = 7.0f;           // days per stage of the curse
@@ -331,6 +333,10 @@ namespace
 				g_settings.softAbs = b();
 			} else if (key == "fbakedabs") {
 				g_settings.bakedAbs = static_cast<float>(std::atof(val.c_str()));
+			} else if (key == "ichildsurname") {
+				g_settings.childSurname = std::clamp(std::atoi(val.c_str()), 0, 2);
+			} else if (key == "schildhouse") {
+				g_settings.childHouse = val;
 			} else if (key == "fsoftabsstrength") {
 				g_settings.softAbsStrength = static_cast<float>(std::atof(val.c_str()));
 			} else if (key == "bliveegg") {
@@ -1137,15 +1143,324 @@ namespace
 			return;
 		}
 		auto dh = RE::TESDataHandler::GetSingleton();
+		std::map<RE::TESRace*, const PoolData::RaceMap*> one;  // 0.18.64: a race listed twice got two copies (BF then picked at random)
 		for (auto& r : PoolData::kRaces) {
-			auto race = dh->LookupForm<RE::TESRace>(r.id, r.plugin);
-			if (!race) {
-				continue;
-			}
-			SetRaceList(race, "FW.AddOn.BabyActor_FemalePlayer", NextBase(r.female));
-			SetRaceList(race, "FW.AddOn.BabyActor_MalePlayer", NextBase(r.male));
+			if (auto race = dh->LookupForm<RE::TESRace>(r.id, r.plugin)) one[race] = &r;
+		}
+		for (auto& [race, r] : one) {
+			SetRaceList(race, "FW.AddOn.BabyActor_FemalePlayer", NextBase(r->female));
+			SetRaceList(race, "FW.AddOn.BabyActor_MalePlayer", NextBase(r->male));
 		}
 	}
+
+	void Later(float a_seconds, std::function<void()> a_fn);
+
+	// 0.18.64: Beeing Female NG rewrites its add-on lists when the game loads (RefreshAddOn), and looks at a parent's own
+	// list before the race's. Right before a birth (BF's "dhlp-Suspend" ModEvent, sent when the birth is committed and
+	// before the child is placed; her labor state as a backup) our free copy goes into every list BF can pick from:
+	// her race and each father's race, her own and each father's actor list, and the global list.
+	// Actor and global lists that held something are kept and given back once the birth is over.
+	namespace BirthPrep
+	{
+		struct Saved
+		{
+			RE::FormID              owner = 0;  // 0 = the global list
+			std::string             key;
+			std::vector<RE::FormID> items;
+		};
+		std::vector<Saved>             g_saved;  // main thread only
+		std::vector<RE::FormID>        g_fathers;
+		bool                           g_armed = false;
+		std::uint64_t                  g_armedTick = 0, g_applyTick = 0, g_laborTick = 0;
+		std::atomic<int>               g_state{ -1 };  // Beeing Female's state for her (7 = labor)
+		std::unordered_set<RE::FormID> g_seen, g_reported;
+		constexpr const char*          kF = "FW.AddOn.BabyActor_FemalePlayer";
+		constexpr const char*          kM = "FW.AddOn.BabyActor_MalePlayer";
+
+		bool Armed() { return g_armed; }
+
+		const PoolData::RaceMap* EntryFor(RE::TESRace* a_race)
+		{
+			if (!a_race) return nullptr;
+			auto                     dh = RE::TESDataHandler::GetSingleton();
+			const PoolData::RaceMap* hit = nullptr;
+			for (auto& r : PoolData::kRaces) {
+				if (dh->LookupForm<RE::TESRace>(r.id, r.plugin) == a_race) hit = &r;  // the last match, as RefreshRaceLists
+			}
+			return hit;
+		}
+		RE::TESForm* Owner(RE::FormID a_id) { return a_id ? RE::TESForm::LookupByID(a_id) : nullptr; }
+		void Put(RE::FormID a_owner, std::string a_key, RE::TESNPC* a_base)
+		{
+			auto owner = Owner(a_owner);
+			if (!a_base || (a_owner && !owner)) return;
+			CallStatic("StorageUtil", "FormListClear",
+				[owner, a_key, a_base](const RE::BSScript::Variable&) {
+					CallStatic("StorageUtil", "FormListAdd", nullptr, owner, std::string(a_key), static_cast<RE::TESForm*>(a_base), true);
+				},
+				owner, std::string(a_key));
+		}
+		void ReadList(RE::TESForm* a_owner, std::string a_key, int a_n, int a_i, std::shared_ptr<std::vector<RE::FormID>> a_items, std::function<void()> a_done)
+		{
+			if (a_i >= a_n) {
+				a_done();
+				return;
+			}
+			CallStatic("StorageUtil", "FormListGet",
+				[=](const RE::BSScript::Variable& v) {
+					if (auto f = AsForm(v)) a_items->push_back(f->GetFormID());
+					ReadList(a_owner, a_key, a_n, a_i + 1, a_items, a_done);
+				},
+				a_owner, std::string(a_key), static_cast<std::int32_t>(a_i));
+		}
+		// keep what the list holds (once per birth), then put our copy in
+		void SaveThenPut(RE::FormID a_owner, const std::string& a_key, RE::TESNPC* a_base)
+		{
+			if (!a_base) return;
+			if (std::any_of(g_saved.begin(), g_saved.end(), [&](const Saved& x) { return x.owner == a_owner && x.key == a_key; })) {
+				Put(a_owner, a_key, a_base);
+				return;
+			}
+			auto owner = Owner(a_owner);
+			if (a_owner && !owner) return;
+			g_saved.push_back({ a_owner, a_key, {} });  // taken now, so a second call never keeps our own copy as "theirs"
+			const RE::FormID baseId = a_base->GetFormID();
+			CallStatic("StorageUtil", "FormListCount",
+				[a_owner, a_key, baseId, owner](const RE::BSScript::Variable& v) {
+					const int n = v.IsInt() ? v.GetSInt() : 0;
+					auto      items = std::make_shared<std::vector<RE::FormID>>();
+					ReadList(owner, a_key, std::max(0, n), 0, items, [a_owner, a_key, baseId, items] {
+						SKSE::GetTaskInterface()->AddTask([a_owner, a_key, baseId, items] {
+							if (!g_armed) return;
+							for (auto& x : g_saved) {
+								if (x.owner == a_owner && x.key == a_key) {
+									for (auto id : *items) {
+										if (!g_slotByBase.count(id)) x.items.push_back(id);  // never keep one of our copies
+									}
+								}
+							}
+							if (!items->empty()) Log("birth prep: {:08X} {} held {} entr(y/ies), kept", a_owner, a_key, items->size());
+							Put(a_owner, a_key, RE::TESForm::LookupByID<RE::TESNPC>(baseId));
+						});
+					});
+				},
+				owner, std::string(a_key));
+		}
+		void Apply()
+		{
+			if (!g_armed || !g_ready || g_slots.empty()) return;
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc) return;
+			g_applyTick = g_tick;
+			RefreshRaceLists();  // every race we know
+			auto me = EntryFor(pc->GetRace());
+			auto baseFor = [&](RE::Actor* a, bool a_female) -> RE::TESNPC* {
+				auto e = a ? EntryFor(a->GetRace()) : nullptr;
+				if (!e) e = me;
+				return e ? NextBase(a_female ? e->female : e->male) : nullptr;
+			};
+			std::vector<RE::Actor*> who{ pc };
+			for (auto id : g_fathers) {
+				if (auto f = RE::TESForm::LookupByID<RE::Actor>(id); f && f != pc) who.push_back(f);
+			}
+			for (auto a : who) {
+				if (a != pc && me && a->GetRace() && !EntryFor(a->GetRace())) {  // a father of a race we have no copy for: her kind
+					SetRaceList(a->GetRace(), kF, NextBase(me->female));
+					SetRaceList(a->GetRace(), kM, NextBase(me->male));
+				}
+				SaveThenPut(a->GetFormID(), kF, baseFor(a, true));
+				SaveThenPut(a->GetFormID(), kM, baseFor(a, false));
+			}
+			if (me) {
+				SaveThenPut(0, "FW.AddOn.Global_BabyActor_FemalePlayer", NextBase(me->female));
+				SaveThenPut(0, "FW.AddOn.Global_BabyActor_MalePlayer", NextBase(me->male));
+			}
+		}
+		void Arm(const char* a_why)
+		{
+			if (!g_ready || !g_settings.inherit || g_slots.empty()) return;
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc) return;
+			if (!g_armed) {
+				g_armed = true;
+				g_seen.clear();
+				if (auto pl = RE::ProcessLists::GetSingleton()) {
+					for (auto& h : pl->highActorHandles) {
+						if (auto a = h.get()) g_seen.insert(a->GetFormID());
+					}
+				}
+				Log("birth prep: armed ({})", a_why);
+			}
+			g_armedTick = g_tick;
+			auto left = std::make_shared<std::atomic<int>>(3);
+			for (int i = 0; i < 3; ++i) {
+				CallStatic("StorageUtil", "FormListGet",
+					[left](const RE::BSScript::Variable& v) {
+						const RE::FormID id = AsForm(v) ? AsForm(v)->GetFormID() : 0;
+						SKSE::GetTaskInterface()->AddTask([id] {
+							if (id && std::find(g_fathers.begin(), g_fathers.end(), id) == g_fathers.end()) g_fathers.push_back(id);
+						});
+						if (--*left == 0) {
+							SKSE::GetTaskInterface()->AddTask([] {
+								Apply();
+								Log("birth prep: our copies set (her race and {} father(s))", g_fathers.size());
+							});
+						}
+					},
+					static_cast<RE::TESForm*>(pc), std::string("FW.ChildFather"), static_cast<std::int32_t>(i));
+			}
+		}
+		void Disarm(const char* a_why)
+		{
+			if (!g_armed) return;
+			g_armed = false;
+			for (auto& x : g_saved) {
+				auto owner = Owner(x.owner);
+				if (x.owner && !owner) continue;
+				auto items = x.items;
+				auto key = x.key;
+				CallStatic("StorageUtil", "FormListClear",
+					[owner, key, items](const RE::BSScript::Variable&) {
+						for (auto id : items) {
+							if (auto f = RE::TESForm::LookupByID(id)) CallStatic("StorageUtil", "FormListAdd", nullptr, owner, std::string(key), f, true);
+						}
+					},
+					owner, std::string(key));
+			}
+			Log("birth prep: done ({}), {} list(s) given back", a_why, g_saved.size());
+			g_saved.clear();
+			g_fathers.clear();
+			RefreshRaceLists();
+		}
+		// once a second (main thread)
+		void Tick()
+		{
+			const bool labor = g_state.load() == 7;
+			if (labor) {
+				g_laborTick = g_tick;
+				if (!g_armed) Arm("labor state");
+				else if (g_tick - g_applyTick >= 10) Apply();  // in case Beeing Female reloaded its lists meanwhile
+			}
+			if (!g_armed) return;
+			// say so when a child that is not one of our copies turns up while a birth is going on
+			if (auto pl = RE::ProcessLists::GetSingleton()) {
+				for (auto& h : pl->highActorHandles) {
+					auto a = h.get();
+					if (!a || g_seen.count(a->GetFormID())) continue;
+					g_seen.insert(a->GetFormID());
+					auto base = a->GetActorBase();
+					if (!a->IsChild() || !base || g_slotByBase.count(base->GetFormID()) || g_reported.count(a->GetFormID())) continue;
+					g_reported.insert(a->GetFormID());
+					auto file = base->GetFile(0);
+					Log("birth: a child {:08X} turned up on base {:08X} ({}, race {:08X}): NOT one of our copies",
+						a->GetFormID(), base->GetFormID(), file ? file->GetFilename() : std::string_view("?"), base->race ? base->race->GetFormID() : 0);
+				}
+			}
+			if (!labor && g_tick - g_laborTick > 120 && g_tick - g_armedTick > 120) Disarm("labor over");
+		}
+	}
+
+	// 0.18.64: Beeing Female names the player's children "<name> Dovahkiir" (FWChildActor.GetLastName) and puts it back on
+	// every load. We keep the first name and give the surname chosen in the MCM: none, the father's, or a house name.
+	namespace ChildNames
+	{
+		constexpr std::string_view kDov = " Dovahkiir";
+		constexpr std::string_view kDot = "\xE3\x83\xBB";  // ・
+		bool Ascii(const std::string& s) { return std::all_of(s.begin(), s.end(), [](char c) { return static_cast<unsigned char>(c) < 0x80; }); }
+		bool EndsWith(const std::string& s, std::string_view t) { return s.size() >= t.size() && s.compare(s.size() - t.size(), t.size(), t) == 0; }
+		std::string LastNameOf(RE::Actor* a)
+		{
+			const char* n = a ? a->GetDisplayFullName() : nullptr;
+			if (!n || !*n) return {};
+			const std::string s(n);
+			std::size_t at = std::string::npos, len = 0;
+			if (auto sp = s.rfind(' '); sp != std::string::npos) at = sp, len = 1;
+			if (auto dt = s.rfind(kDot); dt != std::string::npos && (at == std::string::npos || dt > at)) at = dt, len = kDot.size();
+			if (at == std::string::npos || at == 0 || at + len >= s.size()) return {};
+			return s.substr(at + len);
+		}
+		std::string Surname(RE::FormID a_father)
+		{
+			if (g_settings.childSurname == 2) return Trim(g_settings.childHouse);
+			if (g_settings.childSurname == 1) {
+				auto f = a_father ? RE::TESForm::LookupByID<RE::Actor>(a_father) : nullptr;
+				if (f && !f->IsPlayerRef()) return LastNameOf(f);
+			}
+			return {};
+		}
+		std::string Compose(const std::string& a_first, const std::string& a_last)
+		{
+			if (a_last.empty()) return a_first;
+			return a_first + (Ascii(a_first) && Ascii(a_last) ? std::string(" ") : std::string(kDot)) + a_last;
+		}
+		// the first name out of whatever is shown now
+		std::string FirstOf(std::string a_cur, RE::FormID a_father)
+		{
+			if (auto p = a_cur.find(kDov); p != std::string::npos) a_cur.erase(p);
+			const auto last = Surname(a_father);
+			if (!last.empty()) {
+				for (std::string_view sep : { std::string_view(" "), kDot }) {
+					const std::string tail = std::string(sep) + last;
+					if (EndsWith(a_cur, tail)) {
+						a_cur.erase(a_cur.size() - tail.size());
+						break;
+					}
+				}
+			}
+			return Trim(a_cur);
+		}
+		void Fix(RE::FormID a_child, RE::FormID a_father)
+		{
+			auto a = RE::TESForm::LookupByID<RE::Actor>(a_child);
+			if (!a) return;
+			CallStatic("StorageUtil", "GetStringValue",
+				[a_child, a_father](const RE::BSScript::Variable& v) {
+					const std::string stored = v.IsString() ? std::string(v.GetString()) : std::string();
+					SKSE::GetTaskInterface()->AddTask([a_child, a_father, stored] {
+						auto a = RE::TESForm::LookupByID<RE::Actor>(a_child);
+						if (!a) return;
+						const std::string cur = a->GetDisplayFullName() ? a->GetDisplayFullName() : "";
+						std::string first = Trim(stored);
+						if (first.empty()) first = FirstOf(cur, a_father);
+						if (first.empty()) return;
+						const auto want = Compose(first, Surname(a_father));
+						if (cur != want) {
+							a->SetDisplayName(want.c_str(), true);
+							Log("child name {:08X}: '{}' -> '{}'", a_child, cur, want);
+						}
+					});
+				},
+				static_cast<RE::TESForm*>(a), std::string("FW.Child.Name"), std::string(""));
+		}
+		void FixLater(RE::FormID a_child, RE::FormID a_father, float a_s) { Later(a_s, [a_child, a_father] { Fix(a_child, a_father); }); }
+		// every few seconds (main thread): our children who are around, and any child shown as "... Dovahkiir"
+		void Tick()
+		{
+			for (auto& sl : g_slots) {
+				if (sl.state == State::kBorn && sl.actor) {
+					auto a = RE::TESForm::LookupByID<RE::Actor>(sl.actor);
+					if (a && a->Is3DLoaded()) Fix(sl.actor, sl.father);
+				}
+			}
+			if (auto pl = RE::ProcessLists::GetSingleton()) {
+				for (auto& h : pl->highActorHandles) {
+					auto a = h.get();
+					const char* n = a ? a->GetDisplayFullName() : nullptr;
+					if (!n || !EndsWith(n, kDov)) continue;
+					auto base = a->GetActorBase();
+					if (base && g_slotByBase.count(base->GetFormID())) continue;  // done above
+					const RE::FormID id = a->GetFormID();
+					CallStatic("StorageUtil", "GetFormValue",
+						[id](const RE::BSScript::Variable& v) {
+							const RE::FormID fa = AsForm(v) ? AsForm(v)->GetFormID() : 0;
+							SKSE::GetTaskInterface()->AddTask([id, fa] { Fix(id, fa); });
+						},
+						static_cast<RE::TESForm*>(a.get()), std::string("FW.Child.Father"), static_cast<RE::TESForm*>(nullptr));
+				}
+			}
+		}
+	}
+
 
 	// ------------------------------------------------------------------ naming
 	void ApplyName(RE::FormID a_actor, const std::string& a_name)
@@ -1165,6 +1480,10 @@ namespace
 		}
 		Log("named {:08X}: {}", a_actor, a_name);
 		Notify(a_name + "と名付けました");
+		RE::FormID father = 0;
+		if (auto it = std::find_if(g_slots.begin(), g_slots.end(), [&](auto& s) { return s.actor == a_actor; }); it != g_slots.end()) father = it->father;
+		ChildNames::FixLater(a_actor, father, 1.5f);  // 0.18.64: after FWChildActor has put " Dovahkiir" on it
+		ChildNames::FixLater(a_actor, father, 5.0f);
 	}
 
 	void PromptName(RE::FormID a_actor)
@@ -1178,8 +1497,10 @@ namespace
 		}
 		g_promptTick = g_tick;
 		std::string current = a->GetDisplayFullName() ? a->GetDisplayFullName() : "";
-		if (auto sp = current.find(" Dovahkiir"); sp != std::string::npos) {
-			current.erase(sp);
+		{
+			RE::FormID father = 0;
+			if (auto it = std::find_if(g_slots.begin(), g_slots.end(), [&](auto& s) { return s.actor == a_actor; }); it != g_slots.end()) father = it->father;
+			current = ChildNames::FirstOf(current, father);  // 0.18.64: only the first name in the box
 		}
 		const std::string menu = "UITextEntryMenu";
 		Log("name prompt for {:08X} ({})", a_actor, current);
@@ -6600,6 +6921,7 @@ namespace
 	}
 	void WombState(int a_last, int a_st)
 	{
+		BirthPrep::g_state = a_st;  // 0.18.64
 		Womb::g_show = g_settings.wombHud;
 		Womb::g_scale = std::clamp(g_settings.hudScale, 0.4f, 3.0f);
 		Womb::g_corner = g_settings.hudCorner & 3;
@@ -7549,7 +7871,10 @@ namespace
 		{
 			auto pc = RE::PlayerCharacter::GetSingleton();
 			if (!pc || !Box()) return;
-			if (g.phase == 0) g.floorZ = pc->GetPosition().z;
+			if (g.phase == 0 || std::abs(pc->GetPosition().z - g.floorZ) > 25.0f) {
+				if (g.phase != 0) Log("birth: her floor moved ({:.0f} -> {:.0f}), the child goes at her feet", g.floorZ, pc->GetPosition().z);
+				g.floorZ = pc->GetPosition().z;  // 0.18.64: she may be somewhere else than where the waters broke
+			}
 			g.phase = 2;
 			g.t = 0;
 			P3 at, out;
@@ -7570,6 +7895,11 @@ namespace
 			g.baby = Make("newborn_" + g.kind);
 			if (!g.baby) g.baby = Make("newborn_human");
 			Place(g.baby.get(), g.babyPos, g.babyRot, 1.0f);
+			{
+				const P3 hp = pc->GetPosition();
+				Log("birth: newborn model {} ({}), at {:.0f},{:.0f},{:.0f}, her feet {:.0f},{:.0f},{:.0f} ({:.0f} away)", g.baby ? "made" : "NOT made", "newborn_" + g.kind,
+					g.babyPos.x, g.babyPos.y, g.babyPos.z, hp.x, hp.y, hp.z, (g.babyPos - hp).Length());
+			}
 			// the cord: from inside her to the child's navel, about 50 cm
 			const P3 nav = g.babyPos + g.babyRot * Navel(g.kind);
 			g.cord = Rope{};
@@ -10750,8 +11080,11 @@ namespace
 			}
 		}
 		if (any) {
-			RefreshRaceLists();  // the next birth must not land on the same copy
+			if (BirthPrep::Armed()) BirthPrep::Apply();  // 0.18.64: twins: the next child must get the next copy, in every list
+			else RefreshRaceLists();  // the next birth must not land on the same copy
 		}
+		BirthPrep::Tick();
+		if (tick % 5 == 0) ChildNames::Tick();
 		for (int i = 0; i < static_cast<int>(g_slots.size()); ++i) {
 			if (g_slots[i].state == State::kBorn) {
 				ReadParents(i);
@@ -12366,6 +12699,15 @@ namespace
 		RE::BSEventNotifyControl ProcessEvent(const SKSE::ModCallbackEvent* a_ev, RE::BSTEventSource<SKSE::ModCallbackEvent>*) override
 		{
 			if (!a_ev) {
+				return RE::BSEventNotifyControl::kContinue;
+			}
+			// 0.18.64: Beeing Female commits a birth ("dhlp-Suspend") before it places the child, and ends it with "dhlp-Resume"
+			if (a_ev->eventName == "dhlp-Suspend") {
+				SKSE::GetTaskInterface()->AddTask([] { BirthPrep::Arm("Beeing Female birth start"); });
+				return RE::BSEventNotifyControl::kContinue;
+			}
+			if (a_ev->eventName == "dhlp-Resume") {
+				SKSE::GetTaskInterface()->AddTask([] { Later(30.0f, [] { if (BirthPrep::g_state.load() != 7) BirthPrep::Disarm("Beeing Female birth end"); }); });
 				return RE::BSEventNotifyControl::kContinue;
 			}
 			// 0.18: the player's own thread (0) feeds 体の記録, and its end arms the control check
@@ -18551,7 +18893,7 @@ namespace
 		}
 		bool Active() { return g_phase != 0; }
 		bool LoopNow() { return g_loop; }
-		void Probe()
+		void ProbeTry(int a_try)
 		{
 			g_have = 0;
 			auto ask = [](const char* a_id, std::uint32_t a_bit) {
@@ -18563,8 +18905,12 @@ namespace
 				ask(kSets[i].idle, 1u << i);
 			}
 			ask(kTable, 1u << 8);
-			Later(5.0f, [] { Log("spank flow: scenes available {:03X}", g_have.load()); });
+			Later(5.0f, [a_try] {
+				Log("spank flow: scenes available {:03X} (try {})", g_have.load(), a_try + 1);
+				if (g_have.load() == 0 && a_try < 8) Later(20.0f, [a_try] { ProbeTry(a_try + 1); });  // 0.18.64: OStim's scene list may not be ready yet
+			});
 		}
+		void Probe() { ProbeTry(0); }
 		RE::Actor* Him() { return g_him ? RE::TESForm::LookupByID<RE::Actor>(g_him) : nullptr; }
 		void Warp(const std::string& a_scene) { CallStatic("OThread", "WarpTo", nullptr, static_cast<std::int32_t>(0), a_scene, false); }
 		// one slap that the scene just showed
@@ -18689,6 +19035,7 @@ namespace
 		}
 		void ThreadStart()
 		{
+			if (g_have.load() == 0) ProbeTry(8);  // 0.18.64: once more, now that OStim is surely up
 			g_thread = true;
 			if (g_phase != 0) return;  // started by Begin itself
 			Later(4.0f, [] {
