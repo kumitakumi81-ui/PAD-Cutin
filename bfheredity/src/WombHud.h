@@ -21,6 +21,15 @@ namespace Womb
 		float       fhuVag = -1.0f;   // 0.18.10: Fill Her Up - how much is in her (front / back), -1 = no Fill Her Up
 		float       fhuAn = -1.0f;
 		float       fhuMax = 6.0f;
+		// 0.18.68: whose seed is in her, by how much, and how each man's looks (up to four men)
+		struct Seed
+		{
+			std::string name;
+			int         r = 255, g = 255, b = 255;
+			float       wiggle = 9.0f, tail = 10.0f, head = 2.4f, glow = 0.0f, speed = 1.0f, share = 0.0f;
+		};
+		Seed seeds[4];
+		int  seedN = 0;
 	};
 	// 0.18.10: Fill Her Up amount in words
 	inline const char* FhuWord(float a_amount, float a_max)
@@ -171,11 +180,11 @@ namespace Womb
 	{
 		switch (st) {
 		case 0:
-			return sperm ? "奥に、誰かの熱がまだ残っている" : "胎の奥で、小さな卵が育っている";
+			return sperm ? "注がれた熱が、奥へ奥へと這い上がっていく……" : "胎の奥で、小さな卵が育っている";
 		case 1:
-			return sperm ? "卵が、待っていた熱に囲まれていく……" : (arousal > 60 ? "下腹部が熱を帯びて、疼いている" : "卵が降りてきた。いちばん孕みやすい時");
+			return sperm ? "熟れた卵に、男たちの精が群がっていく……" : (arousal > 60 ? "下腹部が熱を帯びて、疼いている" : "卵が降りてきた。いちばん孕みやすい時");
 		case 2:
-			return sperm ? "まだ誰かの熱が、奥で卵を探している" : "胎は静かに、次の時を待っている";
+			return sperm ? "まだ誰かの熱い精が、奥で卵を探している" : "胎は静かに、次の時を待っている";
 		case 3:
 			return "胎がそっと、内側を清めている";
 		case 4:
@@ -256,33 +265,72 @@ namespace Womb
 		}
 	}
 
-	// seed swimming in from the rim toward the egg, each in its donor's colours
+	// seed swimming in from the rim toward the egg (0.18.68: a real shape - a pearly head with its cap, a short neck and a
+	// long tail the wave runs down - each man's seed faintly in his colours, in the share he has in her)
 	inline void DrawSperm(void* dl, const Data& d, KKMenu::ImVec2 c, float rOut, float rIn, float s, float t)
 	{
-		const int n = std::min(16, 5 + d.sperm * 3);
+		const int n = std::min(28, 8 + d.sperm * 4);
+		static const Data::Seed kNone{};
 		for (int i = 0; i < n; ++i) {
-			const Look& L = LookOf(d.donorN ? d.donors[i % d.donorN] : kHuman);
+			const Data::Seed* S = &kNone;
+			if (d.seedN > 0) {
+				float pick = std::fmod(i * 0.6180339f + 0.13f, 1.0f), acc = 0.0f;
+				S = &d.seeds[d.seedN - 1];
+				for (int k = 0; k < d.seedN; ++k) {
+					acc += d.seeds[k].share;
+					if (pick <= acc) { S = &d.seeds[k]; break; }
+				}
+			}
 			const float a0 = i * 2.39996f;
-			const float ph = std::fmod(t * 0.16f + i * 0.137f, 1.0f);
+			const float ph = std::fmod(t * 0.16f * S->speed + i * 0.137f, 1.0f);
 			const float dist = rIn + (rOut - rIn) * (1.0f - ph);
 			const float a = a0 + 0.35f * std::sin(t * 1.3f + i) * (1.0f - ph);
-			const float dx = -std::cos(a), dy = -std::sin(a);  // heading inward
+			const float ux = -std::cos(a), uy = -std::sin(a);  // heading inward
+			const float vx = -uy, vy = ux;
 			const float fade = std::sin(3.14159f * ph);
+			const int   pr = static_cast<int>(255 * 0.62f + S->r * 0.38f), pg = static_cast<int>(255 * 0.62f + S->g * 0.38f), pb = static_cast<int>(255 * 0.62f + S->b * 0.38f);
 			const auto  head = V(c.x + std::cos(a) * dist, c.y + std::sin(a) * dist);
-			const int   seg = 6;
-			KKMenu::ImVec2 prev = head;
+			const float hl = 3.4f * s * (0.85f + 0.06f * S->head), hw = 2.3f * s * (0.85f + 0.06f * S->head);
+			// tail: the wave runs from the neck to the tip, growing as it goes
+			const float L = 24.0f * s * (S->tail / 10.0f);
+			const int   seg = 14;
+			KKMenu::ImVec2 prev = V(head.x - ux * hl, head.y - uy * hl);
 			for (int j = 1; j <= seg; ++j) {
 				const float k = static_cast<float>(j) / seg;
-				const float w = std::sin(t * L.wiggle + i * 2.1f + k * 5.0f) * 3.2f * s * k;
-				const auto  p = V(head.x - dx * L.tail * s * k * 1.3f - dy * w, head.y - dy * L.tail * s * k * 1.3f + dx * w);
-				KKMenu::AddLine(dl, prev, p, Col(L.r, L.g, L.b, 0.55f * fade * (1.0f - k * 0.5f)), (1.4f - 0.6f * k) * s);
+				const float w = std::sin(t * S->wiggle * 0.8f + i * 1.7f - k * 9.0f) * (0.5f + 4.5f * k) * s;
+				const auto  p = V(head.x - ux * (hl + L * k) + vx * w, head.y - uy * (hl + L * k) + vy * w);
+				KKMenu::AddLine(dl, prev, p, Col(pr, pg, pb, (0.55f - 0.4f * k) * fade), (j <= 2 ? 1.9f : 1.5f - 1.1f * k) * s);
 				prev = p;
 			}
-			if (L.glow > 0) {
-				KKMenu::AddCircleFilled(dl, head, L.head * 2.6f * s, Col(L.r, L.g, L.b, L.glow * 0.5f * fade), 10);
+			// his colour, faintly around the head
+			KKMenu::AddCircleFilled(dl, head, hl * 1.9f, Col(S->r, S->g, S->b, (0.16f + S->glow * 0.4f) * fade), 12);
+			// the head: an ellipse along the heading, its cap brighter, a glint
+			KKMenu::ImVec2 el[12];
+			for (int k = 0; k < 12; ++k) {
+				const float q = 6.28318f * k / 12.0f, ex = std::cos(q) * hl, ey = std::sin(q) * hw;
+				el[k] = V(head.x + ux * ex + vx * ey, head.y + uy * ex + vy * ey);
 			}
-			KKMenu::AddCircleFilled(dl, head, L.head * s, Col(L.r, L.g, L.b, 0.95f * fade), 10);
+			KKMenu::AddConvexPolyFilled(dl, el, 12, Col(pr, pg, pb, 0.92f * fade));
+			KKMenu::ImVec2 cap[7];
+			for (int k = 0; k < 7; ++k) {
+				const float q = -1.5f + 3.0f * k / 6.0f, ex = hl * 0.35f + std::cos(q) * hl * 0.55f, ey = std::sin(q) * hw * 0.8f;
+				cap[k] = V(head.x + ux * ex + vx * ey, head.y + uy * ex + vy * ey);
+			}
+			KKMenu::AddConvexPolyFilled(dl, cap, 7, Col(255, 255, 255, 0.5f * fade));
+			KKMenu::AddCircleFilled(dl, V(head.x - ux * hl * 0.15f - vx * hw * 0.35f, head.y - uy * hl * 0.15f - vy * hw * 0.35f), hw * 0.3f, Col(255, 255, 255, 0.6f * fade), 6);
 		}
+	}
+	// up to n UTF-8 characters
+	inline std::string Cut(const std::string& a, int n)
+	{
+		std::size_t i = 0;
+		int         k = 0;
+		while (i < a.size() && k < n) {
+			const unsigned char c = static_cast<unsigned char>(a[i]);
+			i += c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+			++k;
+		}
+		return a.substr(0, std::min(i, a.size()));
 	}
 
 	inline void Draw(void* dl, KKMenu::ImVec2 vp, float dt, float t)
@@ -337,6 +385,13 @@ namespace Womb
 			}
 			if (!orbOk) {
 				orbOk = Orb::Draw(dl, orbName, c.x, c.y, orbD, t, d.state == 8 || d.state == 2 ? 0.75f : 1.0f, true, preg ? Tint(d.fatherLook) : 0xFFFFFFu);
+			}
+		}
+		if (t - s_flashT < 2.5f) {  // 0.18.68: as it takes, the edges of her sight pulse warm and pink
+			const float age = t - s_flashT, k = (1.0f - age / 2.5f) * (0.6f + 0.4f * std::sin(age * 7.5f));
+			for (int i = 1; i <= 6; ++i) {
+				const float m = 18.0f * s * i;
+				KKMenu::AddRect(dl, V(m * 0.5f, m * 0.5f), V(vp.x - m * 0.5f, vp.y - m * 0.5f), Col(255, 80, 150, 0.06f * k), m);
 			}
 		}
 		if (orbOk) {
@@ -453,15 +508,27 @@ namespace Womb
 		KKMenu::AddText(dl, 22.0f * s, V(tx, y0 + 18.0f * s), Col(255, 190, 220, 0.95f), Name(d.state));
 		std::snprintf(buf, sizeof(buf), "%d日目", static_cast<int>(d.daysIn) + 1);
 		KKMenu::AddText(dl, 15.0f * s, V(tx, y0 + 46.0f * s), Col(255, 230, 240, 0.7f), buf);
-		if (preg && !d.father.empty()) {
+		if (preg && !d.father.empty() && d.state == 4 && d.daysIn < 1.0f) {  // 0.18.68: the first day
+			KKMenu::AddText(dl, 14.0f * s, V(tx, y0 + 76.0f * s), Col(255, 210, 225, 0.9f), "卵を貫いたのは");
+			KKMenu::AddText(dl, 17.0f * s, V(tx, y0 + 96.0f * s), Col(255, 240, 200, 0.95f), d.father.c_str());
+			KKMenu::AddText(dl, 14.0f * s, V(tx, y0 + 120.0f * s), Col(255, 210, 225, 0.9f), "の熱い種");
+		} else if (preg && !d.father.empty()) {
 			KKMenu::AddText(dl, 14.0f * s, V(tx, y0 + 76.0f * s), Col(255, 210, 225, 0.9f), "宿しているのは");
 			KKMenu::AddText(dl, 17.0f * s, V(tx, y0 + 96.0f * s), Col(255, 240, 200, 0.95f), d.father.c_str());
 			std::snprintf(buf, sizeof(buf), "の子%s", d.unborn > 1 ? "（ふたり以上）" : "");
 			KKMenu::AddText(dl, 14.0f * s, V(tx, y0 + 120.0f * s), Col(255, 210, 225, 0.9f), buf);
 		} else if (d.sperm > 0 && d.state < 4) {
-			std::snprintf(buf, sizeof(buf), "胎内の精：%d人分", d.sperm);
-			KKMenu::AddText(dl, 14.0f * s, V(tx, y0 + 76.0f * s), Col(255, 240, 240, 0.85f), buf);
-			if (!d.donor.empty()) {
+			KKMenu::AddText(dl, 13.0f * s, V(tx, y0 + 72.0f * s), Col(255, 200, 225, 0.9f), "奥で蠢く精");
+			if (d.seedN > 0) {  // 0.18.68: each man, his colour and his share
+				for (int k = 0; k < std::min(3, d.seedN); ++k) {
+					const auto& S = d.seeds[k];
+					const float ly = y0 + (92.0f + 17.0f * k) * s;
+					KKMenu::AddCircleFilled(dl, V(tx + 5.0f * s, ly + 8.0f * s), 4.5f * s, Col(S.r, S.g, S.b, 0.95f), 10);
+					KKMenu::AddText(dl, 11.0f * s, V(tx + 13.0f * s, ly + 1.0f * s), Col(255, 235, 240, 0.9f), Cut(S.name, 6).c_str());
+					std::snprintf(buf, sizeof(buf), "%d%%", static_cast<int>(S.share * 100.0f + 0.5f));
+					KKMenu::AddText(dl, 12.0f * s, V(x0 + w - 36.0f * s, ly), Col(S.r, S.g, S.b, 0.95f), buf);
+				}
+			} else if (!d.donor.empty()) {
 				KKMenu::AddText(dl, 14.0f * s, V(tx, y0 + 96.0f * s), Col(255, 220, 200, 0.75f), d.donor.c_str());
 			}
 		}

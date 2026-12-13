@@ -1165,7 +1165,7 @@ namespace
 	void Later(float a_seconds, std::function<void()> a_fn);
 	namespace Babies { int Count(); std::vector<RE::FormID> Fathers(); }  // 0.18.65: babies she carries (Beeing Female baby items)
 	void PromptBaby(int a_idx);
-	namespace Tell { void Birth(RE::FormID a_father, const std::string& a_name, int a_sex); void Named(RE::FormID a_father, const std::string& a_name); void Grew(RE::FormID a_father, const std::string& a_name); }
+	namespace Tell { void Birth(RE::FormID a_father, const std::string& a_name, int a_sex); void Named(RE::FormID a_father, const std::string& a_name); void Grew(RE::FormID a_father, const std::string& a_name); void Died(RE::FormID a_father, const std::string& a_name); }
 
 	// 0.18.64: Beeing Female NG rewrites its add-on lists when the game loads (RefreshAddOn), and looks at a parent's own
 	// list before the race's. Right before a birth (BF's "dhlp-Suspend" ModEvent, sent when the birth is committed and
@@ -1770,6 +1770,11 @@ namespace
 			const auto him = Him(a_father);
 			Event(him.empty() ? Her() + "は、わが子を" + a_name + "と名付けた。" : Her() + "は、" + him + "との子を" + a_name + "と名付けた。", a_father);
 		}
+		void Died(RE::FormID a_father, const std::string& a_name)  // 0.18.68
+		{
+			const auto him = Him(a_father);
+			Event((him.empty() ? Her() + "の子、" : Her() + "と" + him + "の子、") + a_name + "が亡くなった。" + (him.empty() ? std::string() : him + "は、この子の父親だった。"), a_father);
+		}
 		void Grew(RE::FormID a_father, const std::string& a_name)
 		{
 			const auto him = Him(a_father);
@@ -1868,6 +1873,70 @@ namespace
 	// 0.18.66: her children can travel with her as ordinary followers (Skyrim's own follower system, DialogueFollower):
 	// the usual follower talk (trade, wait, part ways) works for them. While following they are brave enough to fight,
 	// and what they took from their father shows in how they fight (once per child).
+	// 0.18.68: when one of her children dies: the day is kept on the child (StorageUtil, in the save), the book shows it,
+	// and SkyrimNet is told (with the father), so that the people in it remember
+	float GameDays();
+	namespace KidDeath
+	{
+		std::unordered_map<RE::FormID, float> g_day;  // child -> the day it died (main thread)
+		std::unordered_set<RE::FormID>        g_asked;
+		float DayOf(RE::FormID a_kid)
+		{
+			auto it = g_day.find(a_kid);
+			return it == g_day.end() ? -1.0f : it->second;
+		}
+		void Tick()
+		{
+			for (auto& sl : g_slots) {
+				if (sl.state != State::kApplied || !sl.actor || g_day.count(sl.actor) || g_asked.count(sl.actor)) continue;
+				auto a = RE::TESForm::LookupByID<RE::Actor>(sl.actor);
+				if (!a || !a->IsDead()) continue;
+				g_asked.insert(sl.actor);
+				const RE::FormID id = sl.actor, dad = sl.father;
+				CallStatic("StorageUtil", "GetFloatValue",
+					[id, dad](const RE::BSScript::Variable& v) {
+						float day = v.IsFloat() ? v.GetFloat() : 0.0f;
+						auto a = RE::TESForm::LookupByID<RE::Actor>(id);
+						if (day <= 0.0f) {  // it has just happened
+							day = GameDays();
+							if (a) CallStatic("StorageUtil", "SetFloatValue", nullptr, static_cast<RE::TESForm*>(a), std::string("BFH.DiedDay"), day);
+							const std::string name = a ? ChildNames::FirstOf(a->GetDisplayFullName() ? a->GetDisplayFullName() : "", dad) : std::string();
+							Tell::Died(dad, name);
+							Log("child {:08X} died (day {:.1f})", id, day);
+						}
+						g_day[id] = day;
+					},
+					static_cast<RE::TESForm*>(a), std::string("BFH.DiedDay"), 0.0f);
+			}
+		}
+	}
+
+	// 0.18.68: a small list (UIExtensions) - the answer (index, -1 if none) on the main thread
+	void ListMenu(std::vector<std::string> a_items, std::function<void(int)> a_done)
+	{
+		if (g_prompting.exchange(true)) return;
+		g_promptTick = g_tick;
+		const std::uint64_t mine = g_promptTick;
+		const std::string menu = "UIListMenu";
+		CallStatic("UIExtensions", "InitMenu", [a_items, a_done, menu](const RE::BSScript::Variable&) {
+			for (int i = 0; i < static_cast<int>(a_items.size()); ++i) {
+				CallStatic("UIExtensions", "SetMenuPropertyIndexString", nullptr, std::string(menu), std::string("entryName"), static_cast<std::int32_t>(i), std::string(a_items[i]));
+				CallStatic("UIExtensions", "SetMenuPropertyIndexInt", nullptr, std::string(menu), std::string("entryId"), static_cast<std::int32_t>(i), static_cast<std::int32_t>(i));
+				CallStatic("UIExtensions", "SetMenuPropertyIndexInt", nullptr, std::string(menu), std::string("entryParent"), static_cast<std::int32_t>(i), static_cast<std::int32_t>(-1));
+				CallStatic("UIExtensions", "SetMenuPropertyIndexInt", nullptr, std::string(menu), std::string("entryCallback"), static_cast<std::int32_t>(i), static_cast<std::int32_t>(-1));
+			}
+			CallStatic("UIExtensions", "SetMenuPropertyInt", [a_done, menu](const RE::BSScript::Variable&) {
+				CallStatic("UIExtensions", "OpenMenu", [a_done, menu](const RE::BSScript::Variable&) {
+					CallStatic("UIExtensions", "GetMenuResultInt", [a_done](const RE::BSScript::Variable& r) {
+						g_prompting = false;
+						a_done(r.IsInt() ? r.GetSInt() : -1);
+					}, std::string(menu));
+				}, std::string(menu), static_cast<RE::TESForm*>(nullptr), static_cast<RE::TESForm*>(nullptr));
+			}, std::string(menu), std::string("totalEntries"), static_cast<std::int32_t>(a_items.size()));
+		}, std::string(menu));
+		Later(60.0f, [mine] { if (g_prompting && g_promptTick == mine) g_prompting = false; });
+	}
+
 	namespace Chron { std::uint8_t RollTrait(RE::FormID a_kid, RE::FormID a_father); }
 	namespace KidParty
 	{
@@ -2039,6 +2108,18 @@ namespace
 					[id](const RE::BSScript::Variable& v2) {
 						if (AsForm(v2)) {
 							PromptName(id);
+							return;
+						}
+						// 0.18.68: a grown man, on her fertile days: she may tell him
+						auto a = RE::TESForm::LookupByID<RE::Actor>(id);
+						auto npc = a ? a->GetActorBase() : nullptr;
+						int st = -1;
+						{
+							std::scoped_lock l(Womb::g_lock);
+							st = Womb::g_data.state;
+						}
+						if (a && npc && !a->IsChild() && !a->IsPlayerRef() && npc->GetSex() == RE::SEX::kMale && st == 1) {
+							ListMenu({ "今日は危ない日だと打ち明ける", "やめる" }, [id](int pick) { if (pick == 0) Intim::Confess(id); });
 						}
 					},
 					RE::TESForm::LookupByID<RE::Actor>(id), std::string("FW.Child.Father"), static_cast<RE::TESForm*>(nullptr));
@@ -2051,6 +2132,7 @@ namespace
 	namespace Birth { void Born(); void Tick(); bool Active(); }
 	namespace SpankFlow { bool Begin(RE::FormID a_him, bool a_startThread, const char* a_sex, bool a_punish); void OnScene(const std::string& a_scene, bool a_metaSpank); void ThreadStart(); void ThreadEnd(); bool Active(); bool LoopNow(); void Probe(); }
 	namespace Night { void Start(); void Man(RE::FormID a_id); void Act(std::uint32_t a_bits); void Inside(RE::FormID a_who); void Climax(); void Raw(); void End(); void Conceived(RE::FormID a_man); void Reset(); void Write(SKSE::SerializationInterface* a_ser); void Read(SKSE::SerializationInterface* a_ser, std::uint32_t a_len); }
+	namespace Intim { void Tick(); void Confess(RE::FormID a_man); }
 	namespace Kin { void OnConceive(RE::FormID a_father); void Open(); void Tick(); void Reset(); void Write(SKSE::SerializationInterface* a_ser); void Read(SKSE::SerializationInterface* a_ser, std::uint32_t a_len); }
 
 	void BodyToggle();
@@ -7474,7 +7556,7 @@ namespace
 		} else if (a_st == 4 && a_last <= 3) {
 			Womb::g_flashReq = true;
 			Womb::Pop("孕", "！！", pink);
-			FatherName([pink](std::string n) { Womb::Push("受精しました", n.empty() ? "胎の奥で、ふたつがひとつになった" : n + "の子を、宿した", pink); });
+			FatherName([pink](std::string n) { Womb::Push("孕　ん　だ", n.empty() ? "― 胎の奥で、ひとつに結ばれた ―" : "― " + n + "の種が、胎の奥で実を結んだ ―", pink); });  // 0.18.68
 		} else if (a_st == 3) {
 			Womb::Push("月のものが来た", "今回は、授からなかった", red);
 		} else if (a_st == 5) {
@@ -7523,6 +7605,82 @@ namespace
 		}
 		return Womb::kHuman;
 	}
+	// 0.18.68: how a man's seed looks in the womb HUD - by his race, then by himself (stronger men swim harder)
+	Womb::Data::Seed SeedLook(RE::Actor* a)
+	{
+		Womb::Data::Seed sd;
+		if (!a) return sd;
+		const auto& lk = Womb::LookOf(RaceLook(a));
+		sd.r = lk.r, sd.g = lk.g, sd.b = lk.b, sd.wiggle = lk.wiggle, sd.tail = lk.tail, sd.head = lk.head, sd.glow = lk.glow;
+		const RE::FormID rid = a->GetRace() ? (a->GetRace()->GetFormID() & 0xFFFFFF) : 0;
+		auto set = [&](int r, int g, int b, float speed, float head, float wig, float glow) { sd.r = r, sd.g = g, sd.b = b, sd.speed = speed, sd.head = head, sd.wiggle = wig, sd.glow = glow; };
+		switch (rid) {
+		case 0x013746: case 0x088794: set(165, 205, 255, 1.0f, 2.6f, 8.5f, 0.10f); break;   // ノルド: pale blue, many, long-lived
+		case 0x013748: case 0x088846: set(240, 175, 80, 1.4f, 2.3f, 10.0f, 0.15f); break;   // レッドガード: amber, fast and straight
+		case 0x013744: case 0x088844: set(240, 238, 230, 1.05f, 2.4f, 9.0f, 0.05f); break;  // インペリアル
+		case 0x013741: case 0x08883C: set(205, 185, 255, 1.0f, 2.3f, 9.0f, 0.35f); break;   // ブレトン: a faint magic
+		case 0x013743: case 0x088840: set(255, 225, 150, 1.1f, 2.2f, 8.0f, 0.40f); break;   // アルトマー: gold, few but strong
+		case 0x013749: case 0x088884: set(185, 225, 130, 1.25f, 2.1f, 11.0f, 0.15f); break; // ボズマー
+		case 0x013742: case 0x08883D: set(230, 115, 100, 1.05f, 2.5f, 9.0f, 0.25f); break;  // ダンマー: ash red, stubborn
+		case 0x013747: case 0x0A82B9: set(110, 225, 140, 0.8f, 3.6f, 12.0f, 0.20f); break;  // オーク: big, pushes through
+		case 0x013745: case 0x088845: set(255, 180, 90, 1.15f, 2.4f, 13.0f, 0.15f); break;  // カジート: a lashing tail
+		case 0x013740: case 0x08883A: set(90, 225, 205, 1.0f, 2.2f, 7.0f, 0.20f); break;    // アルゴニアン
+		default: break;
+		}
+		if (auto av = a->AsActorValueOwner()) {  // the man himself: his strength in his seed
+			const float lvl = static_cast<float>(a->GetLevel());
+			sd.speed *= std::clamp(0.9f + lvl / 200.0f, 0.9f, 1.25f);
+			if (av->GetActorValue(RE::ActorValue::kMagicka) > av->GetActorValue(RE::ActorValue::kStamina) * 1.3f) sd.glow = std::min(0.6f, sd.glow + 0.2f);
+			else if (av->GetActorValue(RE::ActorValue::kStamina) > av->GetActorValue(RE::ActorValue::kMagicka) * 1.3f) sd.head *= 1.1f;
+		}
+		sd.name = a->GetDisplayFullName() ? a->GetDisplayFullName() : "";
+		return sd;
+	}
+	// 0.18.68: whose seed is in her and how much of it (Beeing Female's FW.SpermName / FW.SpermAmount), for the HUD
+	void ReadSeeds(int a_n)
+	{
+		auto pc = static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton());
+		const int n = std::min(a_n, 10);
+		if (n <= 0) {
+			std::scoped_lock l(Womb::g_lock);
+			Womb::g_data.seedN = 0;
+			return;
+		}
+		auto got = std::make_shared<std::vector<std::pair<RE::FormID, float>>>(n);
+		auto left = std::make_shared<int>(n * 2);
+		auto done = [got] {
+			std::vector<std::pair<RE::FormID, float>> sum;
+			float total = 0.0f;
+			for (auto& [id, amt] : *got) {
+				if (!id) continue;
+				const float v = std::max(0.05f, amt);
+				total += v;
+				auto it = std::find_if(sum.begin(), sum.end(), [&](auto& x) { return x.first == id; });
+				if (it == sum.end()) sum.push_back({ id, v });
+				else it->second += v;
+			}
+			std::sort(sum.begin(), sum.end(), [](auto& x, auto& y) { return x.second > y.second; });
+			Womb::Data::Seed seeds[4];
+			int k = 0;
+			for (; k < static_cast<int>(sum.size()) && k < 4; ++k) {
+				seeds[k] = SeedLook(RE::TESForm::LookupByID<RE::Actor>(sum[k].first));
+				seeds[k].share = total > 0.0f ? sum[k].second / total : 0.0f;
+			}
+			std::scoped_lock l(Womb::g_lock);
+			for (int i = 0; i < 4; ++i) Womb::g_data.seeds[i] = seeds[i];
+			Womb::g_data.seedN = k;
+		};
+		for (int i = 0; i < n; ++i) {
+			CallStatic("StorageUtil", "FormListGet", [got, left, done, i](const RE::BSScript::Variable& f) {
+				(*got)[i].first = AsForm(f) ? AsForm(f)->GetFormID() : 0;
+				if (--*left == 0) done();
+			}, pc, std::string("FW.SpermName"), static_cast<std::int32_t>(i));
+			CallStatic("StorageUtil", "FloatListGet", [got, left, done, i](const RE::BSScript::Variable& v) {
+				(*got)[i].second = v.IsFloat() ? v.GetFloat() : 1.0f;
+				if (--*left == 0) done();
+			}, pc, std::string("FW.SpermAmount"), static_cast<std::int32_t>(i));
+		}
+	}
 	void UpdateWomb()
 	{
 		auto pc = static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton());
@@ -7544,6 +7702,7 @@ namespace
 					Womb::g_data.sperm = n;
 				}
 				const int was = std::exchange(g_lastSperm, n);
+				ReadSeeds(n);  // 0.18.68
 				if (n <= 0) {
 					return;
 				}
@@ -11667,6 +11826,8 @@ namespace
 		if (tick % 10 == 7) KidReveal::Rescue();
 		if (tick % 5 == 0) ChildNames::Tick();
 		if (tick % 5 == 2) KidParty::Tick();
+		if (tick % 5 == 3) KidDeath::Tick();
+		Intim::Tick();
 		for (int i = 0; i < static_cast<int>(g_slots.size()); ++i) {
 			if (g_slots[i].state == State::kBorn) {
 				ReadParents(i);
@@ -15424,6 +15585,93 @@ namespace
 
 	// 0.18.57: 閨の日誌 - every night she spends with a man, written down: when, where, with whom, what they did and how far it
 	// went (no pictures: grabbing the screen mid-scene is too risky). The 受精 cut-in when a night takes. Co-save 'KNIT'.
+	// 0.18.68: while she lies with a man, SkyrimNet is given only what HE can know: what he sees and feels of her, what he
+	// remembers of himself with her, and what she has told him. Nothing of what is inside her (that is the HUD's alone).
+	namespace Intim
+	{
+		RE::FormID    g_man = 0;
+		bool          g_on = false, g_trace = false, g_toldHim = false;
+		float         g_next = 0.0f;
+		std::string Hex(RE::FormID a_id) { return std::format("{:08X}", a_id); }
+		std::string Body()
+		{
+			Womb::Data d;
+			{
+				std::scoped_lock l(Womb::g_lock);
+				d = Womb::g_data;
+			}
+			std::vector<std::string> v;
+			const float ar = d.arousal + (d.state == 1 ? 15.0f : 0.0f);  // around her fertile days she runs hotter (he only feels the heat)
+			v.push_back(ar > 85 ? "全身が火照り、肌が汗ばんで熱い。息が乱れ、声を抑えきれていない" : ar > 60 ? "頬が上気して、息が荒い。肌がしっとりと熱を帯びている" : ar > 30 ? "頬がほんのり赤い" : "まだ落ち着いた様子");
+			if (d.state >= 5 && d.state <= 7) v.push_back(d.state == 5 ? "お腹が少しふっくらと膨らんでいる" : d.state == 6 ? "お腹が丸く大きく張っている" : "お腹がはち切れそうに大きい");
+			if (Lact::On()) v.push_back(Lact::Full() >= 0.6f ? "胸が張りつめ、乳首から母乳がにじんでいる" : "胸が張っている");
+			if (g_trace) v.push_back("脚のあいだに、ほかの男の名残が見える");
+			return std::string("彼女の様子：") + [&] { std::string o; for (auto& x : v) o += (o.empty() ? "" : "。") + x; return o; }() + "。";
+		}
+		std::string Memory(RE::FormID a_man)
+		{
+			auto c = Chron::C(a_man, false);
+			const int scenes = c ? c->scenes : 0, inside = c ? c->inside : 0;
+			float last = -1.0f;
+			for (auto& e : Chron::g_ev) if (e.man == a_man && e.day > last) last = e.day;
+			std::string o = "彼自身の記憶：";
+			o += scenes <= 1 ? "彼女を抱くのは、これが初めて" : std::format("これまで彼女を{}度抱いた", scenes - 1);
+			if (inside > 0) o += "。前にも彼女の奥に注いだことがある";
+			if (last > 0.0f && scenes > 1) {
+				const int days = static_cast<int>(GameDays() - last);
+				o += days <= 0 ? "。前に抱いたのは今日" : std::format("。前に抱いたのは{}日前", days);
+			}
+			if (g_toldHim) o += "。今日は孕みやすい日だと、彼女から打ち明けられている";
+			return o + "。";
+		}
+		void Send()
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			auto him = g_man ? RE::TESForm::LookupByID<RE::Actor>(g_man) : nullptr;
+			if (!pc || !him) return;
+			const std::string text = Body() + Memory(g_man) + "（子どものことは話題にしない）";
+			CallStatic("SkyrimNetApi", "RegisterShortLivedEvent", nullptr, std::string("bfh_intim_" + Hex(g_man)), std::string("bfh_intimacy"),
+				std::string("彼女と肌を重ねている"), std::string(text), static_cast<std::int32_t>(30000), static_cast<RE::Actor*>(him), static_cast<RE::Actor*>(pc));
+		}
+		void Start()
+		{
+			g_on = true, g_man = 0, g_toldHim = false, g_next = 0.0f;
+			std::scoped_lock l(Womb::g_lock);
+			g_trace = Womb::g_data.fhuVag > 0.3f;  // something of another man is already there to be seen
+		}
+		void Man(RE::FormID a_id)
+		{
+			if (!g_on || g_man) return;
+			g_man = a_id;
+			Send();
+			g_next = RealSeconds() + 20.0f;
+		}
+		void Inside(RE::FormID a_who)
+		{
+			if (!g_on || !a_who || a_who != g_man) return;
+			g_trace = false;  // what is there now is his
+			Tell::Event(Tell::Him(a_who) + "は、" + Tell::Her() + "の奥に注いだ。", a_who);
+		}
+		void End() { g_on = false, g_man = 0; }
+		void Tick()
+		{
+			if (g_on && g_man && RealSeconds() >= g_next) {
+				Send();
+				g_next = RealSeconds() + 20.0f;
+			}
+		}
+		// she tells him (only on her fertile days)
+		void Confess(RE::FormID a_man)
+		{
+			auto him = RE::TESForm::LookupByID<RE::Actor>(a_man);
+			if (!him) return;
+			Notify("……今日は、危ない日なの");
+			Tell::Event(Tell::Her() + "は" + Tell::Him(a_man) + "に、今日は自分が孕みやすい日だと打ち明けた。", a_man);
+			if (g_on && g_man == a_man) g_toldHim = true, Send();
+			Log("intim: she told {:08X} it is her fertile day", a_man);
+		}
+	}
+
 	namespace Night
 	{
 		enum Fl : std::uint8_t { kRawF = 1, kConcF = 2, kDefeatF = 4, kKeptF = 8, kBeltF = 16, kDangerF = 32 };
@@ -15473,11 +15721,13 @@ namespace
 			g_spank0 = Body::g_rec.spanked;
 			g_t0 = RealSeconds();
 			g_on = true;
+			Intim::Start();  // 0.18.68
 		}
 		void Man(RE::FormID a_id)
 		{
 			if (!g_on || g_cur.man) return;
 			g_cur.man = a_id;
+			Intim::Man(a_id);
 			if (Arena::IsNightHim(a_id)) g_cur.flags |= kDefeatF;
 			if (Kept::IsHim(a_id)) g_cur.flags |= kKeptF;
 		}
@@ -15490,6 +15740,7 @@ namespace
 		void Inside(RE::FormID a_who)
 		{
 			if (!g_on || (g_cur.man && a_who != g_cur.man)) return;
+			Intim::Inside(a_who);
 			if (g_cur.inside < 250) ++g_cur.inside;
 		}
 		void Climax()
@@ -15500,6 +15751,7 @@ namespace
 		void Raw() { if (g_on) g_cur.flags |= kRawF; }
 		void End()
 		{
+			Intim::End();  // 0.18.68
 			if (!g_on) return;
 			g_on = false;
 			if (std::exchange(g_cutPending, false)) Later(2.5f, [] { g_cutAt = RealSeconds(); });
@@ -15676,6 +15928,7 @@ namespace
 			std::string name;
 			bool        girl = false;
 			bool        baby = false;  // 0.18.65: still a baby in her arms (a Beeing Female baby item)
+			std::string died;          // 0.18.68: the day it died, if it did
 			int         order = 0;
 			RE::FormID  actor = 0;
 			std::uint8_t trait = 0, how = 0;  // 0.18.53: what he took from his father, and how she came to carry him
@@ -15815,6 +16068,8 @@ namespace
 				auto a = RE::TESForm::LookupByID<RE::Actor>(sl.actor);
 				k.name = a && a->GetDisplayFullName() && *a->GetDisplayFullName() ? a->GetDisplayFullName() : "名無しの子";
 				if (auto npc = RE::TESForm::LookupByID<RE::TESNPC>(sl.base)) k.girl = npc->GetSex() == RE::SEX::kFemale;
+				if (const float dd = KidDeath::DayOf(sl.actor); dd > 0.0f) k.died = Chron::DateOf(dd);
+				else if (a && a->IsDead()) k.died = "―";
 				{
 					auto& fm = get(sl.father);
 					k.how = Chron::HowOf(sl.father, static_cast<int>(fm.kids.size()) + 1);
@@ -16338,7 +16593,7 @@ namespace
 						{
 							auto a = RE::TESForm::LookupByID<RE::Actor>(kr.k->actor);
 							const bool nearHer = a && pc && a->Is3DLoaded() && !a->IsDead() && a->GetPosition().GetDistance(pc->GetPosition()) < 3000.0f;
-							about.push_back(kr.k->baby ? "いまは、あなたの腕の中で眠っている。" : a && a->IsDead() ? "……もう、この世にはいない。" : nearHer ? "いまは、すぐそばにいる。" : "いまは、離れて暮らしている。");
+							about.push_back(kr.k->baby ? "いまは、あなたの腕の中で眠っている。" : !kr.k->died.empty() && kr.k->died != "―" ? "……" + kr.k->died + "、この世を去った。" : a && a->IsDead() ? "……もう、この世にはいない。" : nearHer ? "いまは、すぐそばにいる。" : "いまは、離れて暮らしている。");
 						}
 						float ay = 836.0f;
 						for (auto& l : about) for (auto& w : Wrap(l, 19)) { T(716, ay, 21, INK, w); ay += 44.0f; }
@@ -16733,9 +16988,15 @@ namespace
 						for (int k = 0; k < nk3; ++k) {
 							const auto& kid = m.kids[m.kids.size() - nk3 + k];
 							Img(KidFace(kid.actor), xs[k] - 85, 478, xs[k] + 85, 662);
+							if (!kid.died.empty()) {  // 0.18.68: a faded photograph, a black mourning band across its corner
+								KKMenu::AddRectFilled(dl, P(xs[k] - 85, 478), P(xs[k] + 85, 662), Cl(206, 196, 178, 0.55f));
+								KKMenu::AddLine(dl, P(xs[k] + 25, 478), P(xs[k] + 85, 538), Cl(16, 12, 14, 0.95f), 16.0f * s);
+								KKMenu::AddCircleFilled(dl, P(xs[k] + 55, 508), 9.0f * s, Cl(16, 12, 14, 0.95f), 12);
+							}
 							TC(xs[k], 502, 15, Cl(255, 243, 250, 1.0f), std::format("{} ・ {}", KidNo(kid), kid.girl ? "女の子" : "男の子"));
 							TC(xs[k], 686, 22, Cl(255, 255, 255, 1.0f), kid.name);
-							TC(xs[k], 730, 17, Cl(255, 215, 232, 1.0f), kid.trait ? std::string("父譲りの") + Chron::TraitName(kid.trait) : std::string(kid.girl ? "母に似た面差し" : "父に似た眼差し"));
+							if (!kid.died.empty()) TC(xs[k], 730, 17, Cl(210, 205, 200, 1.0f), kid.died == "―" ? std::string("この世を去った") : kid.died + " 没");
+							else TC(xs[k], 730, 17, Cl(255, 215, 232, 1.0f), kid.trait ? std::string("父譲りの") + Chron::TraitName(kid.trait) : std::string(kid.girl ? "母に似た面差し" : "父に似た眼差し"));
 						}
 						if (kidsN > 3) TC(1355, 770, 17, Cl(255, 215, 232, 1.0f), std::format("ほかに {}人の子", kidsN - 3));
 						if (!kidsN) TC(1355, 560, 22, Cl(255, 215, 232, 0.9f), m.carrying ? "いま、ふたりの子が育っている" : "まだ、ふたりの子はいない");
@@ -16772,7 +17033,8 @@ namespace
 							std::string when;
 							for (auto* e : evs) if (e->type == Chron::kBirth && e->n == i + 1) { when = Chron::DateOf(e->day); break; }
 							T(975, 912 + row * 46.0f, 19, INK, std::format("{} {}（{}）", KidNo(kid), kid.name, kid.girl ? "女の子" : "男の子"));
-							if (!when.empty()) T(1330, 912 + row * 46.0f, 18, SUB, when + " 生まれ");
+							if (!kid.died.empty()) T(1330, 912 + row * 46.0f, 16, SUB, (when.empty() ? std::string() : when + " 生 ・ ") + (kid.died == "―" ? std::string("没") : kid.died + " 没"));  // 0.18.68
+							else if (!when.empty()) T(1330, 912 + row * 46.0f, 18, SUB, when + " 生まれ");
 						}
 						if (!kidsN) T(975, 912, 19, SUB, m.carrying ? "はじめての子を、身ごもっている。" : "まだ、記録はない。");
 					}
