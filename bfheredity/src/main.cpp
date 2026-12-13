@@ -889,12 +889,19 @@ namespace
 		if (auto src = pick(hairFromDad); src && src->headRelatedData && src->headRelatedData->hairColor) {
 			L.hairColor = src->headRelatedData->hairColor->GetFormID();
 		}
+		auto selfNpc = RE::TESForm::LookupByID<RE::TESNPC>(a_slot.base);
+		const bool kidGirl = selfNpc && selfNpc->IsFemale();
+		auto sexOk = [&](RE::BGSHeadPart* p) {  // 0.18.66: a daughter never takes her father's men-only hair or brows, a son never his mother's
+			if (!p) return false;
+			const bool m = p->flags.all(RE::BGSHeadPart::Flag::kMale), f = p->flags.all(RE::BGSHeadPart::Flag::kFemale);
+			return !((kidGirl && m && !f) || (!kidGirl && f && !m));
+		};
 		auto part = [&](RE::BGSHeadPart::HeadPartType a_type) -> RE::FormID {
 			const bool first = coin();
 			for (bool d : { first, !first }) {
 				auto src = pick(d);
 				auto p = src ? src->GetHeadPartByType(a_type) : nullptr;
-				if (FitsRace(p, a_race)) {
+				if (FitsRace(p, a_race) && sexOk(p)) {
 					return p->GetFormID();
 				}
 			}
@@ -1831,6 +1838,159 @@ namespace
 	}
 
 	// rename key: whoever the crosshair is on, if Beeing Female knows them as a child
+	// 0.18.66: her children can travel with her as ordinary followers (Skyrim's own follower system, DialogueFollower):
+	// the usual follower talk (trade, wait, part ways) works for them. While following they are brave enough to fight,
+	// and what they took from their father shows in how they fight (once per child).
+	namespace Chron { std::uint8_t RollTrait(RE::FormID a_kid, RE::FormID a_father); }
+	namespace KidParty
+	{
+		constexpr RE::FormID kDialogueFollower = 0x000750BA;
+		constexpr RE::FormID kCurrentFollowerFaction = 0x0005C84E;
+		std::unordered_set<RE::FormID> g_with;  // children we made followers (this session)
+		bool Following(RE::Actor* a)
+		{
+			auto f = RE::TESForm::LookupByID<RE::TESFaction>(kCurrentFollowerFaction);
+			return a && f && a->IsInFaction(f);
+		}
+		RE::FormID FatherOf(RE::FormID a_kid)
+		{
+			for (auto& sl : g_slots) if (sl.actor == a_kid) return sl.father;
+			return 0;
+		}
+		void Talent(RE::Actor* a)
+		{
+			const RE::FormID id = a->GetFormID();
+			CallStatic("StorageUtil", "GetIntValue",
+				[id](const RE::BSScript::Variable& v) {
+					if (v.IsInt() && v.GetSInt() != 0) return;
+					auto a = RE::TESForm::LookupByID<RE::Actor>(id);
+					if (!a) return;
+					const auto tr = Chron::RollTrait(id, FatherOf(id));
+					auto mod = [a](const char* av, float n) { CallMethod(a, "Actor", "ModActorValue", nullptr, std::string(av), n); };
+					switch (tr) {
+					case 1: mod("OneHanded", 25.0f); mod("TwoHanded", 15.0f); break;            // 父ゆずりの強い腕
+					case 2: mod("Marksman", 25.0f); mod("Sneak", 25.0f); break;                 // すばしこい脚
+					case 3:                                                                     // 父の魔力
+						mod("Magicka", 50.0f);
+						if (auto sp = RE::TESForm::LookupByID<RE::SpellItem>(0x00012FCD)) CallMethod(a, "Actor", "AddSpell", nullptr, static_cast<RE::TESForm*>(sp), false);  // Flames
+						if (auto sp = RE::TESForm::LookupByID<RE::SpellItem>(0x00012FCC)) CallMethod(a, "Actor", "AddSpell", nullptr, static_cast<RE::TESForm*>(sp), false);  // Healing
+						break;
+					case 4: mod("Block", 20.0f); mod("Health", 30.0f); break;                   // 槌の音
+					case 5: mod("Health", 80.0f); break;                                        // 丈夫な子
+					default: mod("Health", 30.0f); mod("OneHanded", 10.0f); break;
+					}
+					CallStatic("StorageUtil", "SetIntValue", nullptr, static_cast<RE::TESForm*>(a), std::string("BFH.Talent"), static_cast<std::int32_t>(1));
+					Log("kid party: {:08X} talent {}", id, tr);
+				},
+				static_cast<RE::TESForm*>(a), std::string("BFH.Talent"), static_cast<std::int32_t>(0));
+		}
+		void Brave(RE::Actor* a, bool a_on)
+		{
+			auto av = a->AsActorValueOwner();
+			const RE::FormID id = a->GetFormID();
+			if (a_on) {
+				CallStatic("StorageUtil", "SetFloatValue", nullptr, static_cast<RE::TESForm*>(a), std::string("BFH.Conf"), av->GetBaseActorValue(RE::ActorValue::kConfidence));
+				CallStatic("StorageUtil", "SetFloatValue", nullptr, static_cast<RE::TESForm*>(a), std::string("BFH.Aggr"), av->GetBaseActorValue(RE::ActorValue::kAggression));
+				av->SetBaseActorValue(RE::ActorValue::kConfidence, 3.0f);  // brave
+				av->SetBaseActorValue(RE::ActorValue::kAggression, 1.0f);  // aggressive
+				CallStatic("StorageUtil", "SetIntValue", nullptr, static_cast<RE::TESForm*>(a), std::string("BFH.Following"), static_cast<std::int32_t>(1));
+				g_with.insert(id);
+			} else {
+				g_with.erase(id);
+				CallStatic("StorageUtil", "GetFloatValue", [id](const RE::BSScript::Variable& c) {
+					const float conf = c.IsFloat() ? c.GetFloat() : 0.0f;
+					CallStatic("StorageUtil", "GetFloatValue", [id, conf](const RE::BSScript::Variable& g) {
+						auto a = RE::TESForm::LookupByID<RE::Actor>(id);
+						if (!a) return;
+						a->AsActorValueOwner()->SetBaseActorValue(RE::ActorValue::kConfidence, conf);
+						a->AsActorValueOwner()->SetBaseActorValue(RE::ActorValue::kAggression, g.IsFloat() ? g.GetFloat() : 0.0f);
+						CallStatic("StorageUtil", "SetIntValue", nullptr, static_cast<RE::TESForm*>(a), std::string("BFH.Following"), static_cast<std::int32_t>(0));
+						Log("kid party: {:08X} back to how it was", id);
+					}, static_cast<RE::TESForm*>(RE::TESForm::LookupByID<RE::Actor>(id)), std::string("BFH.Aggr"), 0.0f);
+				}, static_cast<RE::TESForm*>(a), std::string("BFH.Conf"), 0.0f);
+			}
+		}
+		void Join(RE::FormID a_kid)
+		{
+			auto a = RE::TESForm::LookupByID<RE::Actor>(a_kid);
+			auto q = RE::TESForm::LookupByID<RE::TESQuest>(kDialogueFollower);
+			if (!a || !q) return;
+			auto cnt = RE::TESForm::LookupByEditorID<RE::TESGlobal>("PlayerFollowerCount");
+			if (cnt && cnt->value >= 1.0f) {
+				Notify("もう仲間がいます。先にその人と別れてください");
+				return;
+			}
+			const std::string name = a->GetDisplayFullName() ? a->GetDisplayFullName() : "";
+			CallMethod(q, "DialogueFollowerScript", "SetFollower",
+				[a_kid, name](const RE::BSScript::Variable&) {
+					auto a = RE::TESForm::LookupByID<RE::Actor>(a_kid);
+					if (!a) return;
+					Brave(a, true);
+					Talent(a);
+					a->EvaluatePackage();
+					Notify(name + "が仲間になった");
+					Log("kid party: {:08X} follows her (Skyrim's follower system)", a_kid);
+				},
+				static_cast<RE::TESObjectREFR*>(a));
+		}
+		void Leave(RE::FormID a_kid)
+		{
+			auto q = RE::TESForm::LookupByID<RE::TESQuest>(kDialogueFollower);
+			if (!q) return;
+			CallMethod(q, "DialogueFollowerScript", "DismissFollower", nullptr, static_cast<std::int32_t>(0), static_cast<std::int32_t>(0));
+		}
+		// a list (UIExtensions) on her own child: name it, take it along, part ways
+		void Menu(RE::FormID a_kid)
+		{
+			auto a = RE::TESForm::LookupByID<RE::Actor>(a_kid);
+			if (!a || g_prompting.exchange(true)) return;
+			g_promptTick = g_tick;
+			const bool with = Following(a);
+			const std::vector<std::string> items = { "名前をつける", with ? "別れる" : "仲間にする", "やめる" };
+			const std::string menu = "UIListMenu";
+			CallStatic("UIExtensions", "InitMenu", [a_kid, items, with, menu](const RE::BSScript::Variable&) {
+				for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+					CallStatic("UIExtensions", "SetMenuPropertyIndexString", nullptr, std::string(menu), std::string("entryName"), static_cast<std::int32_t>(i), std::string(items[i]));
+					CallStatic("UIExtensions", "SetMenuPropertyIndexInt", nullptr, std::string(menu), std::string("entryId"), static_cast<std::int32_t>(i), static_cast<std::int32_t>(i));
+					CallStatic("UIExtensions", "SetMenuPropertyIndexInt", nullptr, std::string(menu), std::string("entryParent"), static_cast<std::int32_t>(i), static_cast<std::int32_t>(-1));
+					CallStatic("UIExtensions", "SetMenuPropertyIndexInt", nullptr, std::string(menu), std::string("entryCallback"), static_cast<std::int32_t>(i), static_cast<std::int32_t>(-1));
+				}
+				CallStatic("UIExtensions", "SetMenuPropertyInt", [a_kid, with, menu](const RE::BSScript::Variable&) {
+					CallStatic("UIExtensions", "OpenMenu", [a_kid, with, menu](const RE::BSScript::Variable&) {
+						CallStatic("UIExtensions", "GetMenuResultInt", [a_kid, with](const RE::BSScript::Variable& r) {
+							g_prompting = false;
+							const int pick = r.IsInt() ? r.GetSInt() : -1;
+							if (pick == 0) PromptName(a_kid);
+							else if (pick == 1) { if (with) Leave(a_kid); else Join(a_kid); }
+						}, std::string(menu));
+					}, std::string(menu), static_cast<RE::TESForm*>(nullptr), static_cast<RE::TESForm*>(nullptr));
+				}, std::string(menu), std::string("totalEntries"), static_cast<std::int32_t>(items.size()));
+			}, std::string(menu));
+			Later(60.0f, [] { g_prompting = false; });
+		}
+		// every few seconds: a child who has been sent away (the follower talk) gets back its own nature
+		void Tick()
+		{
+			for (auto it = g_with.begin(); it != g_with.end();) {
+				auto a = RE::TESForm::LookupByID<RE::Actor>(*it);
+				if (a && !Following(a)) {
+					const RE::FormID id = *it;
+					++it;
+					Brave(a, false);
+					Log("kid party: {:08X} parted from her", id);
+				} else {
+					++it;
+				}
+			}
+			// after a load: our followers are known again from what was saved on them
+			for (auto& sl : g_slots) {
+				if (sl.state != State::kApplied || !sl.actor || g_with.count(sl.actor)) continue;
+				auto a = RE::TESForm::LookupByID<RE::Actor>(sl.actor);
+				if (a && Following(a)) g_with.insert(sl.actor);
+			}
+		}
+	}
+
 	void TryRenameTarget()
 	{
 		auto pick = RE::CrosshairPickData::GetSingleton();
@@ -1843,7 +2003,9 @@ namespace
 		CallStatic("StorageUtil", "GetFormValue",
 			[id](const RE::BSScript::Variable& v) {
 				if (AsForm(v)) {
-					PromptName(id);
+					auto pc = RE::PlayerCharacter::GetSingleton();
+					if (pc && AsForm(v) == pc) KidParty::Menu(id);  // 0.18.66: her own child: name / take along / part
+					else PromptName(id);
 					return;
 				}
 				CallStatic("StorageUtil", "GetFormValue",
@@ -8144,7 +8306,10 @@ namespace
 			auto put = [&](std::uint32_t a_local, const P3& a_at) {
 				auto obj = RE::TESForm::LookupByID<RE::TESBoundObject>(Own(a_local));
 				if (!obj) return;
-				if (auto ref = pc->PlaceObjectAtMe(obj, false)) ref->SetPosition(P3{ a_at.x, a_at.y, g.floorZ + 4.0f });
+				if (auto ref = pc->PlaceObjectAtMe(obj, false)) {
+					ref->SetPosition(P3{ a_at.x, a_at.y, g.floorZ + 4.0f });
+					CallMethod(ref.get(), "ObjectReference", "SetActorOwner", nullptr, static_cast<RE::TESForm*>(pc->GetActorBase()));  // 0.18.66: hers, wherever she gave birth
+				}
 			};
 			if (!g.cord.p.empty()) {
 				put(0xF2A, g.cord.p[g.cord.p.size() / 2]);
@@ -11473,6 +11638,7 @@ namespace
 		BirthPrep::Tick();
 		KidReveal::Tick(Birth::Active());
 		if (tick % 5 == 0) ChildNames::Tick();
+		if (tick % 5 == 2) KidParty::Tick();
 		for (int i = 0; i < static_cast<int>(g_slots.size()); ++i) {
 			if (g_slots[i].state == State::kBorn) {
 				ReadParents(i);
