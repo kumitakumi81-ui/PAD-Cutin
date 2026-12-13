@@ -1911,6 +1911,7 @@ namespace
 		}
 	}
 
+	namespace Intim { void Tick(); void Confess(RE::FormID a_man); }
 	// 0.18.68: a small list (UIExtensions) - the answer (index, -1 if none) on the main thread
 	void ListMenu(std::vector<std::string> a_items, std::function<void(int)> a_done)
 	{
@@ -2132,7 +2133,6 @@ namespace
 	namespace Birth { void Born(); void Tick(); bool Active(); }
 	namespace SpankFlow { bool Begin(RE::FormID a_him, bool a_startThread, const char* a_sex, bool a_punish); void OnScene(const std::string& a_scene, bool a_metaSpank); void ThreadStart(); void ThreadEnd(); bool Active(); bool LoopNow(); void Probe(); }
 	namespace Night { void Start(); void Man(RE::FormID a_id); void Act(std::uint32_t a_bits); void Inside(RE::FormID a_who); void Climax(); void Raw(); void End(); void Conceived(RE::FormID a_man); void Reset(); void Write(SKSE::SerializationInterface* a_ser); void Read(SKSE::SerializationInterface* a_ser, std::uint32_t a_len); }
-	namespace Intim { void Tick(); void Confess(RE::FormID a_man); }
 	namespace Kin { void OnConceive(RE::FormID a_father); void Open(); void Tick(); void Reset(); void Write(SKSE::SerializationInterface* a_ser); void Read(SKSE::SerializationInterface* a_ser, std::uint32_t a_len); }
 
 	void BodyToggle();
