@@ -696,6 +696,8 @@ namespace
 		bool          named = false;
 		float         bornAt = 0.0f;
 		bool          querying = false;
+		int           asks = 0;  // 0.18.65: how many times we asked for its mother (not saved)
+		bool          retried = false, hatched = false;  // 0.18.65 (not saved)
 		Looks         looks;
 	};
 
@@ -1154,6 +1156,9 @@ namespace
 	}
 
 	void Later(float a_seconds, std::function<void()> a_fn);
+	namespace Babies { int Count(); std::vector<RE::FormID> Fathers(); }  // 0.18.65: babies she carries (Beeing Female baby items)
+	void PromptBaby(int a_idx);
+	namespace Tell { void Birth(RE::FormID a_father, const std::string& a_name, int a_sex); void Named(RE::FormID a_father, const std::string& a_name); void Grew(RE::FormID a_father, const std::string& a_name); }
 
 	// 0.18.64: Beeing Female NG rewrites its add-on lists when the game loads (RefreshAddOn), and looks at a parent's own
 	// list before the race's. Right before a birth (BF's "dhlp-Suspend" ModEvent, sent when the birth is committed and
@@ -1259,6 +1264,9 @@ namespace
 				if (!e) e = me;
 				return e ? NextBase(a_female ? e->female : e->male) : nullptr;
 			};
+			for (auto id : Babies::Fathers()) {  // 0.18.65: a baby in her arms grows into a child later: its father's lists too
+				if (id && std::find(g_fathers.begin(), g_fathers.end(), id) == g_fathers.end()) g_fathers.push_back(id);
+			}
 			std::vector<RE::Actor*> who{ pc };
 			for (auto id : g_fathers) {
 				if (auto f = RE::TESForm::LookupByID<RE::Actor>(id); f && f != pc) who.push_back(f);
@@ -1336,10 +1344,11 @@ namespace
 		void Tick()
 		{
 			const bool labor = g_state.load() == 7;
-			if (labor) {
+			const bool babies = Babies::Count() > 0;  // 0.18.65: a baby in her arms turns into a child when it has grown
+			if (labor || babies) {
 				g_laborTick = g_tick;
-				if (!g_armed) Arm("labor state");
-				else if (g_tick - g_applyTick >= 10) Apply();  // in case Beeing Female reloaded its lists meanwhile
+				if (!g_armed) Arm(labor ? "labor state" : "a baby in her arms");
+				else if (g_tick - g_applyTick >= (labor ? 10u : 30u)) Apply();  // in case Beeing Female reloaded its lists meanwhile
 			}
 			if (!g_armed) return;
 			// say so when a child that is not one of our copies turns up while a birth is going on
@@ -1357,6 +1366,169 @@ namespace
 				}
 			}
 			if (!labor && g_tick - g_laborTick > 120 && g_tick - g_armedTick > 120) Disarm("labor over");
+		}
+	}
+
+	// 0.18.65: the child she gave birth to is the one who stays. Beeing Female places its child next to her during the
+	// birth; it is kept out of sight while our newborn lies there joined by the cord, and when she takes the newborn up
+	// (a short fade) Beeing Female's child, with the parents' looks, is where the newborn was.
+	namespace KidReveal
+	{
+		RE::FormID    g_kid = 0;
+		std::uint64_t g_since = 0;
+		bool Hiding() { return g_kid != 0; }
+		void Shown(RE::FormID) {}
+		void Hide(RE::FormID a_kid)
+		{
+			auto a = RE::TESForm::LookupByID<RE::Actor>(a_kid);
+			if (!a || g_kid) return;
+			g_kid = a_kid;
+			g_since = g_tick;
+			CallMethod(a, "ObjectReference", "Disable", nullptr, false);
+			Log("birth: Beeing Female's child {:08X} kept out of sight until she takes her newborn up", a_kid);
+		}
+		void Reveal(std::optional<RE::NiPoint3> a_at, bool a_fade)
+		{
+			if (!g_kid) return;
+			const RE::FormID id = g_kid;
+			g_kid = 0;
+			auto go = [id, a_at] {
+				auto a = RE::TESForm::LookupByID<RE::Actor>(id);
+				if (!a) return;
+				CallMethod(a, "ObjectReference", "Enable", [id, a_at](const RE::BSScript::Variable&) {
+					SKSE::GetTaskInterface()->AddTask([id, a_at] {
+						auto a = RE::TESForm::LookupByID<RE::Actor>(id);
+						auto pc = RE::PlayerCharacter::GetSingleton();
+						if (!a || !pc) return;
+						RE::NiPoint3 p = a_at ? *a_at : pc->GetPosition();
+						if (!a_at) {
+							const float h = pc->GetAngleZ();
+							p.x += std::sin(h) * 45.0f, p.y += std::cos(h) * 45.0f;
+						}
+						CallMethod(a, "ObjectReference", "SetPosition", nullptr, p.x, p.y, p.z + 2.0f);
+						Later(1.0f, [id] { Refresh3D(id); });
+						Log("birth: her child {:08X} is shown at {:.0f},{:.0f},{:.0f}", id, p.x, p.y, p.z);
+					});
+				}, false);
+			};
+			if (a_fade) {
+				CallStatic("Game", "FadeOutGame", nullptr, true, true, 0.0f, 0.8f);
+				Later(1.0f, [go] {
+					go();
+					Later(0.8f, [] { CallStatic("Game", "FadeOutGame", nullptr, false, true, 0.0f, 1.5f); });
+				});
+			} else {
+				go();
+			}
+		}
+		// she takes the newborn up: Beeing Female's child actor (hidden till now), or its baby item, which she then wears
+		void TakeUp(RE::NiPoint3 a_at)
+		{
+			if (g_kid) {
+				Reveal(a_at, true);
+				return;
+			}
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc) return;
+			CallStatic("Game", "FadeOutGame", nullptr, true, true, 0.0f, 0.8f);
+			CallStatic("StorageUtil", "FormListCount",
+				[](const RE::BSScript::Variable& v) {
+					const int n = v.IsInt() ? v.GetSInt() : 0;
+					if (n <= 0) {
+						SKSE::GetTaskInterface()->AddTask([] {
+							Log("birth: no Beeing Female baby to take up (is Baby Spawn set to Item?)");
+							Later(1.0f, [] { CallStatic("Game", "FadeOutGame", nullptr, false, true, 0.0f, 1.5f); });
+						});
+						return;
+					}
+					const int idx = n - 1;
+					CallStatic("StorageUtil", "FormListGet",
+						[idx](const RE::BSScript::Variable& g) {
+							const RE::FormID armId = AsForm(g) ? AsForm(g)->GetFormID() : 0;
+							SKSE::GetTaskInterface()->AddTask([idx, armId] {
+								Later(1.0f, [idx, armId] {
+									auto pc = RE::PlayerCharacter::GetSingleton();
+									auto arm = RE::TESForm::LookupByID<RE::TESObjectARMO>(armId);
+									if (pc && arm) {
+										CallMethod(pc, "Actor", "EquipItem", nullptr, static_cast<RE::TESForm*>(arm), false, true);
+										Log("birth: she holds her baby ({:08X}, baby {})", armId, idx);
+									}
+									Later(0.8f, [] { CallStatic("Game", "FadeOutGame", nullptr, false, true, 0.0f, 1.5f); });
+									Later(4.0f, [idx] { PromptBaby(idx); });
+								});
+							});
+						},
+						static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton()), std::string("FW.BabyItemArmor"), static_cast<std::int32_t>(idx));
+				},
+				static_cast<RE::TESForm*>(pc), std::string("FW.BabyItemArmor"));
+		}
+		// once a second: never keep the child hidden for long if the newborn scene is not running
+		void Tick(bool a_sceneOn)
+		{
+			if (!g_kid) return;
+			if (a_sceneOn) g_since = g_tick.load();  // counted from the end of the newborn scene
+			if (g_tick - g_since > 150) {
+				Log("birth: the newborn scene did not reach its end; the child is shown");
+				Reveal(std::nullopt, false);
+			}
+		}
+	}
+
+	// 0.18.65: the babies she carries: Beeing Female's baby items, with what it recorded at the birth (StorageUtil lists on her)
+	namespace Babies
+	{
+		struct B
+		{
+			RE::FormID  armor = 0, father = 0;
+			float       dob = 0;
+			int         sex = -1;
+			std::string name;
+		};
+		std::vector<B> g_list;  // main thread
+		bool           g_busy = false;
+		int Count() { return static_cast<int>(g_list.size()); }
+		std::vector<RE::FormID> Fathers()
+		{
+			std::vector<RE::FormID> v;
+			for (auto& b : g_list) if (b.father) v.push_back(b.father);
+			return v;
+		}
+		void ReadOne(int a_i, int a_n, std::shared_ptr<std::vector<B>> a_out)
+		{
+			auto pc = static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton());
+			if (a_i >= a_n) {
+				SKSE::GetTaskInterface()->AddTask([a_out] { g_list = *a_out; g_busy = false; });
+				return;
+			}
+			auto b = std::make_shared<B>();
+			CallStatic("StorageUtil", "FormListGet", [=](const RE::BSScript::Variable& v1) {
+				b->armor = AsForm(v1) ? AsForm(v1)->GetFormID() : 0;
+				CallStatic("StorageUtil", "FormListGet", [=](const RE::BSScript::Variable& v2) {
+					b->father = AsForm(v2) ? AsForm(v2)->GetFormID() : 0;
+					CallStatic("StorageUtil", "FloatListGet", [=](const RE::BSScript::Variable& v3) {
+						b->dob = v3.IsFloat() ? v3.GetFloat() : 0.0f;
+						CallStatic("StorageUtil", "IntListGet", [=](const RE::BSScript::Variable& v4) {
+							b->sex = v4.IsInt() ? v4.GetSInt() : -1;
+							CallStatic("StorageUtil", "StringListGet", [=](const RE::BSScript::Variable& v5) {
+								b->name = v5.IsString() ? std::string(v5.GetString()) : std::string();
+								a_out->push_back(*b);
+								ReadOne(a_i + 1, a_n, a_out);
+							}, pc, std::string("FW.BabyItemName"), static_cast<std::int32_t>(a_i));
+						}, pc, std::string("FW.BabyItemSex"), static_cast<std::int32_t>(a_i));
+					}, pc, std::string("FW.BabyItemDOB"), static_cast<std::int32_t>(a_i));
+				}, pc, std::string("FW.BabyItemFather"), static_cast<std::int32_t>(a_i));
+			}, pc, std::string("FW.BabyItemArmor"), static_cast<std::int32_t>(a_i));
+		}
+		void Refresh()
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc || g_busy) return;
+			g_busy = true;
+			CallStatic("StorageUtil", "FormListCount", [](const RE::BSScript::Variable& v) {
+				const int n = std::clamp(v.IsInt() ? v.GetSInt() : 0, 0, 12);
+				ReadOne(0, n, std::make_shared<std::vector<B>>());
+			}, static_cast<RE::TESForm*>(pc), std::string("FW.BabyItemArmor"));
+			Later(20.0f, [] { g_busy = false; });  // never stuck
 		}
 	}
 
@@ -1482,6 +1654,7 @@ namespace
 		Notify(a_name + "と名付けました");
 		RE::FormID father = 0;
 		if (auto it = std::find_if(g_slots.begin(), g_slots.end(), [&](auto& s) { return s.actor == a_actor; }); it != g_slots.end()) father = it->father;
+		Tell::Named(father, a_name);  // 0.18.65
 		ChildNames::FixLater(a_actor, father, 1.5f);  // 0.18.64: after FWChildActor has put " Dovahkiir" on it
 		ChildNames::FixLater(a_actor, father, 5.0f);
 	}
@@ -1532,6 +1705,124 @@ namespace
 		}
 	}
 
+	// 0.18.65: what SkyrimNet is told, so that the people in it know whose child it is (kept in memory; no one is made to speak)
+	namespace Tell
+	{
+		void Event(const std::string& a_text, RE::FormID a_father)
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			auto dad = a_father ? RE::TESForm::LookupByID<RE::Actor>(a_father) : nullptr;
+			if (!pc || a_text.empty()) return;
+			CallStatic("SkyrimNetApi", "RegisterPersistentEvent", nullptr, std::string(a_text), static_cast<RE::Actor*>(pc), dad);
+			Log("skyrimnet: {}", a_text);
+		}
+		std::string Her()
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			return pc && pc->GetDisplayFullName() ? pc->GetDisplayFullName() : "彼女";
+		}
+		std::string Him(RE::FormID a_father)
+		{
+			auto dad = a_father ? RE::TESForm::LookupByID<RE::Actor>(a_father) : nullptr;
+			return dad && dad->GetDisplayFullName() ? dad->GetDisplayFullName() : std::string();
+		}
+		void Birth(RE::FormID a_father, const std::string& a_name, int a_sex)
+		{
+			const auto him = Him(a_father);
+			const std::string kind = a_sex == 1 ? "女の子" : a_sex == 0 ? "男の子" : "赤ん坊";
+			std::string t = him.empty() ? Her() + "は子を産んだ。" : Her() + "は" + him + "の子を産んだ。";
+			t += kind + (a_name.empty() ? "だ。" : "で、名前は" + a_name + "。");
+			if (!him.empty()) t += him + "が、この子の父親だ。";
+			Event(t, a_father);
+		}
+		void Named(RE::FormID a_father, const std::string& a_name)
+		{
+			const auto him = Him(a_father);
+			Event(him.empty() ? Her() + "は、わが子を" + a_name + "と名付けた。" : Her() + "は、" + him + "との子を" + a_name + "と名付けた。", a_father);
+		}
+		void Grew(RE::FormID a_father, const std::string& a_name)
+		{
+			const auto him = Him(a_father);
+			Event((him.empty() ? Her() + "の子、" : Her() + "と" + him + "の子、") + a_name + "は、赤ん坊から子供へと育った。", a_father);
+		}
+	}
+
+	// a text box (UIExtensions), the answer comes back on the main thread
+	void TextBox(const std::string& a_current, std::function<void(std::string)> a_done)
+	{
+		if (g_prompting.exchange(true)) return;
+		g_promptTick = g_tick;
+		const std::string menu = "UITextEntryMenu";
+		const bool ok = CallStatic("UIExtensions", "InitMenu",
+			[a_current, menu, a_done](const RE::BSScript::Variable&) {
+				CallStatic("UIExtensions", "SetMenuPropertyString",
+					[menu, a_done](const RE::BSScript::Variable&) {
+						CallStatic("UIExtensions", "OpenMenu",
+							[menu, a_done](const RE::BSScript::Variable&) {
+								CallStatic("UIExtensions", "GetMenuResultString",
+									[a_done](const RE::BSScript::Variable& v) {
+										std::string name = v.IsString() ? std::string(v.GetString()) : "";
+										name = Trim(name);
+										g_prompting = false;
+										if (!name.empty()) SKSE::GetTaskInterface()->AddTask([a_done, name] { a_done(name); });
+									},
+									std::string(menu));
+							},
+							std::string(menu), static_cast<RE::TESForm*>(nullptr), static_cast<RE::TESForm*>(nullptr));
+					},
+					std::string(menu), std::string("text"), std::string(a_current));
+			},
+			std::string(menu));
+		if (!ok) {
+			Log("UIExtensions is not available: cannot open the name box");
+			g_prompting = false;
+		}
+	}
+
+	// 0.18.65: naming the baby she carries: the name Beeing Female keeps for it (it is the child's name when it grows)
+	void PromptBaby(int a_idx)
+	{
+		auto pc = RE::PlayerCharacter::GetSingleton();
+		if (!pc) return;
+		if (g_settings.nameOnBirth) CallStatic("StorageUtil", "StringListGet",
+			[a_idx](const RE::BSScript::Variable& v) {
+				const std::string cur = v.IsString() ? std::string(v.GetString()) : std::string();
+				SKSE::GetTaskInterface()->AddTask([a_idx, cur] {
+					Notify("赤ちゃんが生まれました。名前をつけてください");
+					TextBox(cur, [a_idx](std::string name) {
+						auto pc = static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton());
+						CallStatic("StorageUtil", "StringListSet", nullptr, pc, std::string("FW.BabyItemName"), static_cast<std::int32_t>(a_idx), std::string(name));
+						CallStatic("StorageUtil", "FormListGet",
+							[name](const RE::BSScript::Variable& f) {
+								const RE::FormID fa = AsForm(f) ? AsForm(f)->GetFormID() : 0;
+								SKSE::GetTaskInterface()->AddTask([fa, name] { Tell::Named(fa, name); Babies::Refresh(); });
+							},
+							pc, std::string("FW.BabyItemFather"), static_cast<std::int32_t>(a_idx));
+						Log("baby {} named: {}", a_idx, name);
+						Notify(name + "と名付けました");
+					});
+				});
+			},
+			static_cast<RE::TESForm*>(pc), std::string("FW.BabyItemName"), static_cast<std::int32_t>(a_idx));
+		// SkyrimNet: the birth, with what Beeing Female recorded for this baby
+		CallStatic("StorageUtil", "FormListGet",
+			[a_idx](const RE::BSScript::Variable& f) {
+				const RE::FormID fa = AsForm(f) ? AsForm(f)->GetFormID() : 0;
+				CallStatic("StorageUtil", "IntListGet",
+					[fa, a_idx](const RE::BSScript::Variable& sx) {
+						const int sex = sx.IsInt() ? sx.GetSInt() : -1;
+						CallStatic("StorageUtil", "StringListGet",
+							[fa, sex](const RE::BSScript::Variable& nm) {
+								const std::string name = nm.IsString() ? std::string(nm.GetString()) : std::string();
+								SKSE::GetTaskInterface()->AddTask([fa, sex, name] { Tell::Birth(fa, name, sex); });
+							},
+							static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton()), std::string("FW.BabyItemName"), static_cast<std::int32_t>(a_idx));
+					},
+					static_cast<RE::TESForm*>(RE::PlayerCharacter::GetSingleton()), std::string("FW.BabyItemSex"), static_cast<std::int32_t>(a_idx));
+			},
+			static_cast<RE::TESForm*>(pc), std::string("FW.BabyItemFather"), static_cast<std::int32_t>(a_idx));
+	}
+
 	bool CanPrompt()
 	{
 		auto ui = RE::UI::GetSingleton();
@@ -1568,7 +1859,7 @@ namespace
 
 	void CollectDna();
 	namespace Chron { void Inside(RE::FormID a_who); void Conceived(); void Seed(RE::FormID a_who); void How(RE::FormID a_who, std::uint8_t a_how); }
-	namespace Birth { void Born(); void Tick(); }
+	namespace Birth { void Born(); void Tick(); bool Active(); }
 	namespace SpankFlow { bool Begin(RE::FormID a_him, bool a_startThread, const char* a_sex, bool a_punish); void OnScene(const std::string& a_scene, bool a_metaSpank); void ThreadStart(); void ThreadEnd(); bool Active(); bool LoopNow(); void Probe(); }
 	namespace Night { void Start(); void Man(RE::FormID a_id); void Act(std::uint32_t a_bits); void Inside(RE::FormID a_who); void Climax(); void Raw(); void End(); void Conceived(RE::FormID a_man); void Reset(); void Write(SKSE::SerializationInterface* a_ser); void Read(SKSE::SerializationInterface* a_ser, std::uint32_t a_len); }
 	namespace Kin { void OnConceive(RE::FormID a_father); void Open(); void Tick(); void Reset(); void Write(SKSE::SerializationInterface* a_ser); void Read(SKSE::SerializationInterface* a_ser, std::uint32_t a_len); }
@@ -3771,7 +4062,7 @@ namespace
 	void TakeHoney();
 	namespace Hair { void UseRazor(); void ThicketAsk(RE::FormID a_who); void ThicketGive(RE::FormID a_who); }
 	namespace Bite { void Tick(); }
-	namespace Tired { void Start(); void Climax(); void End(); void Play(bool a_test); }
+	namespace Tired { void Start(); void Climax(); void End(); void Play(bool a_test); void AfterBirth(); }
 	namespace Sweat { void Start(); void Climax(RE::Actor* a); void End(); void Life(); }
 	// 0.18.48: her clothes coming off makes DripSim rebuild the water on her skin (its overlay shape is lost and captured
 	// again); a burst of sweat at that moment, on top of rain, stalled the game. No sweat is sent for 4 s after any change
@@ -6803,6 +7094,67 @@ namespace
 	EquipSink g_equip;
 
 	// ------------------------------------------------------------------ births
+	void FinishParents(int a_idx, RE::FormID a_dad)  // main thread
+	{
+		auto& s = g_slots[a_idx];
+		s.father = a_dad;
+		s.querying = false;
+		s.state = State::kApplied;
+		Log("child {:08X} (base {:08X}): mother {:08X} father {:08X} seed {:08X}", s.actor, s.base, s.mother, s.father, s.seed);
+		if (g_settings.inherit) {
+			const char* step = "looks";
+			try {
+				auto npc = RE::TESForm::LookupByID<RE::TESNPC>(s.base);
+				s.looks = ComputeLooks(s, npc ? npc->race : nullptr);
+				step = "write";
+				WriteLooks(npc, s.looks);
+				step = "mouth";
+				HalfMouth(s, npc);
+				step = "clothes";
+				if (auto kid = RE::TESForm::LookupByID<RE::Actor>(s.actor)) KidWear::Dress(kid, s.seed);
+				step = "3d";
+				Refresh3D(s.actor);
+				Log("child {:08X}: the parents' looks are on it", s.actor);
+			} catch (const std::exception& e) {
+				Log("ERROR: child {:08X}: inheriting failed at {} ({})", s.actor, step, e.what());
+			} catch (...) {
+				Log("ERROR: child {:08X}: inheriting failed at {}", s.actor, step);
+			}
+		}
+		{
+			auto kid = RE::TESForm::LookupByID<RE::Actor>(s.actor);
+			auto npc = RE::TESForm::LookupByID<RE::TESNPC>(s.base);
+			const int sex = npc ? (npc->GetSex() == RE::SEX::kFemale ? 1 : 0) : -1;
+			const RE::FormID kidId = s.actor, dad = s.father;
+			const bool hatched = s.hatched;
+			if (hatched) s.named = true;  // it keeps the name it was given as a baby
+			// 0.18.65: SkyrimNet remembers whose child it is (once per child)
+			CallStatic("StorageUtil", "GetIntValue",
+				[kidId, dad, sex, hatched](const RE::BSScript::Variable& v) {
+					if (v.IsInt() && v.GetSInt() != 0) return;
+					SKSE::GetTaskInterface()->AddTask([kidId, dad, sex, hatched] {
+						auto kid = RE::TESForm::LookupByID<RE::Actor>(kidId);
+						if (!kid) return;
+						const std::string name = ChildNames::FirstOf(kid->GetDisplayFullName() ? kid->GetDisplayFullName() : "", dad);
+						if (hatched) {
+							Tell::Grew(dad, name);
+							Notify(name + "は、もう抱っこ紐におさまらないほど大きくなった");
+						} else {
+							Tell::Birth(dad, name, sex);
+						}
+						CallStatic("StorageUtil", "SetIntValue", nullptr, static_cast<RE::TESForm*>(kid), std::string("BFH.Told"), static_cast<std::int32_t>(1));
+					});
+				},
+				static_cast<RE::TESForm*>(kid), std::string("BFH.Told"), static_cast<std::int32_t>(0));
+		}
+		if (g_settings.nameOnBirth && !s.named) {
+			g_namingQueue.push_back(s.actor);
+		}
+		KidReveal::Shown(s.actor);
+		if (BirthPrep::Armed()) BirthPrep::Apply();
+		else RefreshRaceLists();
+	}
+
 	void ReadParents(int a_idx)
 	{
 		auto& s = g_slots[a_idx];
@@ -6811,37 +7163,26 @@ namespace
 			return;
 		}
 		s.querying = true;
+		// 0.18.65: the answers come back on a Papyrus thread; everything that touches the slots or the game's forms is
+		// done on the main thread (the looks were written from the Papyrus thread before, and never got applied)
 		CallStatic("StorageUtil", "GetFormValue",
 			[a_idx](const RE::BSScript::Variable& v) {
-				auto mom = AsForm(v);
-				auto& s = g_slots[a_idx];
-				if (!mom) {
-					s.querying = false;  // not set yet, ask again next tick
-					return;
-				}
-				s.mother = mom->GetFormID();
-				CallStatic("StorageUtil", "GetFormValue",
-					[a_idx](const RE::BSScript::Variable& v2) {
-						auto& s = g_slots[a_idx];
-						auto  dad = AsForm(v2);
-						s.father = dad ? dad->GetFormID() : 0;
-						s.querying = false;
-						s.state = State::kApplied;
-						if (g_settings.inherit) {
-							auto npc = RE::TESForm::LookupByID<RE::TESNPC>(s.base);
-							s.looks = ComputeLooks(s, npc ? npc->race : nullptr);
-							WriteLooks(npc, s.looks);
-							HalfMouth(s, npc);
-							if (auto kid = RE::TESForm::LookupByID<RE::Actor>(s.actor)) KidWear::Dress(kid, s.seed);
-							Refresh3D(s.actor);
-						}
-						Log("child {:08X} (base {:08X}): mother {:08X} father {:08X} seed {:08X}", s.actor, s.base, s.mother, s.father, s.seed);
-						if (g_settings.nameOnBirth && !s.named) {
-							g_namingQueue.push_back(s.actor);
-						}
-						RefreshRaceLists();
-					},
-					RE::TESForm::LookupByID<RE::Actor>(s.actor), std::string("FW.Child.Father"), static_cast<RE::TESForm*>(nullptr));
+				const RE::FormID momId = AsForm(v) ? AsForm(v)->GetFormID() : 0;
+				SKSE::GetTaskInterface()->AddTask([a_idx, momId] {
+					auto& s = g_slots[a_idx];
+					if (!momId) {
+						s.querying = false;  // not set yet, ask again next tick
+						if (++s.asks == 30) Log("child {:08X}: Beeing Female has not given it a mother yet", s.actor);
+						return;
+					}
+					s.mother = momId;
+					CallStatic("StorageUtil", "GetFormValue",
+						[a_idx](const RE::BSScript::Variable& v2) {
+							const RE::FormID dadId = AsForm(v2) ? AsForm(v2)->GetFormID() : 0;
+							SKSE::GetTaskInterface()->AddTask([a_idx, dadId] { FinishParents(a_idx, dadId); });
+						},
+						RE::TESForm::LookupByID<RE::Actor>(s.actor), std::string("FW.Child.Father"), static_cast<RE::TESForm*>(nullptr));
+				});
 			},
 			a, std::string("FW.Child.Mother"), static_cast<RE::TESForm*>(nullptr));
 	}
@@ -7586,6 +7927,7 @@ namespace
 			P3     babyPos, placentaPos, floorUp{ 0, 0, 1 };
 			RE::NiMatrix3 babyRot;
 			float  floorZ = 0, drip = 0, fade = 1;
+			bool   takenUp = false;  // 0.18.65
 			Rope   cord;
 			std::vector<Rope> strands;
 			std::vector<Piece> drops;
@@ -7920,6 +8262,8 @@ namespace
 			Womb::Push("♥ 生まれた ♥", "濡れた小さな体が、へその緒でまだあなたとつながっている", Womb::Col(255, 200, 225, 1.0f));
 			Face(13, 80, 30);
 			Log("birth: the child ({}) is out, the cord {} pieces", g.kind, g.cord.seg.size());
+			g.takenUp = false;
+			Later(1.5f, [] { Tired::AfterBirth(); });  // 0.18.65: she does not just get up after that
 		}
 		void Afterbirth()
 		{
@@ -7935,6 +8279,7 @@ namespace
 			Spill(1, 20, 50.0f);
 			Womb::Push("後産", "胎盤が、ずるりと押し出された", Womb::Col(230, 120, 140, 1.0f));
 		}
+		bool Active() { return g.phase >= 1 && g.phase <= 4; }
 		void Cut()
 		{
 			if (g.phase != 3 && g.phase != 2) return;
@@ -8057,6 +8402,25 @@ namespace
 				RE::NiMatrix3 m;
 				m.entry[0][0] = std::cos(p.yaw), m.entry[0][1] = -std::sin(p.yaw), m.entry[1][0] = std::sin(p.yaw), m.entry[1][1] = std::cos(p.yaw), m.entry[2][2] = 1;
 				Place(p.node.get(), p.pos, m, p.r * (g.phase == 5 ? g.fade : 1.0f));
+			}
+			if (g.phase == 4 && g.t > 6.0f && g.baby && !g.takenUp) {
+				// 0.18.65: she takes the newborn up: under a short fade the model goes and Beeing Female's child (the same child,
+				// with the parents' looks) is where it lay
+				g.takenUp = true;
+				const RE::NiPoint3 at = g.babyPos;
+				KidReveal::TakeUp(at);
+				Later(1.0f, [] {
+					Drop(g.baby);
+					for (auto it = g.strands.begin(); it != g.strands.end();) {
+						if (it->kind == 9) {
+							for (auto& sg : it->seg) Drop(sg);
+							it = g.strands.erase(it);
+						} else {
+							++it;
+						}
+					}
+				});
+				Womb::Push("わが子を抱き上げた", "腕の中の重みが、確かにあたたかい", Womb::Col(255, 220, 160, 1.0f));
 			}
 			if (g.baby) {
 				if (g.phase == 5 && g.t > 4.0f) Drop(g.baby);  // the child is taken up (Beeing Female's own child from here)
@@ -8235,7 +8599,19 @@ namespace
 			dadRace = Womb::g_data.fatherRace;
 		}
 		std::string want;
-		Birth::OnWomb(st, daysIn, st >= 5 && st <= 7 ? FetusVariant(look, dadId, dadRace, pc) : std::string());
+		// 0.18.65: Beeing Female forgets the father as the child comes out; the child keeps the kind it had in her
+		static std::string s_kind;
+		if (st < 4) s_kind.clear();
+		std::string kindNow;
+		if (st >= 5 && st <= 7) {
+			if (dadId || s_kind.empty()) {
+				kindNow = FetusVariant(look, dadId, dadRace, pc);
+				if (dadId) s_kind = kindNow;
+			} else {
+				kindNow = s_kind;
+			}
+		}
+		Birth::OnWomb(st, daysIn, kindNow);
 		Labor::OnWomb(st, daysIn);
 		if (g_settings.fetusModel && st >= 5 && st <= 7) {
 			const int step = st == 5 ? (daysIn < Womb::Length(5) * 0.5f ? 1 : 2) : 3;
@@ -8243,7 +8619,7 @@ namespace
 				const float len = std::max(0.1f, Womb::Length(st));
 				g_fetusGrow = std::clamp(((st - 5) + std::clamp(daysIn / len, 0.0f, 1.0f)) / 3.0f, 0.0f, 1.0f);
 			}
-			const std::string kind = FetusVariant(look, dadId, dadRace, pc);
+			const std::string kind = kindNow.empty() ? FetusVariant(look, dadId, dadRace, pc) : kindNow;
 			// 0.18.58: the three step files of a kind are the same model (its size comes from the belly), so one file per
 			// kind is read, once: growing never reads a new model (reading one was where the game crashed)
 			(void)step;
@@ -11076,6 +11452,8 @@ namespace
 					s.bornAt = static_cast<float>(tick);
 					any = true;
 					Log("new child {:08X} on copy {:08X}", s.actor, s.base);
+					if (Birth::Active() && a->IsChild()) KidReveal::Hide(s.actor);  // 0.18.65: it comes out of her first
+					else if (Babies::Count() > 0) s.hatched = true;  // a baby she carried has grown into a child
 				}
 			}
 		}
@@ -11083,7 +11461,17 @@ namespace
 			if (BirthPrep::Armed()) BirthPrep::Apply();  // 0.18.64: twins: the next child must get the next copy, in every list
 			else RefreshRaceLists();  // the next birth must not land on the same copy
 		}
+		if (tick % 10 == 0) Babies::Refresh();
+		for (auto& sl : g_slots) {  // 0.18.65: children whose parents were never read (before this version): once more
+			if (sl.state == State::kApplied && !sl.father && sl.actor && !sl.retried && sl.actor != g_previewRef) {
+				sl.retried = true;
+				sl.state = State::kBorn;
+				sl.asks = 0;
+				Log("child {:08X}: its parents were never read, asking again", sl.actor);
+			}
+		}
 		BirthPrep::Tick();
+		KidReveal::Tick(Birth::Active());
 		if (tick % 5 == 0) ChildNames::Tick();
 		for (int i = 0; i < static_cast<int>(g_slots.size()); ++i) {
 			if (g_slots[i].state == State::kBorn) {
@@ -11114,7 +11502,7 @@ namespace
 		if (g_prompting && tick - g_promptTick > 300) {
 			g_prompting = false;  // the name box never reported back
 		}
-		if (!g_namingQueue.empty() && CanPrompt() && tick % 3 == 0) {
+		if (!g_namingQueue.empty() && CanPrompt() && tick % 3 == 0 && !KidReveal::Hiding()) {
 			auto id = g_namingQueue.front();
 			g_namingQueue.pop_front();
 			Notify("赤ちゃんが生まれました。名前をつけてください");
@@ -15093,6 +15481,7 @@ namespace
 		{
 			std::string name;
 			bool        girl = false;
+			bool        baby = false;  // 0.18.65: still a baby in her arms (a Beeing Female baby item)
 			int         order = 0;
 			RE::FormID  actor = 0;
 			std::uint8_t trait = 0, how = 0;  // 0.18.53: what he took from his father, and how she came to carry him
@@ -15238,6 +15627,19 @@ namespace
 					k.trait = Chron::RollTrait(sl.actor, sl.father);
 					fm.kids.push_back(k);
 				}
+			}
+			for (auto& b : Babies::g_list) {  // 0.18.65: the babies she carries
+				if (!b.father) continue;
+				++order;
+				++g_kidsTotal;
+				Kid k;
+				k.order = order;
+				k.baby = true;
+				k.name = b.name.empty() ? "名無しの赤子" : b.name;
+				k.girl = b.sex == 1;
+				auto& fm = get(b.father);
+				k.how = Chron::HowOf(b.father, static_cast<int>(fm.kids.size()) + 1);
+				fm.kids.push_back(k);
 			}
 			auto pc = RE::PlayerCharacter::GetSingleton();
 			for (auto& d : g_dna) {
@@ -15742,7 +16144,7 @@ namespace
 						{
 							auto a = RE::TESForm::LookupByID<RE::Actor>(kr.k->actor);
 							const bool nearHer = a && pc && a->Is3DLoaded() && !a->IsDead() && a->GetPosition().GetDistance(pc->GetPosition()) < 3000.0f;
-							about.push_back(a && a->IsDead() ? "……もう、この世にはいない。" : nearHer ? "いまは、すぐそばにいる。" : "いまは、離れて暮らしている。");
+							about.push_back(kr.k->baby ? "いまは、あなたの腕の中で眠っている。" : a && a->IsDead() ? "……もう、この世にはいない。" : nearHer ? "いまは、すぐそばにいる。" : "いまは、離れて暮らしている。");
 						}
 						float ay = 836.0f;
 						for (auto& l : about) for (auto& w : Wrap(l, 19)) { T(716, ay, 21, INK, w); ay += 44.0f; }
@@ -19789,6 +20191,32 @@ namespace
 				});
 			}
 			Later(60.0f, [] { g_busy = false; });  // safety: never stay blocked
+		}
+		// 0.18.65: after giving birth she is spent: down on the floor for a while, out of breath, no stamina left
+		void AfterBirth()
+		{
+			auto pc = RE::PlayerCharacter::GetSingleton();
+			if (!pc || pc->IsInCombat()) return;
+			static const char* kLines[] = { "……はぁ……っ、はぁ……産まれ、た……", "……体に、力が、入らない……", "……もう、指一本……動かせない……", "……終わった……の……？" };
+			static std::mt19937 rng{ std::random_device{}() };
+			Notify(kLines[rng() % std::size(kLines)]);
+			Blush(30.0f);
+			CallMethod(pc, "Actor", "DamageActorValue", nullptr, std::string("Stamina"), 9999.0f);
+			Later(6.0f, [] { Notify("……あの子の、泣き声……"); });
+			if (Present() && !g_busy) {
+				g_busy = true;
+				Log("tired: after the birth (Too Tired To Move)");
+				CallStatic("SLTTTMCoreData", "runPose", [](const RE::BSScript::Variable&) { g_busy = false; }, static_cast<RE::Actor*>(pc));
+				Later(90.0f, [] { g_busy = false; });
+				return;
+			}
+			Log("tired: after the birth (bleed-out pose)");
+			CallStatic("Debug", "SendAnimationEvent", nullptr, static_cast<RE::TESObjectREFR*>(pc), std::string("BleedOutStart"));
+			HoldPlayer(true);
+			Later(35.0f, [] {
+				CallStatic("Debug", "SendAnimationEvent", nullptr, static_cast<RE::TESObjectREFR*>(RE::PlayerCharacter::GetSingleton()), std::string("BleedOutStop"));
+				HoldPlayer(false);
+			});
 		}
 		void End()
 		{
